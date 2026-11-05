@@ -493,6 +493,8 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   std::atomic<size_t> fjSlots_{0};
   alignas(kCacheLineSize) std::atomic<bool> fjBusy_{false};
   std::atomic<size_t> fjOwners_{0};
+  // Set when the job's wake goes through the cascade tree (see tryForkJoin).
+  std::atomic<bool> fjCascade_{false};
   void (*fjRun_)(void*, size_t) = nullptr;
   void* fjCtx_ = nullptr;
   detail::ForkJoinTree fjTree_;

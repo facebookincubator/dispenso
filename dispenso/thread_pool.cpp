@@ -401,6 +401,16 @@ bool ThreadPool::forkJoinParticipate(int32_t ringIndex, uint64_t& seenGen) {
     // Not a participant (e.g. the loop's maxThreads leaves us out).
     return false;
   }
+  if (fjCascade_.load(std::memory_order_relaxed)) {
+    // Wake our cascade target group before starting our own slots.
+    auto* ws = detail::consumeLoad(wakeState_);
+    int32_t wakeCount =
+        static_cast<int32_t>(std::min(owners, numRings_.load(std::memory_order_acquire)));
+    int32_t target = ws->cascadeTargetFor(ringIndex, wakeCount);
+    if (target >= 0) {
+      ws->cascadeWake(target);
+    }
+  }
   auto job = fjTree_.view(gen, numSlots, fjGen_);
   ForkJoinPolicy policy(*this, job, owners);
   size_t ran =
@@ -438,14 +448,25 @@ bool ThreadPool::tryForkJoin(
   // Release: a reader that sees this count also sees the previous job closed (see
   // forkJoinParticipate).
   fjSlots_.store(numSlots, std::memory_order_release);
+  int32_t wakeCount =
+      static_cast<int32_t>(std::min(numOwners, numRings_.load(std::memory_order_acquire)));
+  bool cascade = enableEpochWaiter_.load(std::memory_order_acquire) && ws->totalSleeping() > 0;
+  fjCascade_.store(cascade, std::memory_order_relaxed);
   fjStartNs_.store(start, std::memory_order_relaxed);
   // Release: a reader that sees the job sees its fields and the tree storage.
   fjGen_.store(closed + 1, std::memory_order_release);
 
-  // Wake parked owners; spinning ones see fjGen_ change.
-  if (enableEpochWaiter_.load(std::memory_order_acquire)) {
-    ws->cascadeWakeSeed(
-        static_cast<int32_t>(std::min(numOwners, numRings_.load(std::memory_order_acquire))));
+  // Spinning owners see fjGen_ change. Parked ones are woken as a tree: the caller bumps every
+  // owner group's epoch (so nobody parks on a stale one) and wakes group 0, and each cascade
+  // host wakes its target group as it joins, so the futex wakes happen in parallel instead of
+  // one after another here. A host that is busy elsewhere delays its target group, and the
+  // slots of threads that stay parked are taken by the other participants.
+  if (cascade) {
+    int32_t lastGroup = (wakeCount - 1) / ws->groupSize();
+    for (int32_t g = 1; g <= lastGroup; ++g) {
+      ws->waiterFor(g * ws->groupSize()).bump();
+    }
+    ws->cascadeWake(0);
   }
 
   auto job = fjTree_.view(closed + 1, numSlots, fjGen_);
