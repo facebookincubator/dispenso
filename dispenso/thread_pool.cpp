@@ -9,6 +9,8 @@
 #include <dispenso/thread_pool.h>
 #include <dispenso/timing.h>
 
+#include <chrono>
+
 #if defined DISPENSO_DEBUG
 #include <iostream>
 #endif // DISPENSO_DEBUG
@@ -16,6 +18,12 @@
 namespace dispenso {
 
 namespace {
+int64_t forkJoinNowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 size_t getAdjustedThreadCount(size_t requested) {
   static const size_t maxThreads = []() {
     size_t maxT = std::numeric_limits<size_t>::max();
@@ -166,6 +174,16 @@ static constexpr int kQueueCheckInterval = DISPENSO_TUNE_QUEUE_CHECK_INTERVAL;
 static constexpr int kQueueCheckInterval = 8;
 #endif
 
+// How often an idle worker looks for a fork-join job: on its first idle iteration and then
+// every this many. Checking on every iteration made each spin iteration about 45 ns slower on
+// a 112-thread Xeon; workers then spun longer before parking, producers more often relied on
+// those spinners instead of waking sleepers, and a heavy-work TaskSet tree ran 5-8% slower.
+// Every 8th iteration costs nothing measurable and still notices a job within a microsecond.
+static constexpr int kForkJoinCheckInterval = 8;
+static_assert(
+    (kForkJoinCheckInterval & (kForkJoinCheckInterval - 1)) == 0,
+    "kForkJoinCheckInterval must be a power of 2");
+
 static_assert(
     (kSpinCheckInterval & (kSpinCheckInterval - 1)) == 0,
     "kSpinCheckInterval must be a power of 2");
@@ -205,8 +223,16 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
 
   int failCount = 0;
   bool isWorking = false;
+  uint64_t fjSeen = 0;
 
   while (data.running()) {
+    if ((failCount & (kForkJoinCheckInterval - 1)) == 0 &&
+        fjGen_.load(std::memory_order_relaxed) != fjSeen &&
+        forkJoinParticipate(ringIndex, fjSeen)) {
+      markWorkDone(isWorking);
+      failCount = 0;
+      continue;
+    }
     int localWorkDone = 0;
     bool checkQueue = (failCount < kSpinCheckInterval) ||
         (((failCount + ringIndex) & (kQueueCheckInterval - 1)) == 0);
@@ -285,6 +311,161 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
   }
 
   markIdle(isWorking);
+}
+
+void ThreadPool::forkJoinRun(size_t slot) {
+#if defined(__cpp_exceptions)
+  try {
+    fjRun_(fjCtx_, slot);
+  } catch (...) {
+    if (!fjFailed_.exchange(true, std::memory_order_acq_rel)) {
+      fjException_ = std::current_exception();
+    }
+  }
+#else
+  fjRun_(fjCtx_, slot);
+#endif // __cpp_exceptions
+}
+
+struct ThreadPool::ForkJoinPolicy {
+  ThreadPool& pool;
+  size_t numSlots;
+  size_t owners;
+  detail::PoolWakeState* ws;
+  size_t rings;
+  size_t startRing = 0;
+  // Whether the job is old enough that an owner that has not claimed its slot yet is late.
+  bool late = false;
+
+  ForkJoinPolicy(ThreadPool& p, const detail::ForkJoinTree::View& job, size_t numOwners)
+      : pool(p),
+        numSlots(job.shape.numSlots),
+        owners(numOwners),
+        ws(detail::consumeLoad(p.wakeState_)),
+        rings(p.numRings_.load(std::memory_order_acquire)) {}
+
+  // The grace is the job's age, not a waiter's: when a whole group is late, its slots are then
+  // taken back to back, by several takers, instead of each costing another grace period.
+  bool isLate() {
+    if (!late) {
+      late = forkJoinNowNs() - pool.fjStartNs_.load(std::memory_order_relaxed) >=
+          kForkJoinStealGraceNs;
+    }
+    return late;
+  }
+  // Helping (as opposed to waiting) only pays once owners are late.
+  bool shouldHelp() {
+    return isLate();
+  }
+  // Take an unclaimed slot when its owner cannot claim it soon: no pool thread owns it, the
+  // owner is parked, or the owner is late.
+  bool mayTake(size_t slot) {
+    if (isLate()) {
+      return true;
+    }
+    // Inverse of the owner ranges [r * n / owners, (r + 1) * n / owners).
+    size_t owner = ((slot + 1) * owners - 1) / numSlots;
+    return owner >= rings || ws->isSleeping(static_cast<int32_t>(owner));
+  }
+  void run(size_t slot) {
+    pool.forkJoinRun(slot);
+  }
+  // A slot we wait on may be blocked on other pool work (e.g. a task that releases a latch), so
+  // look for some now and then, as TaskSet::wait does. The workRemaining_ check keeps the ring
+  // scan off the path when the pool has no tasks.
+  void idle(size_t spins) {
+    if ((spins & (kForkJoinPoolWorkInterval - 1)) == kForkJoinPoolWorkInterval - 1 &&
+        pool.workRemaining_.load(std::memory_order_relaxed) > 0 &&
+        (pool.tryExecuteNext() || pool.tryExecuteNextFromRings(startRing))) {
+      return;
+    }
+    detail::cpuRelax();
+  }
+};
+
+bool ThreadPool::forkJoinParticipate(int32_t ringIndex, uint64_t& seenGen) {
+  uint64_t gen = fjGen_.load(std::memory_order_acquire);
+  seenGen = gen;
+  if (!(gen & 1)) {
+    return false;
+  }
+  // Acquire pairs with tryForkJoin's release store of fjSlots_; if fjGen_ has moved on since,
+  // the slot count may belong to a later job, so leave this one (we will see the new one).
+  size_t numSlots = fjSlots_.load(std::memory_order_acquire);
+  if (fjGen_.load(std::memory_order_relaxed) != gen) {
+    return false;
+  }
+  size_t owner = static_cast<size_t>(ringIndex);
+  size_t owners = fjOwners_.load(std::memory_order_relaxed);
+  if (owner >= owners) {
+    // Not a participant (e.g. the loop's maxThreads leaves us out).
+    return false;
+  }
+  auto job = fjTree_.view(gen, numSlots, fjGen_);
+  ForkJoinPolicy policy(*this, job, owners);
+  size_t ran =
+      fjTree_.participate(job, owner * numSlots / owners, (owner + 1) * numSlots / owners, policy);
+  return ran > 0;
+}
+
+bool ThreadPool::tryForkJoin(
+    size_t numSlots,
+    size_t numOwners,
+    size_t callerOwner,
+    void (*run)(void*, size_t),
+    void* ctx) {
+  if (numSlots < 2 || numSlots > detail::ForkJoinTree::kMaxSlots || numOwners == 0 ||
+      numOwners > numSlots || callerOwner >= numOwners) {
+    return false;
+  }
+  auto* ws = detail::consumeLoad(wakeState_);
+  if (!ws) {
+    return false;
+  }
+  bool expected = false;
+  if (fjBusy_.load(std::memory_order_relaxed) ||
+      !fjBusy_.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
+    return false;
+  }
+  int64_t start = forkJoinNowNs();
+  fjRun_ = run;
+  fjCtx_ = ctx;
+  fjOwners_.store(numOwners, std::memory_order_relaxed);
+  fjFailed_.store(false, std::memory_order_relaxed);
+  fjException_ = nullptr;
+  uint64_t closed = fjGen_.load(std::memory_order_relaxed);
+  fjTree_.reserve(numSlots, closed);
+  // Release: a reader that sees this count also sees the previous job closed (see
+  // forkJoinParticipate).
+  fjSlots_.store(numSlots, std::memory_order_release);
+  fjStartNs_.store(start, std::memory_order_relaxed);
+  // Release: a reader that sees the job sees its fields and the tree storage.
+  fjGen_.store(closed + 1, std::memory_order_release);
+
+  // Wake parked owners; spinning ones see fjGen_ change.
+  if (enableEpochWaiter_.load(std::memory_order_acquire)) {
+    ws->cascadeWakeSeed(
+        static_cast<int32_t>(std::min(numOwners, numRings_.load(std::memory_order_acquire))));
+  }
+
+  auto job = fjTree_.view(closed + 1, numSlots, fjGen_);
+  ForkJoinPolicy policy(*this, job, numOwners);
+  fjTree_.runOwned(
+      job, callerOwner * numSlots / numOwners, (callerOwner + 1) * numSlots / numOwners, policy);
+  fjTree_.joinAll(job, policy);
+  std::exception_ptr failure;
+  if (fjFailed_.load(std::memory_order_acquire)) {
+    failure = std::move(fjException_);
+  }
+  // Every slot is claimed and finished, so no further claim can succeed; close the job.
+  fjGen_.store(closed + 2, std::memory_order_release);
+  fjBusy_.store(false, std::memory_order_release);
+#if defined(__cpp_exceptions)
+  if (failure) {
+    std::rethrow_exception(failure);
+  }
+#endif // __cpp_exceptions
+  return true;
 }
 
 // Explicit instantiations so the linker finds them.

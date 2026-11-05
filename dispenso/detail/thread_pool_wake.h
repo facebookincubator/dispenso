@@ -136,6 +136,14 @@ class PoolWakeState {
     return waiterBlocks_[static_cast<size_t>(threadIdx / groupSize_)].waiter;
   }
 
+  // Whether a thread is parked (its sleep bit is set). A hint: the thread may be waking.
+  bool isSleeping(int32_t threadIdx) const {
+    int32_t group = threadIdx / groupSize_;
+    int32_t bit = threadIdx % groupSize_;
+    return (groupStates_[static_cast<size_t>(group)].sleepMask.load(std::memory_order_relaxed) &
+            (uint64_t{1} << bit)) != 0;
+  }
+
   // Mark a thread as sleeping. Called before entering EpochWaiter sleep. Sets
   // the thread's bit in its group's sleep mask.
   void enterSleep(int32_t threadIdx) {

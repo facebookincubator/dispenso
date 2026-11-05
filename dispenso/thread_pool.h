@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <exception>
 #include <iterator>
 #include <mutex>
 #include <thread>
@@ -27,6 +28,7 @@
 
 #include <dispenso/concurrent_object_arena.h>
 #include <dispenso/cpu_set.h>
+#include <dispenso/detail/fork_join_tree.h>
 #include <dispenso/detail/math.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/thread_pool_wake.h>
@@ -54,6 +56,7 @@ T* consumeLoad(std::atomic<T*>& ptr) {
 } // namespace detail
 
 namespace detail {
+struct ForkJoinAccess;
 template <typename Result>
 class FutureBase;
 template <typename Result>
@@ -474,6 +477,55 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
   alignas(kCacheLineSize) std::atomic<ssize_t> workRemaining_{0};
 
+  // Fork-join job slot (see tryForkJoin). fjGen_ is the job's 64-bit generation, odd while it
+  // is open; workers poll it. fjSlots_ is read between two loads of fjGen_ so the pair is
+  // consistent. Claims and completions live in fjTree_. The job's function and context are
+  // written before fjGen_ is published and are read only after a successful claim, which
+  // requires the job to be open.
+  // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
+  static constexpr size_t kForkJoinPoolWorkInterval = 256;
+  // How long a job is open before waiters take over slots whose awake owners have not claimed
+  // them yet: taking them early only serializes the work on the taker.
+  static constexpr int64_t kForkJoinStealGraceNs = 4000;
+  // When the open job started (forkJoinNowNs); the steal grace runs from it.
+  std::atomic<int64_t> fjStartNs_{0};
+  alignas(kCacheLineSize) std::atomic<uint64_t> fjGen_{0};
+  std::atomic<size_t> fjSlots_{0};
+  alignas(kCacheLineSize) std::atomic<bool> fjBusy_{false};
+  std::atomic<size_t> fjOwners_{0};
+  void (*fjRun_)(void*, size_t) = nullptr;
+  void* fjCtx_ = nullptr;
+  detail::ForkJoinTree fjTree_;
+  // The first exception a slot threw. Present without exceptions too, so the layout does not
+  // depend on the exception mode.
+  std::atomic<bool> fjFailed_{false};
+  std::exception_ptr fjException_;
+
+  // The fork-join job primitive behind dispenso's algorithms (reached through
+  // detail::ForkJoinAccess).
+  // Runs run(ctx, slot) exactly once for every slot in [0, numSlots). The slots are split into
+  // numOwners contiguous owner ranges; pool thread i owns range i and the calling thread owns
+  // range callerOwner. Owners run their own range first, and any participant that runs out of
+  // its own (the caller included) takes over slots whose owners are parked or late, so the
+  // job completes even if some owners never wake. Pool threads at or beyond numOwners do not take
+  // part. While every remaining slot is running elsewhere, the caller runs other pool work, as
+  // TaskSet::wait does. The first exception thrown by run is rethrown here once every slot has
+  // finished. Returns false without running anything when another job holds the pool or the
+  // arguments are outside what the job slot supports; the caller then dispatches another way.
+  DISPENSO_DLL_ACCESS bool tryForkJoin(
+      size_t numSlots,
+      size_t numOwners,
+      size_t callerOwner,
+      void (*run)(void*, size_t),
+      void* ctx);
+
+  // Runs slot `slot` of the open job, recording the first exception.
+  void forkJoinRun(size_t slot);
+  // The fork-join tree's policy (see ForkJoinTree): when to take over another owner's slot,
+  // how to run one, and what to do while waiting.
+  struct ForkJoinPolicy;
+  bool forkJoinParticipate(int32_t ringIndex, uint64_t& seenGen);
+
   alignas(kCacheLineSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
   std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};
 
@@ -544,12 +596,29 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   friend class ConcurrentTaskSet;
   friend class TaskSet;
   friend class TaskSetBase;
+  friend struct detail::ForkJoinAccess;
 
   template <typename Result>
   friend class detail::FutureBase;
   template <typename Result>
   friend class detail::FutureImplBase;
 };
+
+namespace detail {
+// Internal, not public API: dispenso's algorithms (and tests) reach the pool's fork-join job
+// primitive through here. See ThreadPool::tryForkJoin.
+struct ForkJoinAccess {
+  static bool tryForkJoin(
+      ThreadPool& pool,
+      size_t numSlots,
+      size_t numOwners,
+      size_t callerOwner,
+      void (*run)(void*, size_t),
+      void* ctx) {
+    return pool.tryForkJoin(numSlots, numOwners, callerOwner, run, ctx);
+  }
+};
+} // namespace detail
 
 /**
  * Get access to the global thread pool.
