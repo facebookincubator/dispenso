@@ -9,8 +9,6 @@
 #include <dispenso/thread_pool.h>
 #include <dispenso/timing.h>
 
-#include <chrono>
-
 #if defined DISPENSO_DEBUG
 #include <iostream>
 #endif // DISPENSO_DEBUG
@@ -18,10 +16,9 @@
 namespace dispenso {
 
 namespace {
+// getTime() reads the calibrated cycle counter where there is one, falling back to the C++ clock.
 int64_t forkJoinNowNs() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
+  return static_cast<int64_t>(getTime() * 1e9);
 }
 
 size_t getAdjustedThreadCount(size_t requested) {
@@ -224,13 +221,17 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
   int failCount = 0;
   bool isWorking = false;
   uint64_t fjSeen = 0;
+  int64_t fjWarmUntil = 0;
 
   while (data.running()) {
-    if ((failCount & (kForkJoinCheckInterval - 1)) == 0 &&
-        fjGen_.load(std::memory_order_relaxed) != fjSeen &&
+    // While warm (closely spaced jobs) look on every iteration: the next job is what we wait for.
+    int fjCheckMask = fjWarmUntil != 0 ? 0 : kForkJoinCheckInterval - 1;
+    if ((failCount & fjCheckMask) == 0 && fjGen_.load(std::memory_order_relaxed) != fjSeen &&
         forkJoinParticipate(ringIndex, fjSeen)) {
       markWorkDone(isWorking);
       failCount = 0;
+      int64_t warm = fjWarmNs_.load(std::memory_order_relaxed);
+      fjWarmUntil = warm > 0 ? forkJoinNowNs() + warm : 0;
       continue;
     }
     int localWorkDone = 0;
@@ -279,6 +280,14 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     detail::cpuRelax();
 
     if (failCount >= kDefaultSpinLimit) {
+      if (fjWarmUntil != 0) {
+        // Closely spaced fork-join jobs: keep spinning so the next one finds us awake.
+        if (forkJoinNowNs() < fjWarmUntil) {
+          failCount = kSpinCheckInterval;
+          continue;
+        }
+        fjWarmUntil = 0;
+      }
       markIdle(isWorking);
       if (kUseWakeSleep) {
         ws->enterSleep(ringIndex);
@@ -437,7 +446,20 @@ bool ThreadPool::tryForkJoin(
       !fjBusy_.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
     return false;
   }
+  // Keep workers warm for about twice the recent gap between jobs plus a job's length (a worker
+  // that finishes early also waits out the rest of the job), but only for jobs that come at
+  // least as close together as they are long: then the spinning costs at most about three times
+  // the job's own CPU, and a wake (tens of us) is a real part of each job. For long jobs it is
+  // not, and workers spinning through the rest of the job slow their SMT siblings that are
+  // still working.
   int64_t start = forkJoinNowNs();
+  // Clamp the gap so a long idle period is forgotten after a few close jobs.
+  int64_t gap =
+      fjEndNs_ != 0 ? std::min(start - fjEndNs_, 4 * kForkJoinMaxWarmGapNs) : kForkJoinMaxWarmGapNs;
+  fjGapAvgNs_ = fjGapAvgNs_ != 0 ? (3 * fjGapAvgNs_ + gap) / 4 : gap;
+  bool warm = fjGapAvgNs_ <= kForkJoinMaxWarmGapNs && fjLenAvgNs_ <= kForkJoinMaxWarmLenNs &&
+      fjGapAvgNs_ <= fjLenAvgNs_;
+  fjWarmNs_.store(warm ? 2 * fjGapAvgNs_ + fjLenAvgNs_ : 0, std::memory_order_relaxed);
   fjRun_ = run;
   fjCtx_ = ctx;
   fjOwners_.store(numOwners, std::memory_order_relaxed);
@@ -478,6 +500,9 @@ bool ThreadPool::tryForkJoin(
   if (fjFailed_.load(std::memory_order_acquire)) {
     failure = std::move(fjException_);
   }
+  fjEndNs_ = forkJoinNowNs();
+  int64_t len = fjEndNs_ - start;
+  fjLenAvgNs_ = fjLenAvgNs_ != 0 ? (3 * fjLenAvgNs_ + len) / 4 : len;
   // Every slot is claimed and finished, so no further claim can succeed; close the job.
   fjGen_.store(closed + 2, std::memory_order_release);
   fjBusy_.store(false, std::memory_order_release);

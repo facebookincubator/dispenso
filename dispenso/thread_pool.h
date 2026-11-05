@@ -498,6 +498,18 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   void (*fjRun_)(void*, size_t) = nullptr;
   void* fjCtx_ = nullptr;
   detail::ForkJoinTree fjTree_;
+  // Warm window: how long a worker keeps spinning, instead of parking, after taking part in a
+  // job. The producer sets it from the recent spacing and length of jobs (see tryForkJoin); it
+  // is zero when jobs average more than kForkJoinMaxWarmGapNs apart or kForkJoinMaxWarmLenNs
+  // long, or further apart than they are long.
+  static constexpr int64_t kForkJoinMaxWarmGapNs = 300000;
+  static constexpr int64_t kForkJoinMaxWarmLenNs = 300000;
+  std::atomic<int64_t> fjWarmNs_{0};
+  // Producer-only, under fjBusy_: when the last job ended, and moving averages of the gap
+  // between jobs and of their length.
+  int64_t fjEndNs_ = 0;
+  int64_t fjGapAvgNs_ = 0;
+  int64_t fjLenAvgNs_ = 0;
   // The first exception a slot threw. Present without exceptions too, so the layout does not
   // depend on the exception mode.
   std::atomic<bool> fjFailed_{false};
