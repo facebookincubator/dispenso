@@ -218,6 +218,26 @@ class TaskSetBase {
     return outstandingAtMost() > limit && refreshOutstanding() > limit;
   }
 
+  // Runs f() the way one of this set's scheduled tasks runs (this set as the thread's current
+  // parent, skipped once canceled, exceptions captured for wait()), without counting a task. For
+  // algorithms that run work through a fork-join job instead of scheduling it (reached through
+  // detail::ForkJoinAccess).
+  template <typename F>
+  void runAsTask(F&& f) {
+    detail::ParentTaskSetScope parent(this);
+    if (!canceled_.load(std::memory_order_acquire)) {
+#if defined(__cpp_exceptions)
+      try {
+        f();
+      } catch (...) {
+        trySetCurrentException(std::current_exception());
+      }
+#else
+      f();
+#endif // __cpp_exceptions
+    }
+  }
+
   template <bool kSingleProducer, typename F>
   auto packageTask(F&& f) {
     notePushed<kSingleProducer>(1);
@@ -515,6 +535,8 @@ class TaskSetBase {
   // prev_ and next_ are links in our *parent's* intrusive linked list.
   TaskSetBase* prev_{nullptr};
   TaskSetBase* next_{nullptr};
+
+  friend struct detail::ForkJoinAccess;
 };
 
 } // namespace dispenso

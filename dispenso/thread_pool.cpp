@@ -185,9 +185,11 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
 ThreadPool::PerThreadData::~PerThreadData() {}
 
 // Fixed-spin sleep strategy: workers iterate the work-finding loop up to
-// kSpinLimit times before parking. kSpinCheckInterval bounds the "lean
-// spin" warmup phase where threads only check their own ring (no central
-// queue).
+// kSpinLimit times before parking. For the first kSpinCheckInterval failed
+// iterations (the "lean spin" warmup) a worker checks its own ring and the
+// central queue on every iteration and each failure counts once; after that
+// each failure counts twice, and the central queue is checked only every
+// kQueueCheckInterval iterations (staggered by ring), the ring every time.
 // Override via -DDISPENSO_TUNE_SPIN_CHECK_INTERVAL / -DDISPENSO_TUNE_FIXED_SPIN_ITERS.
 #if defined(DISPENSO_TUNE_SPIN_CHECK_INTERVAL)
 static constexpr int kSpinCheckInterval = DISPENSO_TUNE_SPIN_CHECK_INTERVAL;

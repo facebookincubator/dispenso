@@ -101,9 +101,10 @@ struct ParForOptions {
    * Specify whether the return of the parallel_for signifies the work is complete.  If the
    * parallel_for is initiated without providing a TaskSet, the parallel_for will always wait.
    *
-   * @note If wait is true, the calling thread will always participate in computation.  If this is
-   * not desired, pass wait as false, and wait manually outside of the parallel_for on the passed
-   * TaskSet.
+   * @note If wait is true, the calling thread takes part in the computation: it runs a share of the
+   * loop (unless pool threads have already taken that share by the time it gets to it) and helps
+   * until the loop is done.  If this is not desired, pass wait as false, and wait manually outside
+   * of the parallel_for on the passed TaskSet.
    **/
   bool wait = true;
 
@@ -530,7 +531,8 @@ namespace dispenso {
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param states A container of <code>State</code> (actual type of State TBD by user).  The
  * container will be resized to hold a <code>State</code> object per executing thread.  Container
  * must provide emplace_back() and must be forward-iterable.  Examples include std::vector,
@@ -694,7 +696,8 @@ void parallel_for(
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param range The range defining the loop extents as well as chunking strategy.
  * @param f The functor to execute in parallel.  Must have a signature like
  * <code>void(size_t begin, size_t end)</code>.
@@ -766,7 +769,8 @@ void parallel_for(
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param start The start of the loop extents.
  * @param end The end of the loop extents.
  * @param f The functor to execute in parallel.  Must have a signature like
@@ -859,7 +863,8 @@ void parallel_for(IntegerA start, IntegerB end, F&& f, ParForOptions options = {
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param states A container of <code>State</code> (actual type of State TBD by user).  The
  * container will be resized to hold a <code>State</code> object per executing thread.  Container
  * must provide emplace_back() and must be forward-iterable.  Examples include std::vector,

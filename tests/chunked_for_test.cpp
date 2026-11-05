@@ -5,12 +5,14 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <limits>
 #include <list>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <dispenso/concurrent_vector.h>
@@ -1034,4 +1036,39 @@ TEST(ChunkedFor, ThreeLevelNestedAdaptive) {
         }
       });
   expectExactlyOnce(matrix);
+}
+
+// A loop body that blocks (without stealing) on another pool task must not deadlock: the
+// waiting caller runs pending pool work, as TaskSet::wait does. With one pool thread, the
+// pool thread can be the one blocked, so only the caller can run the task.
+TEST(ChunkedFor, StaticBodyBlockedOnPoolTask) {
+  dispenso::ThreadPool pool(1);
+  for (int rep = 0; rep < 200; ++rep) {
+    std::atomic<bool> released(false);
+    bool ok = true;
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(
+        tasks,
+        dispenso::makeChunkedRange(0, 2, dispenso::ParForChunking::kStatic),
+        [&](int start, int) {
+          if (start != 0) {
+            return;
+          }
+          pool.schedule(
+              [&released]() { released.store(true, std::memory_order_release); },
+              dispenso::ForceQueuingTag());
+          auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+          while (!released.load(std::memory_order_acquire)) {
+            if (std::chrono::steady_clock::now() > deadline) {
+              ok = false;
+              return;
+            }
+          }
+        });
+    ASSERT_TRUE(ok) << "blocked chunk was never released, rep " << rep;
+    // The releasing task may still be queued if the blocked chunk timed out; let it drain.
+    while (!released.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  }
 }

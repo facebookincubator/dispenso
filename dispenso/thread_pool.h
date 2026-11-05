@@ -674,6 +674,11 @@ struct ForkJoinAccess {
     FunctionJob job(run, ctx);
     return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, JobOwnership::kOwned);
   }
+  // See TaskSetBase::runAsTask.
+  template <typename TaskSetT, typename F>
+  static void runAsTask(TaskSetT& taskSet, F&& f) {
+    taskSet.runAsTask(std::forward<F>(f));
+  }
 };
 } // namespace detail
 

@@ -113,6 +113,40 @@ void parallel_for_staticImpl(
     callerChunk = static_cast<size_type>(callerRing);
   }
 
+  // Fork-join job path: publish the loop once and let each pool thread claim its own chunk,
+  // instead of packaging and pushing one task per thread. Falls back to per-thread tasks when
+  // the pool's job slot is busy (e.g. a concurrent loop on the same pool).
+  if (wait && numThreads >= 2) {
+    // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),
+    // and calls f through a const reference, as the copied per-task functors do below.
+    struct Job {
+      TaskSetT* taskSet;
+      const StaticChunkMapper<IntegerT>* chunks;
+      StateContainer* states;
+      const typename std::decay<F>::type* f;
+    } job{&taskSet, &chunkRange, &states, &f};
+    auto runChunk = [](void* p, size_t chunk) {
+      auto& j = *static_cast<Job*>(p);
+      detail::ForkJoinAccess::runAsTask(*j.taskSet, [&j, chunk]() {
+        auto bounds = (*j.chunks)(static_cast<size_type>(chunk));
+        auto it = j.states->begin();
+        std::advance(it, static_cast<ptrdiff_t>(chunk));
+        auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
+        (*j.f)(*it, bounds.first, bounds.second);
+      });
+    };
+    if (detail::ForkJoinAccess::tryForkJoin(
+            taskSet.pool(),
+            static_cast<size_t>(numThreads),
+            static_cast<size_t>(numThreads),
+            static_cast<size_t>(callerChunk),
+            runChunk,
+            &job)) {
+      taskSet.wait();
+      return;
+    }
+  }
+
   // Schedule N-1 chunks to workers (skipping callerChunk when wait=true).
   // The generator remaps scheduler index to chunk index: indices below
   // callerChunk map 1:1, indices >= callerChunk shift up by 1.
