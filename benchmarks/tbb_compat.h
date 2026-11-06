@@ -55,6 +55,7 @@ class task_scheduler_init {
 // In oneTBB, tbb::filter::parallel -> tbb::filter_mode::parallel
 namespace filter {
 constexpr auto serial = tbb::filter_mode::serial_in_order;
+constexpr auto serial_out_of_order = tbb::filter_mode::serial_out_of_order;
 constexpr auto parallel = tbb::filter_mode::parallel;
 } // namespace filter
 
@@ -73,6 +74,7 @@ using task_scheduler_init = tbb::task_scheduler_init;
 // Pipeline filter mode compatibility - just alias the legacy types
 namespace filter {
 constexpr auto serial = tbb::filter::serial;
+constexpr auto serial_out_of_order = tbb::filter::serial_out_of_order;
 constexpr auto parallel = tbb::filter::parallel;
 } // namespace filter
 
