@@ -658,6 +658,11 @@ void parallel_for(
     return;
   }
 
+  // A worker without a chunk to claim would only wake, find nothing and exit, and a waiting
+  // caller would wait for it to do so; launch no more workers than there are chunks.
+  const size_type numDynLaunch = std::min<size_type>(
+      numToLaunch, numChunks > size_type{options.wait} ? numChunks - options.wait : 0);
+
   if (options.wait) {
     // Every participant writes the index on every claim, so it gets a destructive-interference
     // span of its own: with only a cache line (64 bytes on x86), a hot neighbour in the other half
@@ -672,7 +677,7 @@ void parallel_for(
         parRange.start,
         parRange.end,
         std::forward<F>(f),
-        static_cast<size_t>(numToLaunch),
+        static_cast<size_t>(numDynLaunch),
         chunkSize,
         numChunks,
         index,
@@ -685,7 +690,7 @@ void parallel_for(
         states,
         parRange,
         std::forward<F>(f),
-        static_cast<size_t>(numToLaunch),
+        static_cast<size_t>(numDynLaunch),
         chunkSize,
         numChunks,
         range.end,
