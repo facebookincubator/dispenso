@@ -27,7 +27,7 @@ namespace dispenso {
  * (good for pipeline data locality), higher values (3.0) favor distribution
  * (good for wide graph parallelism).
  **/
-constexpr float kDefaultPoolRecursiveLoadFactor = 1.5f;
+constexpr float kDefaultPoolRecursiveLoadFactor = 3.0f;
 class TaskSetBase;
 
 namespace detail {

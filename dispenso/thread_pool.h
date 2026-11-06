@@ -652,8 +652,7 @@ DISPENSO_DLL_ACCESS void resizeGlobalThreadPool(size_t numThreads);
 
 DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
   ssize_t curWork = workRemaining_.load(std::memory_order_relaxed);
-  ssize_t quickLoadFactor = numThreads_.load(std::memory_order_relaxed);
-  quickLoadFactor += quickLoadFactor / 2;
+  ssize_t quickLoadFactor = 3 * numThreads_.load(std::memory_order_relaxed);
   return (detail::PerPoolPerThreadInfo::isPoolRecursive(this) && curWork > quickLoadFactor) ||
       (curWork > poolLoadFactor_.load(std::memory_order_relaxed));
 }
