@@ -54,6 +54,25 @@ struct StaticChunkMapper {
   }
 };
 
+// The states a fork-join job's chunks use: a pointer to the caller's container, or nothing for
+// the stateless NoOpContainer (whose begin() refers to no storage), keeping the job one line.
+template <typename StateContainer>
+struct JobStates {
+  StateContainer* states;
+  explicit JobStates(StateContainer& s) : states(&s) {}
+  StateContainer& get() const {
+    return *states;
+  }
+};
+
+template <>
+struct JobStates<NoOpContainer> {
+  explicit JobStates(NoOpContainer&) {}
+  NoOpContainer get() const {
+    return {};
+  }
+};
+
 template <
     typename TaskSetT,
     typename IntegerT,
@@ -118,18 +137,27 @@ void parallel_for_staticImpl(
   // the pool's job slot is busy (e.g. a concurrent loop on the same pool).
   if (wait && numThreads >= 2) {
     // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),
-    // and calls f through a const reference, as the copied per-task functors do below.
-    struct Job {
+    // and calls f through a const reference, as the copied per-task functors do below. The
+    // caller writes the job just before publishing it and every worker then reads it, so it is
+    // one cache line: the chunk mapping by value, and no states pointer for stateless loops.
+    using Fn = typename std::decay<F>::type;
+    struct alignas(kCacheLineSize) Job : JobStates<StateContainer> {
+      Job(const StaticChunkMapper<IntegerT>& c, TaskSetT* t, const Fn* fn, StateContainer& st)
+          : JobStates<StateContainer>(st), chunks(c), taskSet(t), f(fn) {}
+      StaticChunkMapper<IntegerT> chunks;
       TaskSetT* taskSet;
-      const StaticChunkMapper<IntegerT>* chunks;
-      StateContainer* states;
-      const typename std::decay<F>::type* f;
-    } job{&taskSet, &chunkRange, &states, &f};
+      const Fn* f;
+    } job(chunkRange, &taskSet, &f, states);
+    static_assert(
+        !std::is_same<StateContainer, NoOpContainer>::value ||
+            sizeof(StaticChunkMapper<IntegerT>) > kCacheLineSize - 2 * sizeof(void*) ||
+            sizeof(Job) == kCacheLineSize,
+        "a stateless static fork-join job should fit one cache line");
     auto runChunk = [](void* p, size_t chunk) {
       auto& j = *static_cast<Job*>(p);
       detail::ForkJoinAccess::runAsTask(*j.taskSet, [&j, chunk]() {
-        auto bounds = (*j.chunks)(static_cast<size_type>(chunk));
-        auto it = j.states->begin();
+        auto bounds = j.chunks(static_cast<size_type>(chunk));
+        auto it = j.get().begin();
         std::advance(it, static_cast<ptrdiff_t>(chunk));
         auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
         (*j.f)(*it, bounds.first, bounds.second);
