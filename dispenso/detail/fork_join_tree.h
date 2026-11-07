@@ -7,15 +7,22 @@
 
 // Claim and completion state for ThreadPool's fork-join jobs. Not a public header.
 //
-// Every slot of a job has its own cache line (its mailbox). Whoever runs the slot claims it
-// with a compare-and-swap on that line and, when it finishes, stamps it done with a plain
-// store. Nothing else writes the line, so in the common case (owners run their own slots) no
-// two threads ever write the same line: there are no shared counters for claims or
-// completions. A job is done when every mailbox says so, which the caller learns by reading
-// them. Reads of lines that are already written overlap, so scanning even a hundred mailboxes
-// costs a few microseconds, where a shared completion counter serializes every worker's update
-// on one line. Per-worker mailboxes, and the measurements that showed how much they matter,
-// come from citor by Vitalii Shutov (https://github.com/Lallapallooza/citor).
+// Every slot of a job has two cache lines of its own: a claim line and a done line (its
+// mailbox). Whoever runs the slot claims it with a compare-and-swap on the claim line and, when
+// it finishes, stamps the mailbox done with a plain store. Nothing else writes either line, so in
+// the common case (owners run their own slots) no two threads ever write the same line: there
+// are no shared counters for claims or completions. A job is done when every mailbox says so,
+// which the caller learns by reading them. Reads of lines that are already written overlap, so
+// scanning even a hundred mailboxes costs a few microseconds, where a shared completion counter
+// serializes every worker's update on one line. Per-worker mailboxes, and the measurements that
+// showed how much they matter, come from citor by Vitalii Shutov
+// (https://github.com/Lallapallooza/citor).
+//
+// Claims are kept off the mailboxes because a waiter reads the mailbox it waits on over and over.
+// A compare-and-swap on that line would stall the owner until the line came back from the
+// waiter's core; a claim line that only its owner touches stays in the owner's cache, and the
+// owner's done store retires without waiting. Waiters read a claim line only when they may take
+// the slot over (see waitSlot).
 //
 // To keep the caller's scan short for large jobs, slots are grouped kFanout at a time into a
 // tree. A group has a mailbox of its own, which the thread owning the group's first slot fills
@@ -111,6 +118,8 @@ class ForkJoinTree {
 
   struct View {
     Mailbox* boxes;
+    // Claim lines, one per slot (level 0 only).
+    Mailbox* claims;
     Shape shape;
     uint64_t gen;
     // The pool's current generation; gen is open while the two are equal.
@@ -132,12 +141,21 @@ class ForkJoinTree {
     }
     size_t n = needed > 2 * capacity_ ? needed : 2 * capacity_;
     auto storage = makeAlignedArray<Mailbox>(n);
+    auto claimStorage = makeAlignedArray<Mailbox>(n);
     uint64_t empty = tag(closedGen, kNone);
     for (size_t i = 0; i < n; ++i) {
       storage[i].word.store(empty, std::memory_order_relaxed);
+      claimStorage[i].word.store(empty, std::memory_order_relaxed);
     }
-    boxes_.store(storage.get(), std::memory_order_release);
+    // A reader may load one array from before this and one from after; both new arrays read as
+    // newer than any job that could still be open with the old ones, so such a reader backs off.
+    auto* claims = claimStorage.get();
+    auto* boxes = storage.get();
+    storage_.reserve(storage_.size() + 2);
     storage_.push_back(std::move(storage));
+    storage_.push_back(std::move(claimStorage));
+    claims_.store(claims, std::memory_order_release);
+    boxes_.store(boxes, std::memory_order_release);
     capacity_ = n;
   }
 
@@ -145,12 +163,20 @@ class ForkJoinTree {
   // gen and numSlots first: storage only grows and is reserved before a job is published, so it
   // then covers numSlots.
   View view(uint64_t gen, size_t numSlots, const std::atomic<uint64_t>& live) const {
-    return View{boxes_.load(std::memory_order_acquire), Shape(numSlots), gen, &live};
+    return View{
+        boxes_.load(std::memory_order_acquire),
+        claims_.load(std::memory_order_acquire),
+        Shape(numSlots),
+        gen,
+        &live};
   }
 
   SlotState slot(const View& v, size_t s) const {
     uint64_t state;
     if (!payload(v, box(v, 0, s).load(std::memory_order_acquire), state)) {
+      return SlotState::kStale;
+    }
+    if (state != kDone && !payload(v, v.claims[s].word.load(std::memory_order_acquire), state)) {
       return SlotState::kStale;
     }
     return state == kClaimed ? SlotState::kClaimed
@@ -159,7 +185,7 @@ class ForkJoinTree {
 
   // Claims a slot for v's job. False if it is already claimed or done, or the job has closed.
   bool claim(const View& v, size_t s) const {
-    auto& word = box(v, 0, s);
+    auto& word = v.claims[s].word;
     uint64_t w = word.load(std::memory_order_relaxed);
     uint64_t state;
     do {
@@ -349,14 +375,18 @@ class ForkJoinTree {
     }
   }
 
+  // Spins on the slot's mailbox only. The claim line is read only every kTakeCheckInterval spins
+  // and only when the policy would let this waiter take the slot: reading it while its owner is
+  // about to claim would pull the line out of the owner's cache and stall the claim.
   template <typename Policy>
   void waitSlot(const View& v, size_t s, Policy& policy) const {
     for (size_t spins = 0;; ++spins) {
-      SlotState state = slot(v, s);
-      if (state == SlotState::kDone || state == SlotState::kStale) {
+      uint64_t state;
+      if (!payload(v, box(v, 0, s).load(std::memory_order_acquire), state) || state == kDone) {
         return;
       }
-      if (state == SlotState::kUnclaimed && policy.mayTake(s) && claim(v, s)) {
+      if ((spins & (kTakeCheckInterval - 1)) == 0 && policy.mayTake(s) &&
+          slot(v, s) == SlotState::kUnclaimed && claim(v, s)) {
         policy.run(s);
         finish(v, s);
         return;
@@ -368,7 +398,10 @@ class ForkJoinTree {
     }
   }
 
+  static constexpr size_t kTakeCheckInterval = 8;
+
   std::atomic<Mailbox*> boxes_{nullptr};
+  std::atomic<Mailbox*> claims_{nullptr};
   size_t capacity_ = 0;
   std::vector<decltype(makeAlignedArray<Mailbox>(0))> storage_;
 };
