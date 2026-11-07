@@ -404,7 +404,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // Push task i to ring i (linear layout) for fork-join scheduling.
   // Tasks that don't fit in their ring go to central queue via fallbackToken.
   // Handles workRemaining_ accounting and waking (one batch wake at the end).
-  // outstandingTaskCount_ must be managed by the caller.
+  // The TaskSet's task counts must be managed by the caller.
   template <typename Generator>
   void scheduleBulkToRings(size_t count, Generator&& gen, moodycamel::ProducerToken* fallbackToken);
 

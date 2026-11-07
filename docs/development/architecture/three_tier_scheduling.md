@@ -41,7 +41,7 @@ Populated by `scheduleBulkToRings()` via the fork-join fast path in
 - `count * 4 >= numPool` — enough tasks to meaningfully distribute
 - `count <= numPool` — at most one task per ring (kStatic pattern)
 - Not pool-recursive — no nested TaskSet
-- Not overloaded — `outstandingTaskCount_ <= taskSetLoadFactor_`
+- Not overloaded — the set's outstanding tasks (`outstanding()`) `<= taskSetLoadFactor_`
 
 ### Layout
 

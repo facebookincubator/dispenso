@@ -109,10 +109,10 @@ class TaskSet : public TaskSetBase {
     if (DISPENSO_EXPECT(canceled(), false)) {
       return;
     }
-    if (outstandingTaskCount_.load(std::memory_order_relaxed) > taskSetLoadFactor_) {
+    if (outstandingOver(taskSetLoadFactor_)) {
       f();
     } else {
-      pool_.schedule(token_, packageTask(std::forward<F>(f)));
+      pool_.schedule(token_, packageTask<true>(std::forward<F>(f)));
     }
   }
 
@@ -131,7 +131,7 @@ class TaskSet : public TaskSetBase {
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
-    pool_.schedule(token_, packageTask(std::forward<F>(f)), fq);
+    pool_.schedule(token_, packageTask<true>(std::forward<F>(f)), fq);
   }
 
   /**
@@ -148,7 +148,7 @@ class TaskSet : public TaskSetBase {
    **/
   template <typename Generator>
   void scheduleBulk(size_t count, Generator&& gen) {
-    scheduleBulkImpl(count, std::forward<Generator>(gen), &token_);
+    scheduleBulkImpl<true>(count, std::forward<Generator>(gen), &token_);
   }
 
   /**
@@ -161,7 +161,7 @@ class TaskSet : public TaskSetBase {
    **/
   template <typename Generator>
   void scheduleBulk(size_t count, Generator&& gen, ForceQueuingTag) {
-    scheduleBulkImplForceQueue(count, std::forward<Generator>(gen), &token_);
+    scheduleBulkImplForceQueue<true>(count, std::forward<Generator>(gen), &token_);
   }
 
   /**
@@ -172,7 +172,7 @@ class TaskSet : public TaskSetBase {
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
-    if (outstandingTaskCount_.load(std::memory_order_acquire) == 0 && !hasException()) {
+    if (outstanding() == 0 && !hasException()) {
       return canceled_.load(std::memory_order_acquire);
     }
     return waitSlow();
@@ -319,8 +319,8 @@ class ConcurrentTaskSet : public TaskSetBase {
     // 3. Pool global: non-recursive callers inline at the loose poolLoadFactor_
     // After this check, use ForceQueuingTag to skip the redundant check
     // in ThreadPool::schedule.
-    if (outstandingTaskCount_.load(std::memory_order_relaxed) > taskSetLoadFactor_ &&
-        DISPENSO_EXPECT(!canceled(), true) && detail::PerPoolPerThreadInfo::canInlineSchedule()) {
+    if (outstandingOver(taskSetLoadFactor_) && DISPENSO_EXPECT(!canceled(), true) &&
+        detail::PerPoolPerThreadInfo::canInlineSchedule()) {
       detail::InlineDepthGuard depthGuard;
       f();
       return;
@@ -332,7 +332,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedule(packageTask(std::forward<F>(f)), ForceQueuingTag());
+          pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -340,7 +340,7 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedule(packageTask(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
   }
 
   /**
@@ -359,10 +359,10 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
     if (cost_ == TaskCost::kHeavy) {
-      pool_.schedulePlaced(packageTask(std::forward<F>(f)), fq);
+      pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), fq);
       return;
     }
-    pool_.schedule(packageTask(std::forward<F>(f)), fq);
+    pool_.schedule(packageTask<false>(std::forward<F>(f)), fq);
   }
 
   /**
@@ -380,10 +380,10 @@ class ConcurrentTaskSet : public TaskSetBase {
   template <typename Generator>
   void scheduleBulk(size_t count, Generator&& gen) {
     if (cost_ == TaskCost::kHeavy) {
-      scheduleBulkImplPlaced(count, std::forward<Generator>(gen));
+      scheduleBulkImplPlaced<false>(count, std::forward<Generator>(gen));
       return;
     }
-    scheduleBulkImpl(count, std::forward<Generator>(gen), nullptr);
+    scheduleBulkImpl<false>(count, std::forward<Generator>(gen), nullptr);
   }
 
   /**
@@ -396,7 +396,7 @@ class ConcurrentTaskSet : public TaskSetBase {
    **/
   template <typename Generator>
   void scheduleBulk(size_t count, Generator&& gen, ForceQueuingTag) {
-    scheduleBulkImplForceQueue(count, std::forward<Generator>(gen), nullptr);
+    scheduleBulkImplForceQueue<false>(count, std::forward<Generator>(gen), nullptr);
   }
 
   /**
@@ -405,7 +405,7 @@ class ConcurrentTaskSet : public TaskSetBase {
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
-    if (outstandingTaskCount_.load(std::memory_order_acquire) == 0 && !hasException()) {
+    if (outstanding() == 0 && !hasException()) {
       return canceled_.load(std::memory_order_acquire);
     }
     return waitSlow();
@@ -467,8 +467,8 @@ class ConcurrentTaskSet : public TaskSetBase {
       bool skipRecheck = false,
       float poolRecursiveLoadFactor = kDefaultPoolRecursiveLoadFactor) {
     ssize_t placedThreshold = std::max(pool_.numThreads() + 1, taskSetLoadFactor_ / 2);
-    if (outstandingTaskCount_.load(std::memory_order_relaxed) > placedThreshold &&
-        DISPENSO_EXPECT(!canceled(), true) && detail::PerPoolPerThreadInfo::canInlineSchedule()) {
+    if (outstandingOver(placedThreshold) && DISPENSO_EXPECT(!canceled(), true) &&
+        detail::PerPoolPerThreadInfo::canInlineSchedule()) {
       detail::InlineDepthGuard depthGuard;
       f();
       return;
@@ -480,7 +480,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedulePlaced(packageTask(std::forward<F>(f)), ForceQueuingTag());
+          pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -488,13 +488,13 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedulePlaced(packageTask(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
   }
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedulePlaced(F&& f, ForceQueuingTag) {
-    pool_.schedulePlaced(packageTask(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
   }
 
   template <typename Result>

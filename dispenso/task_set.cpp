@@ -106,7 +106,7 @@ bool ConcurrentTaskSet::waitSlow() {
   // Work may be in the central queue or in per-thread rings (via proactive
   // wake). Drain each source fully before switching to avoid oscillation.
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  while (outstanding()) {
     // Drain central queue
     while (pool_.tryExecuteNext()) {
     }
@@ -114,7 +114,7 @@ bool ConcurrentTaskSet::waitSlow() {
     while (pool_.tryExecuteNextFromRings(startRing)) {
     }
     // If neither had work, yield and retry
-    if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+    if (outstanding()) {
       std::this_thread::yield();
     }
   }
@@ -124,7 +124,7 @@ bool ConcurrentTaskSet::waitSlow() {
 
 bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire) && maxToExecute) {
+  while (outstanding() && maxToExecute) {
     if (pool_.tryExecuteNext()) {
       --maxToExecute;
     } else if (pool_.tryExecuteNextFromRings(startRing)) {
@@ -137,7 +137,7 @@ bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   // Must check completion prior to checking exceptions, otherwise there could be a case where
   // exceptions are checked, then an exception is propagated, and then we return whether all items
   // have been completed, thus dropping the exception.
-  if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  if (outstanding()) {
     return false;
   }
 
@@ -160,12 +160,12 @@ bool TaskSet::waitSlow() {
 
   // Then drain central queue, rings, repeat until done.
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  while (outstanding()) {
     while (pool_.tryExecuteNext()) {
     }
     while (pool_.tryExecuteNextFromRings(startRing)) {
     }
-    if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+    if (outstanding()) {
       std::this_thread::yield();
     }
   }
@@ -175,7 +175,7 @@ bool TaskSet::waitSlow() {
 
 bool TaskSet::tryWait(size_t maxToExecute) {
   ssize_t maxToExe = static_cast<ssize_t>(maxToExecute);
-  while (outstandingTaskCount_.load(std::memory_order_acquire) && maxToExe) {
+  while (outstanding() && maxToExe) {
     if (pool_.tryExecuteNextFromProducerToken(token_)) {
       --maxToExe;
     } else {
@@ -188,7 +188,7 @@ bool TaskSet::tryWait(size_t maxToExecute) {
   // have been completed, thus dropping the exception.
 
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire) && maxToExe) {
+  while (outstanding() && maxToExe) {
     if (pool_.tryExecuteNext()) {
       --maxToExe;
     } else if (pool_.tryExecuteNextFromRings(startRing)) {
@@ -198,7 +198,7 @@ bool TaskSet::tryWait(size_t maxToExecute) {
     }
   }
 
-  if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  if (outstanding()) {
     return false;
   }
 

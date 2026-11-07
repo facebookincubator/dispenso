@@ -739,7 +739,7 @@ TEST(ThreadPool, ResizeGrowConcurrentBulk) {
           std::this_thread::yield();
         }
         // wait() must return — the shrink path drains rings of stopped threads
-        // back to the central queue, so outstandingTaskCount_ reaches zero even
+        // back to the central queue, so the task set's tasks all finish even
         // if shrink races with scheduleBulkToRings.
         taskSet.wait();
       });
