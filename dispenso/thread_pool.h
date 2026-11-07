@@ -484,14 +484,11 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // requires the job to be open.
   // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
   static constexpr size_t kForkJoinPoolWorkInterval = 256;
-  // How long a job is open before waiters take over slots whose awake owners have not claimed
-  // them yet: taking them early only serializes the work on the taker.
-  static constexpr int64_t kForkJoinStealGraceNs = 4000;
-  // Written for every job: the generation (twice), and when the open job started
-  // (forkJoinNowNs; the steal grace runs from it). Workers poll this line.
+  // Written for every job: the generation (twice), and when the open job started (in fork-join
+  // clock ticks; the steal grace runs from it, see thread_pool.cpp). Workers poll this line.
   alignas(kCacheLineSize) std::atomic<uint64_t> fjGen_{0};
   std::atomic<size_t> fjSlots_{0};
-  std::atomic<int64_t> fjStartNs_{0};
+  std::atomic<int64_t> fjStartTicks_{0};
   // The job's description. Workers read it for every job, so the producer stores a field only
   // when it changes: a loop run again and again leaves the line shared by every worker.
   alignas(kCacheLineSize) std::atomic<size_t> fjOwners_{0};
@@ -500,19 +497,17 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   void (*fjRun_)(void*, size_t) = nullptr;
   void* fjCtx_ = nullptr;
   alignas(kCacheLineSize) detail::ForkJoinTree fjTree_;
-  // Warm window: how long a worker keeps spinning, instead of parking, after taking part in a
-  // job. The producer sets it from the recent spacing and length of jobs (see tryForkJoin); it
-  // is zero when jobs average more than kForkJoinMaxWarmGapNs apart or kForkJoinMaxWarmLenNs
-  // long, or further apart than they are long.
-  static constexpr int64_t kForkJoinMaxWarmGapNs = 300000;
-  static constexpr int64_t kForkJoinMaxWarmLenNs = 300000;
-  alignas(kCacheLineSize) std::atomic<int64_t> fjWarmNs_{0};
+  // Warm window, in fork-join clock ticks: how long a worker keeps spinning, instead of parking,
+  // after taking part in a job. The producer sets it from the recent spacing and length of jobs
+  // (see tryForkJoin); it is zero when jobs come far apart, are long, or are further apart than
+  // they are long.
+  alignas(kCacheLineSize) std::atomic<int64_t> fjWarmTicks_{0};
   // Producers only: fjBusy_ holds the job slot, and under it, when the last job ended and moving
   // averages of the gap between jobs and of their length. Workers never read this line.
   alignas(kCacheLineSize) std::atomic<bool> fjBusy_{false};
-  int64_t fjEndNs_ = 0;
-  int64_t fjGapAvgNs_ = 0;
-  int64_t fjLenAvgNs_ = 0;
+  int64_t fjEndTicks_ = 0;
+  int64_t fjGapAvgTicks_ = 0;
+  int64_t fjLenAvgTicks_ = 0;
   // The first exception a slot threw. Present without exceptions too, so the layout does not
   // depend on the exception mode.
   alignas(kCacheLineSize) std::atomic<bool> fjFailed_{false};

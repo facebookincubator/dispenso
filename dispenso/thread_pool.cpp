@@ -6,8 +6,10 @@
  */
 
 #include <dispenso/detail/quanta.h>
+#include <dispenso/detail/timestamp.h>
 #include <dispenso/thread_pool.h>
-#include <dispenso/timing.h>
+
+#include <chrono>
 
 #if defined DISPENSO_DEBUG
 #include <iostream>
@@ -16,9 +18,47 @@
 namespace dispenso {
 
 namespace {
-// getTime() reads the calibrated cycle counter where there is one, falling back to the C++ clock.
-int64_t forkJoinNowNs() {
-  return static_cast<int64_t>(getTime() * 1e9);
+// Fork-join's clock, for the steal grace and the warm window, which only need rough intervals:
+// the timestamp counter read without ordering where it advances at a fixed rate, the C++ clock in
+// nanoseconds otherwise. Times stay in its ticks; the limits below are converted to ticks once.
+struct ForkJoinClock {
+  bool counter;
+  double ticksPerNs;
+  // How long a job is open before waiters take over slots whose awake owners have not claimed
+  // them yet: taking them early only serializes the work on the taker.
+  int64_t stealGrace;
+  // Workers stay warm only for jobs that average at most this long and this far apart.
+  int64_t maxWarmGap;
+  int64_t maxWarmLen;
+};
+
+const ForkJoinClock& forkJoinClock() {
+  static const ForkJoinClock clock = [] {
+    ForkJoinClock c{false, 1.0, 0, 0, 0};
+#if defined(DISPENSO_HAS_TIMESTAMP)
+    double ticksPerNs = detail::timestampTicksPerNs();
+    if (ticksPerNs > 0) {
+      c.counter = true;
+      c.ticksPerNs = ticksPerNs;
+    }
+#endif // DISPENSO_HAS_TIMESTAMP
+    c.stealGrace = static_cast<int64_t>(4000 * c.ticksPerNs);
+    c.maxWarmGap = static_cast<int64_t>(300000 * c.ticksPerNs);
+    c.maxWarmLen = static_cast<int64_t>(300000 * c.ticksPerNs);
+    return c;
+  }();
+  return clock;
+}
+
+inline int64_t forkJoinNow() {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+  if (forkJoinClock().counter) {
+    return static_cast<int64_t>(detail::timestampRelaxed());
+  }
+#endif // DISPENSO_HAS_TIMESTAMP
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 size_t getAdjustedThreadCount(size_t requested) {
@@ -230,8 +270,8 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         forkJoinParticipate(ringIndex, fjSeen)) {
       markWorkDone(isWorking);
       failCount = 0;
-      int64_t warm = fjWarmNs_.load(std::memory_order_relaxed);
-      fjWarmUntil = warm > 0 ? forkJoinNowNs() + warm : 0;
+      int64_t warm = fjWarmTicks_.load(std::memory_order_relaxed);
+      fjWarmUntil = warm > 0 ? forkJoinNow() + warm : 0;
       continue;
     }
     int localWorkDone = 0;
@@ -282,7 +322,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     if (failCount >= kDefaultSpinLimit) {
       if (fjWarmUntil != 0) {
         // Closely spaced fork-join jobs: keep spinning so the next one finds us awake.
-        if (forkJoinNowNs() < fjWarmUntil) {
+        if (forkJoinNow() < fjWarmUntil) {
           failCount = kSpinCheckInterval;
           continue;
         }
@@ -357,8 +397,8 @@ struct ThreadPool::ForkJoinPolicy {
   // taken back to back, by several takers, instead of each costing another grace period.
   bool isLate() {
     if (!late) {
-      late = forkJoinNowNs() - pool.fjStartNs_.load(std::memory_order_relaxed) >=
-          kForkJoinStealGraceNs;
+      late = forkJoinNow() - pool.fjStartTicks_.load(std::memory_order_relaxed) >=
+          forkJoinClock().stealGrace;
     }
     return late;
   }
@@ -452,20 +492,21 @@ bool ThreadPool::tryForkJoin(
   // the job's own CPU, and a wake (tens of us) is a real part of each job. For long jobs it is
   // not, and workers spinning through the rest of the job slow their SMT siblings that are
   // still working.
-  int64_t start = forkJoinNowNs();
+  int64_t start = forkJoinNow();
   // Clamp the gap so a long idle period is forgotten after a few close jobs.
+  const ForkJoinClock& clock = forkJoinClock();
   int64_t gap =
-      fjEndNs_ != 0 ? std::min(start - fjEndNs_, 4 * kForkJoinMaxWarmGapNs) : kForkJoinMaxWarmGapNs;
-  fjGapAvgNs_ = fjGapAvgNs_ != 0 ? (3 * fjGapAvgNs_ + gap) / 4 : gap;
-  bool warm = fjGapAvgNs_ <= kForkJoinMaxWarmGapNs && fjLenAvgNs_ <= kForkJoinMaxWarmLenNs &&
-      fjGapAvgNs_ <= fjLenAvgNs_;
+      fjEndTicks_ != 0 ? std::min(start - fjEndTicks_, 4 * clock.maxWarmGap) : clock.maxWarmGap;
+  fjGapAvgTicks_ = fjGapAvgTicks_ != 0 ? (3 * fjGapAvgTicks_ + gap) / 4 : gap;
+  bool warm = fjGapAvgTicks_ <= clock.maxWarmGap && fjLenAvgTicks_ <= clock.maxWarmLen &&
+      fjGapAvgTicks_ <= fjLenAvgTicks_;
   // Workers read the window after each job; move it only when it changes by more than an
   // eighth, so steady jobs do not invalidate the line every time.
-  int64_t warmNs = warm ? 2 * fjGapAvgNs_ + fjLenAvgNs_ : 0;
-  int64_t oldWarmNs = fjWarmNs_.load(std::memory_order_relaxed);
-  int64_t warmDiff = warmNs > oldWarmNs ? warmNs - oldWarmNs : oldWarmNs - warmNs;
-  if ((warmNs == 0) != (oldWarmNs == 0) || warmDiff > oldWarmNs / 8) {
-    fjWarmNs_.store(warmNs, std::memory_order_relaxed);
+  int64_t warmTicks = warm ? 2 * fjGapAvgTicks_ + fjLenAvgTicks_ : 0;
+  int64_t oldWarmTicks = fjWarmTicks_.load(std::memory_order_relaxed);
+  int64_t warmDiff = warmTicks > oldWarmTicks ? warmTicks - oldWarmTicks : oldWarmTicks - warmTicks;
+  if ((warmTicks == 0) != (oldWarmTicks == 0) || warmDiff > oldWarmTicks / 8) {
+    fjWarmTicks_.store(warmTicks, std::memory_order_relaxed);
   }
   if (fjRun_ != run) {
     fjRun_ = run;
@@ -489,7 +530,7 @@ bool ThreadPool::tryForkJoin(
   if (fjCascade_.load(std::memory_order_relaxed) != cascade) {
     fjCascade_.store(cascade, std::memory_order_relaxed);
   }
-  fjStartNs_.store(start, std::memory_order_relaxed);
+  fjStartTicks_.store(start, std::memory_order_relaxed);
   // Release: a reader that sees the job sees its fields and the tree storage.
   fjGen_.store(closed + 1, std::memory_order_release);
 
@@ -517,9 +558,9 @@ bool ThreadPool::tryForkJoin(
     fjException_ = nullptr;
     fjFailed_.store(false, std::memory_order_relaxed);
   }
-  fjEndNs_ = forkJoinNowNs();
-  int64_t len = fjEndNs_ - start;
-  fjLenAvgNs_ = fjLenAvgNs_ != 0 ? (3 * fjLenAvgNs_ + len) / 4 : len;
+  fjEndTicks_ = forkJoinNow();
+  int64_t len = fjEndTicks_ - start;
+  fjLenAvgTicks_ = fjLenAvgTicks_ != 0 ? (3 * fjLenAvgTicks_ + len) / 4 : len;
   // Every slot is claimed and finished, so no further claim can succeed; close the job.
   fjGen_.store(closed + 2, std::memory_order_release);
   fjBusy_.store(false, std::memory_order_release);
