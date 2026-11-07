@@ -459,21 +459,36 @@ bool ThreadPool::tryForkJoin(
   fjGapAvgNs_ = fjGapAvgNs_ != 0 ? (3 * fjGapAvgNs_ + gap) / 4 : gap;
   bool warm = fjGapAvgNs_ <= kForkJoinMaxWarmGapNs && fjLenAvgNs_ <= kForkJoinMaxWarmLenNs &&
       fjGapAvgNs_ <= fjLenAvgNs_;
-  fjWarmNs_.store(warm ? 2 * fjGapAvgNs_ + fjLenAvgNs_ : 0, std::memory_order_relaxed);
-  fjRun_ = run;
-  fjCtx_ = ctx;
-  fjOwners_.store(numOwners, std::memory_order_relaxed);
-  fjFailed_.store(false, std::memory_order_relaxed);
-  fjException_ = nullptr;
+  // Workers read the window after each job; move it only when it changes by more than an
+  // eighth, so steady jobs do not invalidate the line every time.
+  int64_t warmNs = warm ? 2 * fjGapAvgNs_ + fjLenAvgNs_ : 0;
+  int64_t oldWarmNs = fjWarmNs_.load(std::memory_order_relaxed);
+  int64_t warmDiff = warmNs > oldWarmNs ? warmNs - oldWarmNs : oldWarmNs - warmNs;
+  if ((warmNs == 0) != (oldWarmNs == 0) || warmDiff > oldWarmNs / 8) {
+    fjWarmNs_.store(warmNs, std::memory_order_relaxed);
+  }
+  if (fjRun_ != run) {
+    fjRun_ = run;
+  }
+  if (fjCtx_ != ctx) {
+    fjCtx_ = ctx;
+  }
+  if (fjOwners_.load(std::memory_order_relaxed) != numOwners) {
+    fjOwners_.store(numOwners, std::memory_order_relaxed);
+  }
   uint64_t closed = fjGen_.load(std::memory_order_relaxed);
   fjTree_.reserve(numSlots, closed);
   // Release: a reader that sees this count also sees the previous job closed (see
   // forkJoinParticipate).
-  fjSlots_.store(numSlots, std::memory_order_release);
+  if (fjSlots_.load(std::memory_order_relaxed) != numSlots) {
+    fjSlots_.store(numSlots, std::memory_order_release);
+  }
   int32_t wakeCount =
       static_cast<int32_t>(std::min(numOwners, numRings_.load(std::memory_order_acquire)));
   bool cascade = enableEpochWaiter_.load(std::memory_order_acquire) && ws->totalSleeping() > 0;
-  fjCascade_.store(cascade, std::memory_order_relaxed);
+  if (fjCascade_.load(std::memory_order_relaxed) != cascade) {
+    fjCascade_.store(cascade, std::memory_order_relaxed);
+  }
   fjStartNs_.store(start, std::memory_order_relaxed);
   // Release: a reader that sees the job sees its fields and the tree storage.
   fjGen_.store(closed + 1, std::memory_order_release);
@@ -499,6 +514,8 @@ bool ThreadPool::tryForkJoin(
   std::exception_ptr failure;
   if (fjFailed_.load(std::memory_order_acquire)) {
     failure = std::move(fjException_);
+    fjException_ = nullptr;
+    fjFailed_.store(false, std::memory_order_relaxed);
   }
   fjEndNs_ = forkJoinNowNs();
   int64_t len = fjEndNs_ - start;

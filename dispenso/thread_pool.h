@@ -487,32 +487,35 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // How long a job is open before waiters take over slots whose awake owners have not claimed
   // them yet: taking them early only serializes the work on the taker.
   static constexpr int64_t kForkJoinStealGraceNs = 4000;
-  // When the open job started (forkJoinNowNs); the steal grace runs from it.
-  std::atomic<int64_t> fjStartNs_{0};
+  // Written for every job: the generation (twice), and when the open job started
+  // (forkJoinNowNs; the steal grace runs from it). Workers poll this line.
   alignas(kCacheLineSize) std::atomic<uint64_t> fjGen_{0};
   std::atomic<size_t> fjSlots_{0};
-  alignas(kCacheLineSize) std::atomic<bool> fjBusy_{false};
-  std::atomic<size_t> fjOwners_{0};
+  std::atomic<int64_t> fjStartNs_{0};
+  // The job's description. Workers read it for every job, so the producer stores a field only
+  // when it changes: a loop run again and again leaves the line shared by every worker.
+  alignas(kCacheLineSize) std::atomic<size_t> fjOwners_{0};
   // Set when the job's wake goes through the cascade tree (see tryForkJoin).
   std::atomic<bool> fjCascade_{false};
   void (*fjRun_)(void*, size_t) = nullptr;
   void* fjCtx_ = nullptr;
-  detail::ForkJoinTree fjTree_;
+  alignas(kCacheLineSize) detail::ForkJoinTree fjTree_;
   // Warm window: how long a worker keeps spinning, instead of parking, after taking part in a
   // job. The producer sets it from the recent spacing and length of jobs (see tryForkJoin); it
   // is zero when jobs average more than kForkJoinMaxWarmGapNs apart or kForkJoinMaxWarmLenNs
   // long, or further apart than they are long.
   static constexpr int64_t kForkJoinMaxWarmGapNs = 300000;
   static constexpr int64_t kForkJoinMaxWarmLenNs = 300000;
-  std::atomic<int64_t> fjWarmNs_{0};
-  // Producer-only, under fjBusy_: when the last job ended, and moving averages of the gap
-  // between jobs and of their length.
+  alignas(kCacheLineSize) std::atomic<int64_t> fjWarmNs_{0};
+  // Producers only: fjBusy_ holds the job slot, and under it, when the last job ended and moving
+  // averages of the gap between jobs and of their length. Workers never read this line.
+  alignas(kCacheLineSize) std::atomic<bool> fjBusy_{false};
   int64_t fjEndNs_ = 0;
   int64_t fjGapAvgNs_ = 0;
   int64_t fjLenAvgNs_ = 0;
   // The first exception a slot threw. Present without exceptions too, so the layout does not
   // depend on the exception mode.
-  std::atomic<bool> fjFailed_{false};
+  alignas(kCacheLineSize) std::atomic<bool> fjFailed_{false};
   std::exception_ptr fjException_;
 
   // The fork-join job primitive behind dispenso's algorithms (reached through
