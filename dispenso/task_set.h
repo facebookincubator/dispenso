@@ -170,7 +170,13 @@ class TaskSet : public TaskSetBase {
    *
    * @return true if the TaskSet was canceled, false otherwise
    **/
-  DISPENSO_DLL_ACCESS bool wait();
+  bool wait() {
+    // Nothing outstanding and nothing thrown: done, without calling into the library.
+    if (outstandingTaskCount_.load(std::memory_order_acquire) == 0 && !hasException()) {
+      return canceled_.load(std::memory_order_acquire);
+    }
+    return waitSlow();
+  }
 
   /**
    * See if the currently scheduled functors can be completed while stealing and executing at most
@@ -217,6 +223,8 @@ class TaskSet : public TaskSetBase {
  private:
   DISPENSO_DLL_ACCESS moodycamel::ProducerToken makeToken(
       moodycamel::ConcurrentQueue<OnceFunction>& pool);
+
+  DISPENSO_DLL_ACCESS bool waitSlow();
 
   moodycamel::ProducerToken token_;
 
@@ -395,7 +403,13 @@ class ConcurrentTaskSet : public TaskSetBase {
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
    **/
-  DISPENSO_DLL_ACCESS bool wait();
+  bool wait() {
+    // Nothing outstanding and nothing thrown: done, without calling into the library.
+    if (outstandingTaskCount_.load(std::memory_order_acquire) == 0 && !hasException()) {
+      return canceled_.load(std::memory_order_acquire);
+    }
+    return waitSlow();
+  }
 
   /**
    * See if the currently scheduled functors can be completed while stealing and executing at most
@@ -440,6 +454,8 @@ class ConcurrentTaskSet : public TaskSetBase {
   }
 
  private:
+  DISPENSO_DLL_ACCESS bool waitSlow();
+
   bool tryExecuteNext() {
     return pool_.tryExecuteNext();
   }

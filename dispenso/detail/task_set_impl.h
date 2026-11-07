@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <cassert>
+
 #include <exception>
 
 #include <dispenso/detail/per_thread_info.h>
@@ -42,6 +44,40 @@ struct SchedulePlacedWrapper;
 
 DISPENSO_DLL_ACCESS void pushThreadTaskSet(TaskSetBase* tasks);
 DISPENSO_DLL_ACCESS void popThreadTaskSet();
+
+// The calling thread's stack of task sets whose tasks it is running (the innermost is
+// parentTaskSet()). 64 deep is far more than any real nesting needs.
+struct ThreadTaskStack {
+  static constexpr int32_t kMaxSize = 64;
+  int32_t size = 0;
+  TaskSetBase* sets[kMaxSize] = {};
+};
+DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStack();
+
+// Makes a task set the thread's current parent for the scope, unless it already is (a set
+// running its own tasks recursively). One thread-local lookup for the push, the check and the
+// pop: they run around every task, and each out-of-line call costs a call into the library.
+class ParentTaskSetScope {
+ public:
+  explicit ParentTaskSetScope(TaskSetBase* t)
+      : stack_(threadTaskStack()), pushed_(stack_.size == 0 || stack_.sets[stack_.size - 1] != t) {
+    if (pushed_) {
+      assert(stack_.size < ThreadTaskStack::kMaxSize && "TaskSet parent stack overflow");
+      stack_.sets[stack_.size++] = t;
+    }
+  }
+  ~ParentTaskSetScope() {
+    if (pushed_) {
+      --stack_.size;
+    }
+  }
+  ParentTaskSetScope(const ParentTaskSetScope&) = delete;
+  ParentTaskSetScope& operator=(const ParentTaskSetScope&) = delete;
+
+ private:
+  ThreadTaskStack& stack_;
+  bool pushed_;
+};
 
 } // namespace detail
 
@@ -123,23 +159,19 @@ class TaskSetBase {
       // thread. This happens with ConcurrentTaskSet self-recursion (scheduling
       // tasks from within tasks on the same set), which is normal and expected.
       // Only actual nesting of *different* TaskSets needs stack tracking.
-      bool pushed = (parentTaskSet() != this);
-      if (pushed) {
-        detail::pushThreadTaskSet(this);
-      }
-      if (!canceled_.load(std::memory_order_acquire)) {
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
 #if defined(__cpp_exceptions)
-        try {
-          f();
-        } catch (...) {
-          trySetCurrentException(std::current_exception());
-        }
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
 #else
-        f();
+          f();
 #endif // __cpp_exceptions
-      }
-      if (pushed) {
-        detail::popThreadTaskSet();
+        }
       }
       outstandingTaskCount_.fetch_sub(1, std::memory_order_release);
     };
@@ -152,23 +184,19 @@ class TaskSetBase {
     return [this, f = std::move(f)]() mutable {
       // Same conditional guard as packageTask: skip push/pop if this TaskSet
       // is already the current parent (self-recursive bulk scheduling).
-      bool pushed = (parentTaskSet() != this);
-      if (pushed) {
-        detail::pushThreadTaskSet(this);
-      }
-      if (!canceled_.load(std::memory_order_acquire)) {
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
 #if defined(__cpp_exceptions)
-        try {
-          f();
-        } catch (...) {
-          trySetCurrentException(std::current_exception());
-        }
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
 #else
-        f();
+          f();
 #endif // __cpp_exceptions
-      }
-      if (pushed) {
-        detail::popThreadTaskSet();
+        }
       }
       outstandingTaskCount_.fetch_sub(1, std::memory_order_release);
     };

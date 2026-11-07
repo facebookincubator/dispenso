@@ -12,29 +12,31 @@
 namespace dispenso {
 
 namespace detail {
-// 64 depth is pretty ridiculous, but try not to step on anyone's feet.
-constexpr int32_t kMaxTasksStackSize = 64;
+namespace {
+DISPENSO_THREAD_LOCAL ThreadTaskStack g_taskStack;
+} // namespace
 
-DISPENSO_THREAD_LOCAL TaskSetBase* g_taskStack[kMaxTasksStackSize];
-DISPENSO_THREAD_LOCAL int32_t g_taskStackSize = 0;
+ThreadTaskStack& threadTaskStack() {
+  return g_taskStack;
+}
 
 void pushThreadTaskSet(TaskSetBase* t) {
 #ifndef NDEBUG
-  if (g_taskStackSize < 0 || g_taskStackSize >= kMaxTasksStackSize) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when pushing: %d\n", g_taskStackSize);
+  if (g_taskStack.size < 0 || g_taskStack.size >= ThreadTaskStack::kMaxSize) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when pushing: %d\n", g_taskStack.size);
     std::abort();
   }
 #endif // NDEBUG
-  g_taskStack[g_taskStackSize++] = t;
+  g_taskStack.sets[g_taskStack.size++] = t;
 }
 void popThreadTaskSet() {
 #ifndef NDEBUG
-  if (g_taskStackSize <= 0) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", g_taskStackSize);
+  if (g_taskStack.size <= 0) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", g_taskStack.size);
     std::abort();
   }
 #endif // NDEBUG
-  --g_taskStackSize;
+  --g_taskStack.size;
 }
 } // namespace detail
 
@@ -42,13 +44,13 @@ TaskSetBase* parentTaskSet() {
   using namespace detail;
 
 #ifndef NDEBUG
-  if (g_taskStackSize < 0 || g_taskStackSize >= kMaxTasksStackSize) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when accessing: %d\n", g_taskStackSize);
+  if (g_taskStack.size < 0 || g_taskStack.size >= ThreadTaskStack::kMaxSize) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when accessing: %d\n", g_taskStack.size);
     std::abort();
   }
 #endif // NDEBUG
 
-  return g_taskStackSize ? g_taskStack[g_taskStackSize - 1] : nullptr;
+  return g_taskStack.size ? g_taskStack.sets[g_taskStack.size - 1] : nullptr;
 }
 
 void TaskSetBase::trySetCurrentException(std::exception_ptr e) {
@@ -92,7 +94,7 @@ inline bool TaskSetBase::testAndResetException() {
   return canceled_.load(std::memory_order_acquire);
 }
 
-bool ConcurrentTaskSet::wait() {
+bool ConcurrentTaskSet::waitSlow() {
   // Steal work until our set is unblocked.  Note that this is not the
   // fastest possible way to unblock the current set, but it will alleviate
   // deadlock, and should provide decent throughput for all waiters.
@@ -146,7 +148,7 @@ moodycamel::ProducerToken TaskSet::makeToken(moodycamel::ConcurrentQueue<OnceFun
   return moodycamel::ProducerToken(pool);
 }
 
-bool TaskSet::wait() {
+bool TaskSet::waitSlow() {
   // Steal work until our set is unblocked.
   // The deadlock scenario mentioned goes as follows:  N threads in the
   // ThreadPool.  Each thread is running code that is using TaskSets.  No
