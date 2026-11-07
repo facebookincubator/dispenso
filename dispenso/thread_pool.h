@@ -536,7 +536,13 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // The fork-join tree's policy (see ForkJoinTree): when to take over another owner's slot,
   // how to run one, and what to do while waiting.
   struct ForkJoinPolicy;
-  bool forkJoinParticipate(int32_t ringIndex, uint64_t& seenGen);
+  // ws and rings are the worker's own copies of wakeState_ and numRings_, which change only while
+  // every worker is stopped (resizeLocked), so a job does not read those shared lines again.
+  bool forkJoinParticipate(
+      int32_t ringIndex,
+      uint64_t& seenGen,
+      detail::PoolWakeState* ws,
+      size_t rings);
 
   alignas(kCacheLineSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
   std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};

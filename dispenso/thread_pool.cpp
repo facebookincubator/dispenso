@@ -252,6 +252,8 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
   detail::PerPoolPerThreadInfo::registerPool(this, &ptoken, ringIndex);
   auto* ws = detail::consumeLoad(wakeState_);
   assert(ws && "wakeState_ null — threads must not outlive their PoolWakeState");
+  // Like wakeState_, the ring count changes only while every worker is stopped (resizeLocked).
+  const size_t myRings = numRings_.load(std::memory_order_acquire);
   uint32_t epoch = ws->waiterFor(ringIndex).current();
   size_t myRingIndex = static_cast<size_t>(ringIndex);
   Ring& myRing = rings_[myRingIndex];
@@ -267,7 +269,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     // While warm (closely spaced jobs) look on every iteration: the next job is what we wait for.
     int fjCheckMask = fjWarmUntil != 0 ? 0 : kForkJoinCheckInterval - 1;
     if ((failCount & fjCheckMask) == 0 && fjGen_.load(std::memory_order_relaxed) != fjSeen &&
-        forkJoinParticipate(ringIndex, fjSeen)) {
+        forkJoinParticipate(ringIndex, fjSeen, ws, myRings)) {
       markWorkDone(isWorking);
       failCount = 0;
       int64_t warm = fjWarmTicks_.load(std::memory_order_relaxed);
@@ -387,11 +389,19 @@ struct ThreadPool::ForkJoinPolicy {
   bool late = false;
 
   ForkJoinPolicy(ThreadPool& p, const detail::ForkJoinTree::View& job, size_t numOwners)
-      : pool(p),
-        numSlots(job.shape.numSlots),
-        owners(numOwners),
-        ws(detail::consumeLoad(p.wakeState_)),
-        rings(p.numRings_.load(std::memory_order_acquire)) {}
+      : ForkJoinPolicy(
+            p,
+            job,
+            numOwners,
+            detail::consumeLoad(p.wakeState_),
+            p.numRings_.load(std::memory_order_acquire)) {}
+  ForkJoinPolicy(
+      ThreadPool& p,
+      const detail::ForkJoinTree::View& job,
+      size_t numOwners,
+      detail::PoolWakeState* wakeState,
+      size_t numRings)
+      : pool(p), numSlots(job.shape.numSlots), owners(numOwners), ws(wakeState), rings(numRings) {}
 
   // The grace is the job's age, not a waiter's: when a whole group is late, its slots are then
   // taken back to back, by several takers, instead of each costing another grace period.
@@ -432,7 +442,11 @@ struct ThreadPool::ForkJoinPolicy {
   }
 };
 
-bool ThreadPool::forkJoinParticipate(int32_t ringIndex, uint64_t& seenGen) {
+bool ThreadPool::forkJoinParticipate(
+    int32_t ringIndex,
+    uint64_t& seenGen,
+    detail::PoolWakeState* ws,
+    size_t rings) {
   uint64_t gen = fjGen_.load(std::memory_order_acquire);
   seenGen = gen;
   if (!(gen & 1)) {
@@ -452,16 +466,14 @@ bool ThreadPool::forkJoinParticipate(int32_t ringIndex, uint64_t& seenGen) {
   }
   if (fjCascade_.load(std::memory_order_relaxed)) {
     // Wake our cascade target group before starting our own slots.
-    auto* ws = detail::consumeLoad(wakeState_);
-    int32_t wakeCount =
-        static_cast<int32_t>(std::min(owners, numRings_.load(std::memory_order_acquire)));
+    int32_t wakeCount = static_cast<int32_t>(std::min(owners, rings));
     int32_t target = ws->cascadeTargetFor(ringIndex, wakeCount);
     if (target >= 0) {
       ws->cascadeWake(target);
     }
   }
   auto job = fjTree_.view(gen, numSlots, fjGen_);
-  ForkJoinPolicy policy(*this, job, owners);
+  ForkJoinPolicy policy(*this, job, owners, ws, rings);
   size_t ran =
       fjTree_.participate(job, owner * numSlots / owners, (owner + 1) * numSlots / owners, policy);
   return ran > 0;
