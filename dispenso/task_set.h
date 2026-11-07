@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <new>
+
 namespace dispenso {
 enum class ParentCascadeCancel { kOff, kOn };
 
@@ -77,8 +79,7 @@ class TaskSet : public TaskSetBase {
       ThreadPool& p,
       ParentCascadeCancel registerForParentCancel,
       ssize_t stealingLoadMultiplier = kDefaultStealingMultiplier)
-      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier),
-        token_(makeToken(p.work_)) {}
+      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier) {}
 
   /** Construct a TaskSet with default options. @param p The backing pool. */
   TaskSet(ThreadPool& p) : TaskSet(p, ParentCascadeCancel::kOff, kDefaultStealingMultiplier) {}
@@ -112,7 +113,7 @@ class TaskSet : public TaskSetBase {
     if (outstandingOver(taskSetLoadFactor_)) {
       f();
     } else {
-      pool_.schedule(token_, packageTask<true>(std::forward<F>(f)));
+      pool_.schedule(token(), packageTask<true>(std::forward<F>(f)));
     }
   }
 
@@ -131,7 +132,7 @@ class TaskSet : public TaskSetBase {
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
-    pool_.schedule(token_, packageTask<true>(std::forward<F>(f)), fq);
+    pool_.schedule(token(), packageTask<true>(std::forward<F>(f)), fq);
   }
 
   /**
@@ -148,7 +149,7 @@ class TaskSet : public TaskSetBase {
    **/
   template <typename Generator>
   void scheduleBulk(size_t count, Generator&& gen) {
-    scheduleBulkImpl<true>(count, std::forward<Generator>(gen), &token_);
+    scheduleBulkImpl<true>(count, std::forward<Generator>(gen), &token());
   }
 
   /**
@@ -161,7 +162,7 @@ class TaskSet : public TaskSetBase {
    **/
   template <typename Generator>
   void scheduleBulk(size_t count, Generator&& gen, ForceQueuingTag) {
-    scheduleBulkImplForceQueue<true>(count, std::forward<Generator>(gen), &token_);
+    scheduleBulkImplForceQueue<true>(count, std::forward<Generator>(gen), &token());
   }
 
   /**
@@ -218,6 +219,9 @@ class TaskSet : public TaskSetBase {
    **/
   ~TaskSet() {
     wait();
+    if (hasToken_) {
+      token().~ProducerToken();
+    }
   }
 
  private:
@@ -226,7 +230,19 @@ class TaskSet : public TaskSetBase {
 
   DISPENSO_DLL_ACCESS bool waitSlow();
 
-  moodycamel::ProducerToken token_;
+  // The producer token for this set's tasks in the pool's queue, made the first time a task is
+  // scheduled: making one walks the queue's producer list, and a set whose work all runs as a
+  // fork-join job (a blocking static parallel_for) never queues anything.
+  moodycamel::ProducerToken& token() {
+    if (DISPENSO_EXPECT(!hasToken_, false)) {
+      new (tokenStorage_) moodycamel::ProducerToken(makeToken(pool_.work_));
+      hasToken_ = true;
+    }
+    return *reinterpret_cast<moodycamel::ProducerToken*>(tokenStorage_);
+  }
+
+  alignas(moodycamel::ProducerToken) unsigned char tokenStorage_[sizeof(moodycamel::ProducerToken)];
+  bool hasToken_ = false;
 
   template <typename Result>
   friend class detail::FutureBase;

@@ -388,13 +388,8 @@ struct ThreadPool::ForkJoinPolicy {
   // Whether the job is old enough that an owner that has not claimed its slot yet is late.
   bool late = false;
 
-  ForkJoinPolicy(ThreadPool& p, const detail::ForkJoinTree::View& job, size_t numOwners)
-      : ForkJoinPolicy(
-            p,
-            job,
-            numOwners,
-            detail::consumeLoad(p.wakeState_),
-            p.numRings_.load(std::memory_order_acquire)) {}
+  // wakeState and numRings are the participant's own copies of the pool's (see
+  // forkJoinParticipate and tryForkJoin), so a job does not read those lines again.
   ForkJoinPolicy(
       ThreadPool& p,
       const detail::ForkJoinTree::View& job,
@@ -536,8 +531,8 @@ bool ThreadPool::tryForkJoin(
   if (fjSlots_.load(std::memory_order_relaxed) != numSlots) {
     fjSlots_.store(numSlots, std::memory_order_release);
   }
-  int32_t wakeCount =
-      static_cast<int32_t>(std::min(numOwners, numRings_.load(std::memory_order_acquire)));
+  const size_t rings = numRings_.load(std::memory_order_acquire);
+  int32_t wakeCount = static_cast<int32_t>(std::min(numOwners, rings));
   bool cascade = enableEpochWaiter_.load(std::memory_order_acquire) && ws->totalSleeping() > 0;
   if (fjCascade_.load(std::memory_order_relaxed) != cascade) {
     fjCascade_.store(cascade, std::memory_order_relaxed);
@@ -560,7 +555,7 @@ bool ThreadPool::tryForkJoin(
   }
 
   auto job = fjTree_.view(closed + 1, numSlots, fjGen_);
-  ForkJoinPolicy policy(*this, job, numOwners);
+  ForkJoinPolicy policy(*this, job, numOwners, ws, rings);
   fjTree_.runOwned(
       job, callerOwner * numSlots / numOwners, (callerOwner + 1) * numSlots / numOwners, policy);
   fjTree_.joinAll(job, policy);

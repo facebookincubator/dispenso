@@ -154,8 +154,10 @@ bool TaskSet::waitSlow() {
   // ThreadPool.  Each thread is running code that is using TaskSets.  No
   // progress could be made without stealing.
 
-  // First drain our own producer token (work we enqueued)
-  while (pool_.tryExecuteNextFromProducerToken(token_)) {
+  // First drain our own producer token (work we enqueued), if we ever enqueued any.
+  if (hasToken_) {
+    while (pool_.tryExecuteNextFromProducerToken(token())) {
+    }
   }
 
   // Then drain central queue, rings, repeat until done.
@@ -176,7 +178,7 @@ bool TaskSet::waitSlow() {
 bool TaskSet::tryWait(size_t maxToExecute) {
   ssize_t maxToExe = static_cast<ssize_t>(maxToExecute);
   while (outstanding() && maxToExe) {
-    if (pool_.tryExecuteNextFromProducerToken(token_)) {
+    if (hasToken_ && pool_.tryExecuteNextFromProducerToken(token())) {
       --maxToExe;
     } else {
       break;
