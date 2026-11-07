@@ -263,13 +263,60 @@ class CpuSet {
    */
   static int32_t currentHardwareThreadApprox() {
     static constexpr uint32_t kRefreshPeriod = 32;
-    static DISPENSO_THREAD_LOCAL int32_t cachedCpu = -1;
-    static DISPENSO_THREAD_LOCAL uint32_t counter = 0;
-    if ((counter++ & (kRefreshPeriod - 1)) == 0) {
-      cachedCpu = currentHardwareThread();
+    if ((approxCounter()++ & (kRefreshPeriod - 1)) == 0) {
+      approxCpu() = currentHardwareThread();
     }
-    return cachedCpu;
+    return approxCpu();
   }
+
+  /**
+   * @brief Whether currentHardwareThread() is cheap enough to call on hot paths.
+   *
+   * True where the query is a plain memory read or close to it: Linux with the C library's rseq
+   * registration (the kernel keeps the current CPU in a per-thread area), and macOS. False where
+   * it is a syscall or unavailable (e.g. FreeBSD, Linux without rseq), where callers should use
+   * the cached currentHardwareThreadApprox() and refresh it with proactiveTryCacheCpuId().
+   */
+  DISPENSO_DLL_ACCESS static bool cpuQueryIsCheap();
+
+  /**
+   * @brief Refreshes the cached CPU ID behind currentHardwareThreadApprox() where querying it is
+   * expensive.
+   *
+   * A no-op where cpuQueryIsCheap() is true (there the periodic refresh is already cheap). Meant
+   * for natural points where a thread may have moved: after waking from sleep, after a yield, or
+   * every so many idle spins.
+   */
+  static void proactiveTryCacheCpuId() {
+    static const bool cheap = cpuQueryIsCheap();
+    if (!cheap) {
+      approxCpu() = currentHardwareThread();
+      approxCounter() = 1;
+    }
+  }
+
+  /**
+   * @brief Returns the NUMA node of the calling thread's current CPU.
+   *
+   * On Linux with rseq (kernel 6.3+), a plain read of the kernel-maintained node ID; otherwise
+   * numaNodeOf(currentHardwareThreadApprox()). Returns 0 when the CPU is unknown.
+   */
+  DISPENSO_DLL_ACCESS static int32_t currentNumaNode();
+
+  /**
+   * @brief Returns the index (into node()) of the NUMA node containing `cpu`, or -1.
+   */
+  DISPENSO_DLL_ACCESS static int32_t numaNodeOf(int32_t cpu);
+
+  /**
+   * @brief Returns the index into l2CacheGroups() of the group containing `cpu`, or -1.
+   */
+  DISPENSO_DLL_ACCESS static int32_t l2GroupOf(int32_t cpu);
+
+  /**
+   * @brief Returns the index into l3CacheGroups() of the group containing `cpu`, or -1.
+   */
+  DISPENSO_DLL_ACCESS static int32_t l3GroupOf(int32_t cpu);
 
   /**
    * @brief Returns the CPU set for a specific NUMA node.
@@ -360,6 +407,16 @@ class CpuSet {
       int32_t maxGroupSize = kDefaultMaxGroupSize);
 
  private:
+  // The calling thread's cached CPU ID for currentHardwareThreadApprox().
+  static int32_t& approxCpu() {
+    static DISPENSO_THREAD_LOCAL int32_t cpu = -1;
+    return cpu;
+  }
+  static uint32_t& approxCounter() {
+    static DISPENSO_THREAD_LOCAL uint32_t counter = 0;
+    return counter;
+  }
+
 #if defined(DISPENSO_CPUSET_LINUXY)
   detail::CpuSetNative set_;
 #else

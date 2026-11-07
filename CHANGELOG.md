@@ -1,5 +1,8 @@
 Unreleased
 
+### New features
+* `CpuSet` gained placement queries for schedulers: `currentNumaNode()`, the NUMA node of the calling thread's CPU; `numaNodeOf(cpu)`, `l2GroupOf(cpu)` and `l3GroupOf(cpu)`, constant-time lookups from a CPU to its node or cache group; `cpuQueryIsCheap()`, whether `currentHardwareThread()` is cheap enough for hot paths; and `proactiveTryCacheCpuId()`, which refreshes the CPU cached by `currentHardwareThreadApprox()` where querying it is expensive (a no-op where it is cheap). On Linux with glibc's rseq registration, `currentHardwareThread()` and `currentNumaNode()` now read the kernel-maintained values directly (about 6 ns per call instead of about 15 ns through `sched_getcpu()`).
+
 ### Bug fixes
 * `ChaseLevDeque` no longer has a data race between a thief's tentative read of a slot and the owner overwriting that slot after the deque wraps around. The thief discarded what it read once its claim failed, but the overlapping plain reads and writes were undefined behavior that ThreadSanitizer suppressions hid. Slots are now read and written as relaxed atomic words, as in Lê et al., *Correct and Efficient Work-Stealing for Weak Memory Models* (PPoPP 2013), and the owner's stores of `bottom` in a pop are release stores.
 * Non-waiting `parallel_for` over explicit chunks (`wait = false`) no longer races with freeing its shared chunk index. The worker that finished last freed the index while other workers' final increments of it were not ordered before the free; ThreadSanitizer reported it when the small-buffer allocator is compiled out. The increments now synchronize with the free.

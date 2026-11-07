@@ -32,6 +32,35 @@
 #include <sys/sysctl.h>
 #endif
 
+#if defined(__linux__) && defined(__GLIBC__) && defined(__has_include)
+#if __has_include(<sys/rseq.h>)
+#include <sys/rseq.h>
+#if defined(RSEQ_SIG)
+#define DISPENSO_HAS_GLIBC_RSEQ 1
+#endif
+#endif
+#endif
+
+namespace {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+// The calling thread's rseq area as registered by the C library, or null if it registered none.
+// The kernel keeps the thread's current CPU (and, from Linux 6.3, NUMA node) in it, so reading
+// them is a plain load.
+inline const volatile uint32_t* rseqWords() {
+  if (__rseq_size == 0) {
+    return nullptr;
+  }
+  return reinterpret_cast<const volatile uint32_t*>(
+      static_cast<const char*>(__builtin_thread_pointer()) + __rseq_offset);
+}
+// Word indices in struct rseq: cpu_id_start, cpu_id, rseq_cs (2 words), flags, node_id, mm_cid.
+constexpr int kRseqCpuIdWord = 1;
+constexpr int kRseqNodeIdWord = 5;
+// __rseq_size is the size of the registered feature set; node_id is present when it covers it.
+constexpr unsigned kRseqNodeIdEnd = 24;
+#endif // DISPENSO_HAS_GLIBC_RSEQ
+} // namespace
+
 #if defined(__APPLE__)
 #include <dlfcn.h>
 
@@ -297,6 +326,15 @@ bool CpuSet::bindCurrentThread() const {
 }
 
 int32_t CpuSet::currentHardwareThread() {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+  // Linux with the C library's rseq registration: a plain load (~2 ns).
+  if (const volatile uint32_t* r = rseqWords()) {
+    int32_t cpu = static_cast<int32_t>(r[kRseqCpuIdWord]);
+    if (cpu >= 0) {
+      return cpu;
+    }
+  }
+#endif // DISPENSO_HAS_GLIBC_RSEQ
 #if defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 1301000)
   // Linux: sched_getcpu() uses the vDSO on modern kernels (~15 ns, no syscall).
   // FreeBSD (13.1+): sched_getcpu() is a syscall.
@@ -1329,4 +1367,92 @@ std::vector<ThreadGroup> CpuSet::buildThreadGroups(int32_t maxGroupSize) {
   return groups;
 }
 
+} // namespace dispenso
+
+namespace dispenso {
+namespace {
+// cpu -> group index tables, built once. -1 for CPUs in no group.
+template <typename Groups, typename CpusOf>
+std::vector<int32_t> buildCpuIndex(const Groups& groups, CpusOf cpusOf) {
+  int32_t maxCpu = -1;
+  for (const auto& g : groups) {
+    for (int32_t c : cpusOf(g)) {
+      maxCpu = std::max(maxCpu, c);
+    }
+  }
+  std::vector<int32_t> table(static_cast<size_t>(maxCpu + 1), -1);
+  for (size_t i = 0; i < groups.size(); ++i) {
+    for (int32_t c : cpusOf(groups[i])) {
+      if (c >= 0) {
+        table[static_cast<size_t>(c)] = static_cast<int32_t>(i);
+      }
+    }
+  }
+  return table;
+}
+
+std::vector<int32_t> cpusOfSet(const CpuSet& set) {
+  std::vector<int32_t> cpus;
+  const size_t n = static_cast<size_t>(set.count());
+  for (int32_t c = 0; cpus.size() < n && c < (1 << 16); ++c) {
+    if (set.contains(c)) {
+      cpus.push_back(c);
+    }
+  }
+  return cpus;
+}
+
+int32_t lookup(const std::vector<int32_t>& table, int32_t cpu) {
+  return cpu >= 0 && static_cast<size_t>(cpu) < table.size() ? table[static_cast<size_t>(cpu)] : -1;
+}
+} // namespace
+
+int32_t CpuSet::numaNodeOf(int32_t cpu) {
+  static const std::vector<int32_t> table = []() {
+    std::vector<std::vector<int32_t>> nodes;
+    for (int32_t n = 0; n < totalNumaNodes(); ++n) {
+      nodes.push_back(cpusOfSet(node(n)));
+    }
+    return buildCpuIndex(
+        nodes, [](const std::vector<int32_t>& v) -> const std::vector<int32_t>& { return v; });
+  }();
+  return lookup(table, cpu);
+}
+
+int32_t CpuSet::l2GroupOf(int32_t cpu) {
+  static const std::vector<int32_t> table = buildCpuIndex(
+      l2CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; });
+  return lookup(table, cpu);
+}
+
+int32_t CpuSet::l3GroupOf(int32_t cpu) {
+  static const std::vector<int32_t> table = buildCpuIndex(
+      l3CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; });
+  return lookup(table, cpu);
+}
+
+bool CpuSet::cpuQueryIsCheap() {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+  static const bool cheap = rseqWords() != nullptr;
+  return cheap;
+#elif defined(__APPLE__)
+  return currentHardwareThread() >= 0;
+#else
+  return false;
+#endif
+}
+
+int32_t CpuSet::currentNumaNode() {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+  if (__rseq_size >= kRseqNodeIdEnd) {
+    if (const volatile uint32_t* r = rseqWords()) {
+      if (static_cast<int32_t>(r[kRseqCpuIdWord]) >= 0) {
+        return static_cast<int32_t>(r[kRseqNodeIdWord]);
+      }
+    }
+  }
+#endif // DISPENSO_HAS_GLIBC_RSEQ
+  int32_t n = numaNodeOf(currentHardwareThreadApprox());
+  return n >= 0 ? n : 0;
+}
 } // namespace dispenso
