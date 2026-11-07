@@ -63,10 +63,21 @@ static void initArrays(std::vector<double>& input, std::vector<double>& output, 
 // Cheap compute, memory-bound. Multiple passes amplify locality effects.
 inline void
 stencilPass(const double* RESTRICT src, double* RESTRICT dst, size_t begin, size_t end, size_t n) {
-  for (size_t i = begin; i < end; ++i) {
-    size_t im = (i > 0) ? i - 1 : 0;
-    size_t ip = (i < n - 1) ? i + 1 : n - 1;
-    dst[i] = 0.25 * (src[im] + 2.0 * src[i] + src[ip]);
+  if (begin == end) {
+    return;
+  }
+  // Clamp at the array ends outside the loop so the interior loop has no index branches.
+  size_t i = begin;
+  if (i == 0) {
+    dst[0] = 0.25 * (src[0] + 2.0 * src[0] + src[n > 1 ? 1 : 0]);
+    ++i;
+  }
+  size_t interiorEnd = end < n - 1 ? end : n - 1;
+  for (; i < interiorEnd; ++i) {
+    dst[i] = 0.25 * (src[i - 1] + 2.0 * src[i] + src[i + 1]);
+  }
+  if (end == n && n > 1) {
+    dst[n - 1] = 0.25 * (src[n - 2] + 2.0 * src[n - 1] + src[n - 1]);
   }
 }
 
@@ -161,11 +172,13 @@ void BM_omp(benchmark::State& state) {
     for (int pass = 0; pass < kPasses; ++pass) {
       const double* src = input.data();
       double* dst = output.data();
-#pragma omp parallel for schedule(static)
-      for (int64_t i = 0; i < static_cast<int64_t>(num_elements); ++i) {
-        size_t im = (i > 0) ? i - 1 : 0;
-        size_t ip = (i < static_cast<int64_t>(num_elements) - 1) ? i + 1 : num_elements - 1;
-        dst[i] = 0.25 * (src[im] + 2.0 * src[i] + src[ip]);
+#pragma omp parallel
+      {
+        // The same contiguous per-thread blocks schedule(static) would give, run through the
+        // same stencilPass as the other variants.
+        const size_t t = static_cast<size_t>(omp_get_thread_num());
+        const size_t nt = static_cast<size_t>(omp_get_num_threads());
+        stencilPass(src, dst, num_elements * t / nt, num_elements * (t + 1) / nt, num_elements);
       }
       std::swap(input, output);
     }
