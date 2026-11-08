@@ -160,7 +160,7 @@ void parallel_for_staticImpl(
         auto it = j.get().begin();
         std::advance(it, static_cast<ptrdiff_t>(chunk));
         auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-        (*j.f)(*it, bounds.first, bounds.second);
+        detail::runBody(*j.f, *it, bounds.first, bounds.second);
       });
     };
     if (detail::ForkJoinAccess::tryForkJoin(
@@ -196,7 +196,7 @@ void parallel_for_staticImpl(
 
       return [it = stateIt, start, end, f]() {
         auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-        f(*it, start, end);
+        detail::runBody(f, *it, start, end);
       };
     });
   }
@@ -209,7 +209,7 @@ void parallel_for_staticImpl(
       // Mark caller as inside parallel_for so nested parallel_for calls
       // skip the ring fast path.
       auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-      f(*stateIt, callerBounds.first, callerBounds.second);
+      detail::runBody(f, *stateIt, callerBounds.first, callerBounds.second);
     }
     taskSet.wait();
   }

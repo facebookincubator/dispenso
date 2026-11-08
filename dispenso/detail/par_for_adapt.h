@@ -50,6 +50,7 @@
 #include <vector>
 
 #include <dispenso/cpu_set.h>
+#include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/platform.h>
@@ -267,15 +268,6 @@ struct AdaptJob {
     return i < static_cast<Wide>(end) ? static_cast<IntegerT>(i) : end;
   }
 
-  // Runs the body on one claim. Out of line, so the body (usually a loop) is compiled on its
-  // own, as a static loop's is, rather than inlined into drain's claim, CAS and timing code: there
-  // it compiled to ~40% more instructions per iteration (chunked_simd's SIMD kernel). A claim is
-  // a time quantum of work, so the call costs nothing measurable.
-  template <typename Fn, typename UserState>
-  DISPENSO_NOINLINE static void callChunk(Fn& fn, UserState& userState, IntegerT b, IntegerT e) {
-    fn(userState, b, e);
-  }
-
   template <typename UserState>
   void drain(size_t s, UserState& userState) {
     AdaptStripe& st = stripes[s];
@@ -296,7 +288,9 @@ struct AdaptJob {
         continue;
       }
       uint64_t t0 = now();
-      callChunk(*f, userState, index(b), index(e));
+      // Out of line (see runBody), which also keeps the body from being inlined into the claim,
+      // CAS and timing code here: there it compiled to ~40% more instructions per iteration.
+      runBody(*f, userState, index(b), index(e));
       uint64_t t1 = now();
       float sample = std::max(static_cast<float>(t1 - t0), 1.0f) / static_cast<float>(e - b);
       rate = rate > 0.0f ? 0.5f * (rate + sample) : sample;

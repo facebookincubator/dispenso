@@ -110,9 +110,9 @@ void parallel_for_dynamicMultiGroupImpl(
           static_cast<typename ChunkedRange<IntegerT>::size_type>(gr.startChunk + cur);
       auto sidx = static_cast<IntegerT>(start + globalChunk * chunkSize);
       if (globalChunk + 1 == numChunks) {
-        f(s, sidx, end);
+        runBody(f, s, sidx, end);
       } else {
-        f(s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+        runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
       }
     }
     // The acq_rel increment orders every worker's prior block accesses
@@ -222,9 +222,9 @@ void parallel_for_dynamicImpl(
       }
       auto sidx = static_cast<IntegerT>(start + cur * chunkSize);
       if (cur + 1 == numChunks) {
-        f(s, sidx, end);
+        runBody(f, s, sidx, end);
       } else {
-        f(s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+        runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
       }
     }
   };

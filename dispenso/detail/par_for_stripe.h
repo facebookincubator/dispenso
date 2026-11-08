@@ -60,6 +60,8 @@
 #include <cstring>
 #include <memory>
 #include <type_traits>
+
+#include <dispenso/detail/par_for_body.h>
 #include <vector>
 
 #include <dispenso/cpu_set.h>
@@ -312,7 +314,7 @@ runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userSta
   // Drain own stripe via repeated fetch_add. Contiguous forward consumption
   // gives the prefetcher a clean stride.
   while (stripeClaim(state, myIdx, b, e)) {
-    f(userState, b, e);
+    runBody(f, userState, b, e);
   }
 
   // Own stripe done. Help peers via mask-driven steal scan with last-victim
@@ -325,7 +327,7 @@ runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userSta
     // (1) Warm-cache retry of last successful victim.
     if (sl.lastVictim >= 0) {
       if (stripeClaim(state, static_cast<uint32_t>(sl.lastVictim), b, e)) {
-        f(userState, b, e);
+        runBody(f, userState, b, e);
         continue;
       }
       sl.lastVictim = -1;
@@ -335,7 +337,7 @@ runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userSta
     int32_t v = pickStripeFromMasks(state, myIdx, myL3Mask, sl.scanWord);
     if (v >= 0) {
       if (stripeClaim(state, static_cast<uint32_t>(v), b, e)) {
-        f(userState, b, e);
+        runBody(f, userState, b, e);
         sl.lastVictim = v;
         continue;
       }
