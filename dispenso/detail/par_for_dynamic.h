@@ -18,7 +18,7 @@ namespace detail {
 // Per-group range for decoupled-atomic dynamic parallel_for. Each group of
 // threads shares an L3-local atomic index over a contiguous sub-range of
 // chunks, eliminating cross-CCD cache-line bouncing on many-core machines.
-struct alignas(kCacheLineSize) GroupRange {
+struct alignas(kDestructiveInterferenceSize) GroupRange {
   std::atomic<size_t> index{0};
   size_t startChunk{0};
   size_t numGroupChunks{0};
@@ -26,7 +26,7 @@ struct alignas(kCacheLineSize) GroupRange {
 
 // Header stored at the front of a single aligned allocation that holds the
 // exit counter followed by the GroupRange array.
-struct alignas(kCacheLineSize) GroupBlock {
+struct alignas(kDestructiveInterferenceSize) GroupBlock {
   std::atomic<size_t> exitCounter{0};
   size_t numGroups;
   size_t totalWorkers;
@@ -67,7 +67,10 @@ void parallel_for_dynamicMultiGroupImpl(
   // finish frees it. A thread-local buffer-reuse optimization for the wait
   // path was intentionally not used here: it is unsafe under nested multi-group
   // parallel_for on the same thread.
-  void* blockMem = detail::alignedMallocOrThrow(blockBytes, kCacheLineSize);
+  static_assert(
+      sizeof(GroupBlock) % alignof(GroupRange) == 0,
+      "the GroupRange array after the header must keep its alignment");
+  void* blockMem = detail::alignedMallocOrThrow(blockBytes, alignof(GroupBlock));
 
   auto* block = new (blockMem) GroupBlock{};
   block->numGroups = effectiveGroups;
