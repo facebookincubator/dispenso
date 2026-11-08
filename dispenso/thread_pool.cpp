@@ -10,6 +10,7 @@
 #include <dispenso/thread_pool.h>
 
 #include <chrono>
+#include <new>
 
 #if defined DISPENSO_DEBUG
 #include <iostream>
@@ -137,6 +138,8 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
     : poolLoadMultiplier_(poolLoadMultiplier),
       poolLoadFactor_(static_cast<ssize_t>(getAdjustedThreadCount(n) * poolLoadMultiplier)),
       numThreads_(static_cast<ssize_t>(getAdjustedThreadCount(n))),
+      fjPages_(sizeof(ForkJoinState)),
+      fj_(new(fjPages_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)),
       stealRings_(
           std::max(
@@ -263,16 +266,17 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
   int failCount = 0;
   bool isWorking = false;
   uint64_t fjSeen = 0;
+  ForkJoinState& fj = *fj_;
   int64_t fjWarmUntil = 0;
 
   while (data.running()) {
     // While warm (closely spaced jobs) look on every iteration: the next job is what we wait for.
     int fjCheckMask = fjWarmUntil != 0 ? 0 : kForkJoinCheckInterval - 1;
-    if ((failCount & fjCheckMask) == 0 && fjGen_.load(std::memory_order_relaxed) != fjSeen &&
+    if ((failCount & fjCheckMask) == 0 && fj.gen.load(std::memory_order_relaxed) != fjSeen &&
         forkJoinParticipate(ringIndex, fjSeen, ws, myRings)) {
       markWorkDone(isWorking);
       failCount = 0;
-      int64_t warm = fjWarmTicks_.load(std::memory_order_relaxed);
+      int64_t warm = fj.warmTicks.load(std::memory_order_relaxed);
       fjWarmUntil = warm > 0 ? forkJoinNow() + warm : 0;
       continue;
     }
@@ -365,16 +369,17 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
 }
 
 void ThreadPool::forkJoinRun(size_t slot) {
+  ForkJoinState& fj = *fj_;
 #if defined(__cpp_exceptions)
   try {
-    fjRun_(fjCtx_, slot);
+    fj.run(fj.ctx, slot);
   } catch (...) {
-    if (!fjFailed_.exchange(true, std::memory_order_acq_rel)) {
-      fjException_ = std::current_exception();
+    if (!fj.failed.exchange(true, std::memory_order_acq_rel)) {
+      fj.exception = std::current_exception();
     }
   }
 #else
-  fjRun_(fjCtx_, slot);
+  fj.run(fj.ctx, slot);
 #endif // __cpp_exceptions
 }
 
@@ -402,7 +407,7 @@ struct ThreadPool::ForkJoinPolicy {
   // taken back to back, by several takers, instead of each costing another grace period.
   bool isLate() {
     if (!late) {
-      late = forkJoinNow() - pool.fjStartTicks_.load(std::memory_order_relaxed) >=
+      late = forkJoinNow() - pool.fj_->startTicks.load(std::memory_order_relaxed) >=
           forkJoinClock().stealGrace;
     }
     return late;
@@ -442,24 +447,25 @@ bool ThreadPool::forkJoinParticipate(
     uint64_t& seenGen,
     detail::PoolWakeState* ws,
     size_t rings) {
-  uint64_t gen = fjGen_.load(std::memory_order_acquire);
+  ForkJoinState& fj = *fj_;
+  uint64_t gen = fj.gen.load(std::memory_order_acquire);
   seenGen = gen;
   if (!(gen & 1)) {
     return false;
   }
-  // Acquire pairs with tryForkJoin's release store of fjSlots_; if fjGen_ has moved on since,
+  // Acquire pairs with tryForkJoin's release store of fj.slots; if fj.gen has moved on since,
   // the slot count may belong to a later job, so leave this one (we will see the new one).
-  size_t numSlots = fjSlots_.load(std::memory_order_acquire);
-  if (fjGen_.load(std::memory_order_relaxed) != gen) {
+  size_t numSlots = fj.slots.load(std::memory_order_acquire);
+  if (fj.gen.load(std::memory_order_relaxed) != gen) {
     return false;
   }
   size_t owner = static_cast<size_t>(ringIndex);
-  size_t owners = fjOwners_.load(std::memory_order_relaxed);
+  size_t owners = fj.owners.load(std::memory_order_relaxed);
   if (owner >= owners) {
     // Not a participant (e.g. the loop's maxThreads leaves us out).
     return false;
   }
-  if (fjCascade_.load(std::memory_order_relaxed)) {
+  if (fj.cascade.load(std::memory_order_relaxed)) {
     // Wake our cascade target group before starting our own slots.
     int32_t wakeCount = static_cast<int32_t>(std::min(owners, rings));
     int32_t target = ws->cascadeTargetFor(ringIndex, wakeCount);
@@ -467,10 +473,10 @@ bool ThreadPool::forkJoinParticipate(
       ws->cascadeWake(target);
     }
   }
-  auto job = fjTree_.view(gen, numSlots, fjGen_);
+  auto job = fj.tree.view(gen, numSlots, fj.gen);
   ForkJoinPolicy policy(*this, job, owners, ws, rings);
   size_t ran =
-      fjTree_.participate(job, owner * numSlots / owners, (owner + 1) * numSlots / owners, policy);
+      fj.tree.participate(job, owner * numSlots / owners, (owner + 1) * numSlots / owners, policy);
   return ran > 0;
 }
 
@@ -480,6 +486,7 @@ bool ThreadPool::tryForkJoin(
     size_t callerOwner,
     void (*run)(void*, size_t),
     void* ctx) {
+  ForkJoinState& fj = *fj_;
   if (numSlots < 2 || numSlots > detail::ForkJoinTree::kMaxSlots || numOwners == 0 ||
       numOwners > numSlots || callerOwner >= numOwners) {
     return false;
@@ -489,8 +496,8 @@ bool ThreadPool::tryForkJoin(
     return false;
   }
   bool expected = false;
-  if (fjBusy_.load(std::memory_order_relaxed) ||
-      !fjBusy_.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
+  if (fj.busy.load(std::memory_order_relaxed) ||
+      !fj.busy.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
     return false;
   }
   // Keep workers warm for about twice the recent gap between jobs plus a job's length (a worker
@@ -503,45 +510,45 @@ bool ThreadPool::tryForkJoin(
   // Clamp the gap so a long idle period is forgotten after a few close jobs.
   const ForkJoinClock& clock = forkJoinClock();
   int64_t gap =
-      fjEndTicks_ != 0 ? std::min(start - fjEndTicks_, 4 * clock.maxWarmGap) : clock.maxWarmGap;
-  fjGapAvgTicks_ = fjGapAvgTicks_ != 0 ? (3 * fjGapAvgTicks_ + gap) / 4 : gap;
-  bool warm = fjGapAvgTicks_ <= clock.maxWarmGap && fjLenAvgTicks_ <= clock.maxWarmLen &&
-      fjGapAvgTicks_ <= fjLenAvgTicks_;
+      fj.endTicks != 0 ? std::min(start - fj.endTicks, 4 * clock.maxWarmGap) : clock.maxWarmGap;
+  fj.gapAvgTicks = fj.gapAvgTicks != 0 ? (3 * fj.gapAvgTicks + gap) / 4 : gap;
+  bool warm = fj.gapAvgTicks <= clock.maxWarmGap && fj.lenAvgTicks <= clock.maxWarmLen &&
+      fj.gapAvgTicks <= fj.lenAvgTicks;
   // Workers read the window after each job; move it only when it changes by more than an
   // eighth, so steady jobs do not invalidate the line every time.
-  int64_t warmTicks = warm ? 2 * fjGapAvgTicks_ + fjLenAvgTicks_ : 0;
-  int64_t oldWarmTicks = fjWarmTicks_.load(std::memory_order_relaxed);
+  int64_t warmTicks = warm ? 2 * fj.gapAvgTicks + fj.lenAvgTicks : 0;
+  int64_t oldWarmTicks = fj.warmTicks.load(std::memory_order_relaxed);
   int64_t warmDiff = warmTicks > oldWarmTicks ? warmTicks - oldWarmTicks : oldWarmTicks - warmTicks;
   if ((warmTicks == 0) != (oldWarmTicks == 0) || warmDiff > oldWarmTicks / 8) {
-    fjWarmTicks_.store(warmTicks, std::memory_order_relaxed);
+    fj.warmTicks.store(warmTicks, std::memory_order_relaxed);
   }
-  if (fjRun_ != run) {
-    fjRun_ = run;
+  if (fj.run != run) {
+    fj.run = run;
   }
-  if (fjCtx_ != ctx) {
-    fjCtx_ = ctx;
+  if (fj.ctx != ctx) {
+    fj.ctx = ctx;
   }
-  if (fjOwners_.load(std::memory_order_relaxed) != numOwners) {
-    fjOwners_.store(numOwners, std::memory_order_relaxed);
+  if (fj.owners.load(std::memory_order_relaxed) != numOwners) {
+    fj.owners.store(numOwners, std::memory_order_relaxed);
   }
-  uint64_t closed = fjGen_.load(std::memory_order_relaxed);
-  fjTree_.reserve(numSlots, closed);
+  uint64_t closed = fj.gen.load(std::memory_order_relaxed);
+  fj.tree.reserve(numSlots, closed);
   // Release: a reader that sees this count also sees the previous job closed (see
   // forkJoinParticipate).
-  if (fjSlots_.load(std::memory_order_relaxed) != numSlots) {
-    fjSlots_.store(numSlots, std::memory_order_release);
+  if (fj.slots.load(std::memory_order_relaxed) != numSlots) {
+    fj.slots.store(numSlots, std::memory_order_release);
   }
   const size_t rings = numRings_.load(std::memory_order_acquire);
   int32_t wakeCount = static_cast<int32_t>(std::min(numOwners, rings));
   bool cascade = enableEpochWaiter_.load(std::memory_order_acquire) && ws->totalSleeping() > 0;
-  if (fjCascade_.load(std::memory_order_relaxed) != cascade) {
-    fjCascade_.store(cascade, std::memory_order_relaxed);
+  if (fj.cascade.load(std::memory_order_relaxed) != cascade) {
+    fj.cascade.store(cascade, std::memory_order_relaxed);
   }
-  fjStartTicks_.store(start, std::memory_order_relaxed);
+  fj.startTicks.store(start, std::memory_order_relaxed);
   // Release: a reader that sees the job sees its fields and the tree storage.
-  fjGen_.store(closed + 1, std::memory_order_release);
+  fj.gen.store(closed + 1, std::memory_order_release);
 
-  // Spinning owners see fjGen_ change. Parked ones are woken as a tree: the caller bumps every
+  // Spinning owners see fj.gen change. Parked ones are woken as a tree: the caller bumps every
   // owner group's epoch (so nobody parks on a stale one) and wakes group 0, and each cascade
   // host wakes its target group as it joins, so the futex wakes happen in parallel instead of
   // one after another here. A host that is busy elsewhere delays its target group, and the
@@ -554,23 +561,23 @@ bool ThreadPool::tryForkJoin(
     ws->cascadeWake(0);
   }
 
-  auto job = fjTree_.view(closed + 1, numSlots, fjGen_);
+  auto job = fj.tree.view(closed + 1, numSlots, fj.gen);
   ForkJoinPolicy policy(*this, job, numOwners, ws, rings);
-  fjTree_.runOwned(
+  fj.tree.runOwned(
       job, callerOwner * numSlots / numOwners, (callerOwner + 1) * numSlots / numOwners, policy);
-  fjTree_.joinAll(job, policy);
+  fj.tree.joinAll(job, policy);
   std::exception_ptr failure;
-  if (fjFailed_.load(std::memory_order_acquire)) {
-    failure = std::move(fjException_);
-    fjException_ = nullptr;
-    fjFailed_.store(false, std::memory_order_relaxed);
+  if (fj.failed.load(std::memory_order_acquire)) {
+    failure = std::move(fj.exception);
+    fj.exception = nullptr;
+    fj.failed.store(false, std::memory_order_relaxed);
   }
-  fjEndTicks_ = forkJoinNow();
-  int64_t len = fjEndTicks_ - start;
-  fjLenAvgTicks_ = fjLenAvgTicks_ != 0 ? (3 * fjLenAvgTicks_ + len) / 4 : len;
+  fj.endTicks = forkJoinNow();
+  int64_t len = fj.endTicks - start;
+  fj.lenAvgTicks = fj.lenAvgTicks != 0 ? (3 * fj.lenAvgTicks + len) / 4 : len;
   // Every slot is claimed and finished, so no further claim can succeed; close the job.
-  fjGen_.store(closed + 2, std::memory_order_release);
-  fjBusy_.store(false, std::memory_order_release);
+  fj.gen.store(closed + 2, std::memory_order_release);
+  fj.busy.store(false, std::memory_order_release);
 #if defined(__cpp_exceptions)
   if (failure) {
     std::rethrow_exception(failure);
@@ -738,6 +745,7 @@ ThreadPool::~ThreadPool() {
     }
   }
   // wakeState_ graveyard freed by RAII (vector destructor)
+  fj_->~ForkJoinState();
 }
 ThreadPool& globalThreadPool() {
   // It should be illegal to access globalThreadPool after exiting main.

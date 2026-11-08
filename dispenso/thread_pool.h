@@ -29,6 +29,7 @@
 #include <dispenso/concurrent_object_arena.h>
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/fork_join_tree.h>
+#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/math.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/thread_pool_wake.h>
@@ -477,41 +478,47 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
   alignas(kCacheLineSize) std::atomic<ssize_t> workRemaining_{0};
 
-  // Fork-join job slot (see tryForkJoin). fjGen_ is the job's 64-bit generation, odd while it
-  // is open; workers poll it. fjSlots_ is read between two loads of fjGen_ so the pair is
-  // consistent. Claims and completions live in fjTree_. The job's function and context are
-  // written before fjGen_ is published and are read only after a successful claim, which
-  // requires the job to be open.
   // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
   static constexpr size_t kForkJoinPoolWorkInterval = 256;
-  // Written for every job: the generation (twice), and when the open job started (in fork-join
-  // clock ticks; the steal grace runs from it, see thread_pool.cpp). Workers poll this line.
-  alignas(kCacheLineSize) std::atomic<uint64_t> fjGen_{0};
-  std::atomic<size_t> fjSlots_{0};
-  std::atomic<int64_t> fjStartTicks_{0};
-  // The job's description. Workers read it for every job, so the producer stores a field only
-  // when it changes: a loop run again and again leaves the line shared by every worker.
-  alignas(kCacheLineSize) std::atomic<size_t> fjOwners_{0};
-  // Set when the job's wake goes through the cascade tree (see tryForkJoin).
-  std::atomic<bool> fjCascade_{false};
-  void (*fjRun_)(void*, size_t) = nullptr;
-  void* fjCtx_ = nullptr;
-  alignas(kCacheLineSize) detail::ForkJoinTree fjTree_;
-  // Warm window, in fork-join clock ticks: how long a worker keeps spinning, instead of parking,
-  // after taking part in a job. The producer sets it from the recent spacing and length of jobs
-  // (see tryForkJoin); it is zero when jobs come far apart, are long, or are further apart than
-  // they are long.
-  alignas(kCacheLineSize) std::atomic<int64_t> fjWarmTicks_{0};
-  // Producers only: fjBusy_ holds the job slot, and under it, when the last job ended and moving
-  // averages of the gap between jobs and of their length. Workers never read this line.
-  alignas(kCacheLineSize) std::atomic<bool> fjBusy_{false};
-  int64_t fjEndTicks_ = 0;
-  int64_t fjGapAvgTicks_ = 0;
-  int64_t fjLenAvgTicks_ = 0;
-  // The first exception a slot threw. Present without exceptions too, so the layout does not
-  // depend on the exception mode.
-  alignas(kCacheLineSize) std::atomic<bool> fjFailed_{false};
-  std::exception_ptr fjException_;
+  // Fork-join job slot (see tryForkJoin). gen is the job's 64-bit generation, odd while it is
+  // open; workers poll it. slots is read between two loads of gen so the pair is consistent.
+  // Claims and completions live in tree. The job's function and context are written before gen
+  // is published and are read only after a successful claim, which requires the job to be open.
+  struct ForkJoinState {
+    // Written for every job: the generation (twice), and when the open job started (in fork-join
+    // clock ticks; the steal grace runs from it, see thread_pool.cpp). Workers poll this line.
+    alignas(kCacheLineSize) std::atomic<uint64_t> gen{0};
+    std::atomic<size_t> slots{0};
+    std::atomic<int64_t> startTicks{0};
+    // The job's description. Workers read it for every job, so the producer stores a field only
+    // when it changes: a loop run again and again leaves the line shared by every worker.
+    alignas(kCacheLineSize) std::atomic<size_t> owners{0};
+    // Set when the job's wake goes through the cascade tree (see tryForkJoin).
+    std::atomic<bool> cascade{false};
+    void (*run)(void*, size_t) = nullptr;
+    void* ctx = nullptr;
+    alignas(kCacheLineSize) detail::ForkJoinTree tree;
+    // Warm window, in fork-join clock ticks: how long a worker keeps spinning, instead of parking,
+    // after taking part in a job. The producer sets it from the recent spacing and length of jobs
+    // (see tryForkJoin); it is zero when jobs come far apart, are long, or are further apart than
+    // they are long.
+    alignas(kCacheLineSize) std::atomic<int64_t> warmTicks{0};
+    // Producers only: busy holds the job slot, and under it, when the last job ended and moving
+    // averages of the gap between jobs and of their length. Workers never read this line.
+    alignas(kCacheLineSize) std::atomic<bool> busy{false};
+    int64_t endTicks = 0;
+    int64_t gapAvgTicks = 0;
+    int64_t lenAvgTicks = 0;
+    // The first exception a slot threw. Present without exceptions too, so the layout does not
+    // depend on the exception mode.
+    alignas(kCacheLineSize) std::atomic<bool> failed{false};
+    std::exception_ptr exception;
+  };
+  // In pages of its own, wherever the pool itself lives: the L2 streamer prefetches within a 4K
+  // page, so a hot line of someone else's on the same page (say, a counter next to a pool on the
+  // stack) would be dragged into every core polling gen.
+  detail::MappedPages fjPages_;
+  ForkJoinState* const fj_;
 
   // The fork-join job primitive behind dispenso's algorithms (reached through
   // detail::ForkJoinAccess).
