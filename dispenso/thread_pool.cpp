@@ -341,6 +341,15 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
           ws->exitSleep(ringIndex);
           break;
         }
+        // A fork-join producer bumps sleepers' epochs only if it sees them asleep after it
+        // publishes the job (see tryForkJoin). Pairs with its fence there: either it sees our
+        // sleep bit, or we see its job here and do not park through it.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (fj.gen.load(std::memory_order_relaxed) != fjSeen) {
+          ws->exitSleep(ringIndex);
+          failCount = 0;
+          continue;
+        }
       }
       const uint32_t preWaitEpoch = epoch;
       epoch = waitOnThread(ringIndex, epoch);
@@ -553,12 +562,23 @@ bool ThreadPool::tryForkJoin(
   // host wakes its target group as it joins, so the futex wakes happen in parallel instead of
   // one after another here. A host that is busy elsewhere delays its target group, and the
   // slots of threads that stay parked are taken by the other participants.
+  int32_t lastGroup = (wakeCount - 1) / ws->groupSize();
   if (cascade) {
-    int32_t lastGroup = (wakeCount - 1) / ws->groupSize();
     for (int32_t g = 1; g <= lastGroup; ++g) {
       ws->waiterFor(g * ws->groupSize()).bump();
     }
     ws->cascadeWake(0);
+  } else if (enableEpochWaiter_.load(std::memory_order_relaxed)) {
+    // Nobody was asleep when we looked, but a worker may have been about to park, having last
+    // looked at fj.gen before we stored it. Pairs with the fence after a worker's enterSleep:
+    // either it sees the job, or we see it asleep now and wake its group. That takes a narrow
+    // window, so the groups are simply woken one after another.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (ws->totalSleeping() > 0) {
+      for (int32_t g = 0; g <= lastGroup; ++g) {
+        ws->waiterFor(g * ws->groupSize()).bumpAndWakeAll();
+      }
+    }
   }
 
   auto job = fj.tree.view(closed + 1, numSlots, fj.gen);
