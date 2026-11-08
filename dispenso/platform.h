@@ -175,6 +175,13 @@ constexpr size_t kDestructiveInterferenceSize = kCacheLineSize;
 #define DISPENSO_CACHELINE_ALIGNED alignas(kCacheLineSize)
 
 /**
+ * @def DISPENSO_INTERFERENCE_ALIGNED
+ * @brief Destructive-interference alignment for class/struct definitions: expands to
+ * `alignas(kDestructiveInterferenceSize)` (see DISPENSO_CACHELINE_ALIGNED for why a macro).
+ **/
+#define DISPENSO_INTERFERENCE_ALIGNED alignas(kDestructiveInterferenceSize)
+
+/**
  * @def DISPENSO_THREAD_LOCAL
  * @brief A macro that can be used when declaring a lightweight thread-local variable.
  **/

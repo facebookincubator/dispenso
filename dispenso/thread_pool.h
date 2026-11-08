@@ -109,7 +109,7 @@ struct ForceQueuingTag {};
  * stealing by related types (e.g. TaskSet, Future, etc...), which prevents deadlock when waiting
  * for pool-recursive tasks.
  */
-class DISPENSO_CACHELINE_ALIGNED ThreadPool {
+class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
  public:
   /**
    * Construct a thread pool.
@@ -227,7 +227,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
     ~PerThreadData();
 
-    alignas(kCacheLineSize) std::thread thread_;
+    alignas(kDestructiveInterferenceSize) std::thread thread_;
     std::atomic<bool> running_{true};
   };
 
@@ -457,7 +457,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
   // These atomics are read frequently in the hot schedule() path, so they need
   // cache-line alignment to avoid false sharing with the mutex/deque above.
-  alignas(kCacheLineSize) std::atomic<ssize_t> poolLoadFactor_;
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> poolLoadFactor_;
   std::atomic<ssize_t> numThreads_;
 
   moodycamel::ConcurrentQueue<OnceFunction> work_;
@@ -474,9 +474,9 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // and no spinning worker will look at the queue again. Recovery is the
   // timeout-wake probe in threadLoopImpl, which bounds the delay to one sleep
   // period; do not treat a false negative as self-correcting on its own.
-  alignas(kCacheLineSize) std::atomic<bool> centralQueueNonEmpty_{false};
+  alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
 
-  alignas(kCacheLineSize) std::atomic<ssize_t> workRemaining_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> workRemaining_{0};
 
   // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
   static constexpr size_t kForkJoinPoolWorkInterval = 256;
@@ -487,31 +487,31 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   struct ForkJoinState {
     // Written for every job: the generation (twice), and when the open job started (in fork-join
     // clock ticks; the steal grace runs from it, see thread_pool.cpp). Workers poll this line.
-    alignas(kCacheLineSize) std::atomic<uint64_t> gen{0};
+    alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> gen{0};
     std::atomic<size_t> slots{0};
     std::atomic<int64_t> startTicks{0};
     // The job's description. Workers read it for every job, so the producer stores a field only
     // when it changes: a loop run again and again leaves the line shared by every worker.
-    alignas(kCacheLineSize) std::atomic<size_t> owners{0};
+    alignas(kDestructiveInterferenceSize) std::atomic<size_t> owners{0};
     // Set when the job's wake goes through the cascade tree (see tryForkJoin).
     std::atomic<bool> cascade{false};
     void (*run)(void*, size_t) = nullptr;
     void* ctx = nullptr;
-    alignas(kCacheLineSize) detail::ForkJoinTree tree;
+    alignas(kDestructiveInterferenceSize) detail::ForkJoinTree tree;
     // Warm window, in fork-join clock ticks: how long a worker keeps spinning, instead of parking,
     // after taking part in a job. The producer sets it from the recent spacing and length of jobs
     // (see tryForkJoin); it is zero when jobs come far apart, are long, or are further apart than
     // they are long.
-    alignas(kCacheLineSize) std::atomic<int64_t> warmTicks{0};
+    alignas(kDestructiveInterferenceSize) std::atomic<int64_t> warmTicks{0};
     // Producers only: busy holds the job slot, and under it, when the last job ended and moving
     // averages of the gap between jobs and of their length. Workers never read this line.
-    alignas(kCacheLineSize) std::atomic<bool> busy{false};
+    alignas(kDestructiveInterferenceSize) std::atomic<bool> busy{false};
     int64_t endTicks = 0;
     int64_t gapAvgTicks = 0;
     int64_t lenAvgTicks = 0;
     // The first exception a slot threw. Present without exceptions too, so the layout does not
     // depend on the exception mode.
-    alignas(kCacheLineSize) std::atomic<bool> failed{false};
+    alignas(kDestructiveInterferenceSize) std::atomic<bool> failed{false};
     std::exception_ptr exception;
   };
   // In pages of its own, wherever the pool itself lives: the L2 streamer prefetches within a 4K
@@ -551,7 +551,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
       detail::PoolWakeState* ws,
       size_t rings);
 
-  alignas(kCacheLineSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
+  alignas(kDestructiveInterferenceSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
   std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};
 
   // Wake infrastructure: per-group EpochWaiters and sleep masks, cascade table.
@@ -605,17 +605,17 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // aren't tracked in this bitmask, so cross-ring stealing falls back to
   // local-ring-only polling for those rings.
   static constexpr size_t kMaxStealRings = 64;
-  alignas(kCacheLineSize) std::atomic<uint64_t> stealRingsWithWork_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> stealRingsWithWork_{0};
 
   // Threads not currently in their inner work loop (spinning or sleeping).
   // Incremented when a thread exhausts work (exits inner loop with nothing found).
   // Decremented when a thread finds work (enters inner loop) or at thread exit.
   // Updated at burst boundaries (not per-task), so contention is low.
   // Used by schedule paths to skip wake calls when spinners exist.
-  alignas(kCacheLineSize) std::atomic<int32_t> numNotWorking_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<int32_t> numNotWorking_{0};
 
 #if defined DISPENSO_DEBUG
-  alignas(kCacheLineSize) std::atomic<ssize_t> outstandingTaskSets_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> outstandingTaskSets_{0};
 #endif // DISPENSO_DEBUG
 
   friend class ConcurrentTaskSet;

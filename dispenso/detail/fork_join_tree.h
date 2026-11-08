@@ -69,7 +69,7 @@ class ForkJoinTree {
 
   enum class SlotState { kUnclaimed, kClaimed, kDone, kStale };
 
-  struct alignas(kCacheLineSize) Mailbox {
+  struct alignas(kDestructiveInterferenceSize) Mailbox {
     std::atomic<uint64_t> word{0};
   };
 
