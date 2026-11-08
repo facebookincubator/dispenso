@@ -133,12 +133,31 @@ using ssize_t = std::make_signed<std::size_t>::type;
 
 /**
  * @var constexpr size_t kCacheLineSize
- * @brief A constant that defines a safe number of bytes+alignment to avoid false sharing.
+ * @brief The cache line size: the unit to size and align data that should fit in one line.
+ *
+ * To keep data that one thread writes away from data other threads use, prefer
+ * kDestructiveInterferenceSize, which also covers prefetchers that fetch lines in pairs.
  **/
 #if defined(__APPLE__) && defined(__arm64__)
 constexpr size_t kCacheLineSize = 128;
 #else
 constexpr size_t kCacheLineSize = 64;
+#endif
+
+/**
+ * @var constexpr size_t kDestructiveInterferenceSize
+ * @brief The minimum distance (and alignment) between data written by different threads that
+ * keeps them from slowing each other down.
+ *
+ * At least kCacheLineSize. On x86 it is 128: the adjacent-line prefetcher fetches 64-byte lines
+ * in 128-byte pairs, so a line written by one thread and its pair partner written by another
+ * still bounce between cores together. (std::hardware_destructive_interference_size is not used:
+ * compilers report 64 for x86 and warn that the value is not stable across their versions.)
+ **/
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+constexpr size_t kDestructiveInterferenceSize = kCacheLineSize > 128 ? kCacheLineSize : 128;
+#else
+constexpr size_t kDestructiveInterferenceSize = kCacheLineSize;
 #endif
 
 /**

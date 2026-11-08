@@ -657,7 +657,13 @@ void parallel_for(
   }
 
   if (options.wait) {
-    alignas(kCacheLineSize) std::atomic<decltype(numChunks)> index(0);
+    // Every participant writes the index on every claim, so it gets a destructive-interference
+    // span of its own: with only a cache line (64 bytes on x86), a hot neighbour in the other half
+    // of the prefetcher's 128-byte pair made claims several times slower in some builds.
+    struct alignas(kDestructiveInterferenceSize) ChunkIndex {
+      std::atomic<decltype(numChunks)> value{0};
+    } chunkIndex;
+    auto& index = chunkIndex.value;
     detail::parallel_for_dynamicImpl(
         taskSet,
         states,
