@@ -425,7 +425,9 @@ ChunkSizingResult<IntegerT> adjustChunkSizing(
     bool wait) {
   using size_type = typename ChunkedRange<IntegerT>::size_type;
 
-  maxThreads = std::min<size_type>(maxThreads, poolThreads + 1);
+  // A loop of n items cannot keep more than n threads busy, so a loop that small runs inline
+  // (the caller's maxThreads < 2 path) without the static path's chunk arithmetic.
+  maxThreads = std::min<size_type>(std::min<size_type>(maxThreads, poolThreads + 1), range.size());
 
   if (minItemsPerChunk > 1) {
     size_type maxWorkers = range.size() / minItemsPerChunk;
