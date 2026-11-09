@@ -237,7 +237,7 @@ class CpuSet {
    *
    * On Linux, uses the vDSO-accelerated getcpu(); on FreeBSD 13.1+, uses
    * sched_getcpu(); on Windows, GetCurrentProcessorNumberEx(); on macOS, the
-   * private _os_cpu_number(). On platforms without CPU-query support (including
+   * pthread_cpu_number_np() (macOS 11+). On platforms without CPU-query support (including
    * FreeBSD older than 13.1), returns -1.
    *
    * @note The result is instantaneous and may be stale by the time it is used

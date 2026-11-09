@@ -62,14 +62,8 @@ constexpr unsigned kRseqNodeIdEnd = 24;
 } // namespace
 
 #if defined(__APPLE__)
-#include <dlfcn.h>
-
-namespace {
-using OsCpuNumberFn = unsigned int (*)();
-OsCpuNumberFn resolveOsCpuNumber() {
-  return reinterpret_cast<OsCpuNumberFn>(dlsym(RTLD_DEFAULT, "_os_cpu_number"));
-}
-} // namespace
+#include <pthread.h>
+#include <sys/sysctl.h>
 #endif
 
 #include <algorithm>
@@ -1113,8 +1107,19 @@ bool CpuSet::bindCurrentThread() const {
 
 int32_t CpuSet::currentHardwareThread() {
 #if defined(__APPLE__)
-  static const auto fn = resolveOsCpuNumber();
-  return fn ? static_cast<int32_t>(fn()) : -1;
+  // pthread_cpu_number_np is public from macOS 11 / iOS 14.2 and reads the CPU number without a
+  // syscall (~0.9 ns on Apple Silicon). The private _os_cpu_number is not an exported symbol.
+#if defined(__clang__)
+  if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
+#else
+  { // GCC has no __builtin_available; it targets the SDK's (macOS 11+) deployment target.
+#endif
+    size_t cpu = 0;
+    if (pthread_cpu_number_np(&cpu) == 0) {
+      return static_cast<int32_t>(cpu);
+    }
+  }
+  return -1;
 #else
   return -1;
 #endif
@@ -1133,7 +1138,79 @@ const std::vector<CpuSet>& getNumaSets() {
   }();
   return fallback;
 }
-const std::vector<CacheGroup>& getCacheGroups(int /*level*/) {
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+// Apple Silicon: the hw.perflevelN sysctls give each performance level's CPU count and how many of
+// its CPUs share an L2 (a cluster). CPU numbers (pthread_cpu_number_np) run from the last level to
+// level 0, each level's clusters contiguous: on a 4P + 6E part, E = 0-5 and P = 6-9 (measured).
+// Level 1 groups are single CPUs (no SMT). Empty if anything does not add up.
+int32_t sysctlInt(const char* name) {
+  int32_t v = 0;
+  size_t len = sizeof(v);
+  return sysctlbyname(name, &v, &len, nullptr, 0) == 0 && len == sizeof(v) ? v : -1;
+}
+
+std::vector<CacheGroup> appleCacheGroups(int level) {
+  std::vector<CacheGroup> groups;
+  if (level != 1 && level != 2) {
+    return groups;
+  }
+  const int32_t levels = sysctlInt("hw.nperflevels");
+  const int32_t total = sysctlInt("hw.logicalcpu");
+  if (levels <= 0 || total <= 0) {
+    return groups;
+  }
+  std::vector<int32_t> count(static_cast<size_t>(levels)), perL2(static_cast<size_t>(levels));
+  int32_t sum = 0;
+  for (int32_t k = 0; k < levels; ++k) {
+    char name[64];
+    snprintf(name, sizeof(name), "hw.perflevel%d.logicalcpu", k);
+    count[static_cast<size_t>(k)] = sysctlInt(name);
+    snprintf(name, sizeof(name), "hw.perflevel%d.cpusperl2", k);
+    perL2[static_cast<size_t>(k)] = sysctlInt(name);
+    if (count[static_cast<size_t>(k)] <= 0 || perL2[static_cast<size_t>(k)] <= 0) {
+      return groups;
+    }
+    sum += count[static_cast<size_t>(k)];
+  }
+  if (sum != total) {
+    return groups;
+  }
+  int32_t cpu = 0;
+  int32_t nextId = 0;
+  for (int32_t k = levels - 1; k >= 0; --k) {
+    const int32_t n = count[static_cast<size_t>(k)];
+    const int32_t size = level == 1 ? 1 : perL2[static_cast<size_t>(k)];
+    for (int32_t b = 0; b < n; b += size) {
+      CacheGroup g;
+      g.cacheId = nextId++;
+      for (int32_t c = b; c < b + size && c < n; ++c) {
+        g.cpus.push_back(cpu + c);
+      }
+      groups.push_back(std::move(g));
+    }
+    cpu += n;
+  }
+  return groups;
+}
+#endif // Apple Silicon
+
+const std::vector<CacheGroup>& getCacheGroups(int level) {
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+  switch (level) {
+    case 1: {
+      static const std::vector<CacheGroup> groups = appleCacheGroups(1);
+      return groups;
+    }
+    case 2: {
+      static const std::vector<CacheGroup> groups = appleCacheGroups(2);
+      return groups;
+    }
+    default:
+      break;
+  }
+#else
+  (void)level;
+#endif
   static const std::vector<CacheGroup> empty;
   return empty;
 }

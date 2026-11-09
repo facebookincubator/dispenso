@@ -80,6 +80,22 @@ bool sysfsHasCacheTopology() {
 // CPU List Parsing Tests
 // =============================================================================
 
+TEST(CpuSet, CacheGroupsAreDisjoint) {
+  for (int level = 1; level <= 4; ++level) {
+    std::vector<int32_t> seen;
+    for (const auto& g : CpuSet::cacheGroups(level)) {
+      EXPECT_FALSE(g.cpus.empty());
+      for (int32_t c : g.cpus) {
+        EXPECT_GE(c, 0);
+        EXPECT_EQ(std::count(seen.begin(), seen.end(), c), 0) << "level " << level << " cpu " << c;
+        seen.push_back(c);
+      }
+    }
+  }
+  EXPECT_TRUE(CpuSet::cacheGroups(0).empty());
+  EXPECT_TRUE(CpuSet::cacheGroups(5).empty());
+}
+
 TEST(CpuSet, ParseSingleCpu) {
   std::string line = "5";
   auto set = dispenso::detail::parseLinuxCpuList(line.data());
@@ -618,8 +634,16 @@ TEST(CpuSet, CurrentHardwareThreadIsValid) {
   EXPECT_GE(cpu, 0);
   EXPECT_TRUE(CpuSet::all().contains(cpu));
 #elif defined(__APPLE__)
-  // macOS may return a valid CPU via _os_cpu_number, or -1 if unavailable
-  EXPECT_GE(cpu, -1);
+  // pthread_cpu_number_np (macOS 11+) reports the CPU; earlier systems report -1.
+#if defined(__clang__)
+  if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
+    EXPECT_GE(cpu, 0);
+  } else {
+    EXPECT_GE(cpu, -1);
+  }
+#else
+  EXPECT_GE(cpu, 0);
+#endif
   if (cpu >= 0) {
     EXPECT_TRUE(CpuSet::all().contains(cpu));
   }
@@ -647,15 +671,16 @@ TEST(CpuSet, L2GroupsAreNonEmpty) {
   for (const auto& group : l2Groups) {
     EXPECT_GT(group.cpus.size(), 0u) << "L2 group with cacheId=" << group.cacheId << " has no CPUs";
   }
-#elif defined(__FreeBSD__)
+#elif defined(__FreeBSD__) || defined(__APPLE__)
+  // Detected where the kernel reports cache clusters (Apple Silicon: the hw.perflevelN sysctls).
   if (l2Groups.empty()) {
-    GTEST_SKIP() << "No L2 cache groups detected on this FreeBSD machine";
+    GTEST_SKIP() << "No L2 cache groups detected on this machine";
   }
   for (const auto& group : l2Groups) {
     EXPECT_GT(group.cpus.size(), 0u) << "L2 group with cacheId=" << group.cacheId << " has no CPUs";
   }
 #else
-  // On unsupported platforms (e.g. macOS), l2CacheGroups() returns empty
+  // On unsupported platforms, l2CacheGroups() returns empty
   EXPECT_TRUE(l2Groups.empty());
 #endif
 }
