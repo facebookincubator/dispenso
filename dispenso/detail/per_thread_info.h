@@ -42,6 +42,24 @@ class ParForRecursion {
   friend class PerPoolPerThreadInfo;
 };
 
+// Clears the calling thread's parallel_for recursion level for its lifetime, so a parallel_for
+// started inside it fans out instead of running inline; restores the level afterwards.
+class ParForRecursionSuspend {
+ public:
+  explicit ParForRecursionSuspend(int& level) : level_(level), saved_(level) {
+    level_ = 0;
+  }
+  ~ParForRecursionSuspend() {
+    level_ = saved_;
+  }
+  ParForRecursionSuspend(const ParForRecursionSuspend&) = delete;
+  ParForRecursionSuspend& operator=(const ParForRecursionSuspend&) = delete;
+
+ private:
+  int& level_;
+  int saved_;
+};
+
 class PerPoolPerThreadInfo {
  public:
   static void registerPool(void* pool, void* producer, int32_t ringIndex = -1) {
@@ -77,6 +95,10 @@ class PerPoolPerThreadInfo {
 
   static ParForRecursion parForRecurse() {
     return ParForRecursion(info().parForRecursionLevel);
+  }
+
+  static int& parForRecursionLevel() {
+    return info().parForRecursionLevel;
   }
 
   DISPENSO_DLL_ACCESS static int& inlineDepth();
