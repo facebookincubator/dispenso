@@ -13,8 +13,15 @@
 #include <taskflow/algorithm/for_each.hpp>
 #endif // TF_VERSION
 #include <array>
+#include <functional>
+#include <memory>
 #include <numeric>
 #include <random>
+#include <vector>
+#if !defined(BENCHMARK_WITHOUT_TBB)
+#include <tbb/flow_graph.h>
+#include <tbb/parallel_for.h>
+#endif // !BENCHMARK_WITHOUT_TBB
 // For this benchmarks we create set of tasks similar to the scene graph.
 // Scene consist of the hierarchy of the Transforms which have local space transformation matrix.
 // World matrix should be calculated as multiplication of the parent world matrix and local space
@@ -41,6 +48,29 @@ constexpr size_t numTransforms = 1000; // number transforms in hierarchy
 constexpr size_t numInGeo = 100; // number unique geometries
 constexpr size_t numVertexMultiplier = 1024;
 constexpr size_t everyNthHasGeo = 2; // probability that transform has geo is 1/everyNthHasGeo
+
+// Scene shape. The default hierarchy picks each transform's parent among all earlier ones (a
+// shallow tree: few, wide waves) and geometry sizes ramp linearly. The unbalanced shape picks the
+// parent among the previous kDeepWindow transforms (a deep hierarchy: many narrow waves, a long
+// critical path) and makes every kHeavyEvery-th geometry kHeavyFactor times larger.
+struct Shape {
+  bool deep = false;
+  bool heavyTail = false;
+};
+Shape shape;
+constexpr size_t kDeepWindow = 8;
+constexpr size_t kHeavyEvery = 10;
+constexpr size_t kHeavyFactor = 20;
+
+// Sets the shape for one benchmark run and restores the default afterwards.
+struct ScopedShape {
+  explicit ScopedShape(Shape s) {
+    shape = s;
+  }
+  ~ScopedShape() {
+    shape = Shape{};
+  }
+};
 } // namespace params
 
 using Vec3 = std::array<float, 3>;
@@ -108,7 +138,9 @@ Scene generateTransformsHierarchy(
   size_t outGeoCounter = 0;
   for (size_t i = 1; i < numTransforms; ++i) {
     Transform& transform = transforms[i];
-    std::uniform_int_distribution<size_t> dist(0, i - 1);
+    const size_t lowest =
+        params::shape.deep && i > params::kDeepWindow ? i - params::kDeepWindow : 0;
+    std::uniform_int_distribution<size_t> dist(lowest, i - 1);
     transform.parent = dist(rng);
     transform.matrix = getRandomTransformMatrix(rng);
     if (distProb(rng) == 0) {
@@ -158,7 +190,11 @@ void calculateWorldMatrix(std::vector<Transform>& transforms, size_t index) {
 }
 
 size_t numGeoPoints(size_t inGeoIndex) {
-  return (inGeoIndex + 1) * params::numVertexMultiplier;
+  size_t points = (inGeoIndex + 1) * params::numVertexMultiplier;
+  if (params::shape.heavyTail && inGeoIndex % params::kHeavyEvery == 0) {
+    points *= params::kHeavyFactor;
+  }
+  return points;
 }
 
 Vec3 calculateGeoPoint(size_t inGeoIndex, size_t pointIndex) {
@@ -229,6 +265,77 @@ void prepareGraphTF(tf::Taskflow& taskflow, Scene& scene) {
     }
   }
 }
+#if !defined(BENCHMARK_WITHOUT_TBB)
+//--------------------------------------------------------------------------------
+//                                    TBB flow graph
+//--------------------------------------------------------------------------------
+// One continue_node per scene node, with the same dependencies as the other versions; geometry
+// nodes run tbb::parallel_for inside, as Taskflow's run for_each_index and dispenso's parallel_for.
+struct TbbSceneGraph {
+  using Node = tbb::flow::continue_node<tbb::flow::continue_msg>;
+  tbb::flow::graph g;
+  tbb::flow::broadcast_node<tbb::flow::continue_msg> start{g};
+  std::vector<std::unique_ptr<Node>> nodes;
+
+  Node& add(std::function<void()> fn) {
+    nodes.push_back(
+        std::make_unique<Node>(g, [fn = std::move(fn)](const tbb::flow::continue_msg&) { fn(); }));
+    return *nodes.back();
+  }
+  void run() {
+    start.try_put(tbb::flow::continue_msg());
+    g.wait_for_all();
+  }
+};
+
+void prepareGraphTBB(TbbSceneGraph& tg, Scene& scene) {
+  std::mt19937 rng(12345);
+
+  scene = generateTransformsHierarchy(
+      params::numTransforms, params::numInGeo, params::everyNthHasGeo, rng);
+
+  std::vector<Geometry>& inGeo = scene.inGeo;
+  std::vector<Transform>& transforms = scene.transforms;
+  std::vector<Geometry>& outGeo = scene.outGeo;
+
+  std::vector<TbbSceneGraph::Node*> inGeoNodes(params::numInGeo);
+  for (size_t i = 0; i < params::numInGeo; ++i) {
+    inGeoNodes[i] = &tg.add([&inGeo, i]() {
+      size_t numPoints = numGeoPoints(i);
+      Geometry& g = inGeo[i];
+      g.resize(numPoints);
+      tbb::parallel_for(size_t(0), numPoints, [&](size_t k) { g[k] = calculateGeoPoint(i, k); });
+    });
+    tbb::flow::make_edge(tg.start, *inGeoNodes[i]);
+  }
+
+  std::vector<TbbSceneGraph::Node*> transformNodes(params::numTransforms);
+  for (size_t i = 0; i < params::numTransforms; ++i) {
+    transformNodes[i] = &tg.add([&transforms, i]() { calculateWorldMatrix(transforms, i); });
+    const size_t parentIndex = transforms[i].parent;
+    if (parentIndex != kRoot) {
+      tbb::flow::make_edge(*transformNodes[parentIndex], *transformNodes[i]);
+    } else {
+      tbb::flow::make_edge(tg.start, *transformNodes[i]);
+    }
+
+    const size_t outGeoIndex = transforms[i].outGeoIndex;
+    const size_t inGeoIndex = transforms[i].inGeoIndex;
+    if (inGeoIndex != kNoGeometry) {
+      auto& node = tg.add([&, i, inGeoIndex, outGeoIndex]() {
+        Geometry& g = outGeo[outGeoIndex];
+        const Geometry& inG = inGeo[inGeoIndex];
+        const Matrix4& m = transforms[i].worldMatrix;
+        g.resize(inG.size());
+        tbb::parallel_for(size_t(0), inG.size(), [&](size_t k) { g[k] = multiply(inG[k], m); });
+      });
+      tbb::flow::make_edge(*transformNodes[i], node);
+      tbb::flow::make_edge(*inGeoNodes[inGeoIndex], node);
+    }
+  }
+}
+#endif // !BENCHMARK_WITHOUT_TBB
+
 //--------------------------------------------------------------------------------
 //                                    dispenso
 //--------------------------------------------------------------------------------
@@ -491,6 +598,48 @@ static void BM_scene_graph_taskflow(benchmark::State& state) {
   }
 }
 
+#if !defined(BENCHMARK_WITHOUT_TBB)
+static void BM_scene_graph_tbb(benchmark::State& state) {
+  TbbSceneGraph tg;
+  Scene scene;
+  prepareGraphTBB(tg, scene);
+
+  for (auto _ : state) {
+    tg.run();
+
+#ifndef NDEBUG
+    state.PauseTiming();
+    assert(testScene(scene));
+    cleanScene(scene);
+    state.ResumeTiming();
+#endif
+  }
+}
+#endif // !BENCHMARK_WITHOUT_TBB
+
+// The same executors on the unbalanced scene shape (see params::Shape).
+static void BM_scene_graph_unbalanced_parallel_for(benchmark::State& state) {
+  params::ScopedShape shape({true, true});
+  BM_scene_graph_parallel_for(state);
+}
+
+static void BM_scene_graph_unbalanced_concurrent_task_set(benchmark::State& state) {
+  params::ScopedShape shape({true, true});
+  BM_scene_graph_concurrent_task_set(state);
+}
+
+static void BM_scene_graph_unbalanced_taskflow(benchmark::State& state) {
+  params::ScopedShape shape({true, true});
+  BM_scene_graph_taskflow(state);
+}
+
+#if !defined(BENCHMARK_WITHOUT_TBB)
+static void BM_scene_graph_unbalanced_tbb(benchmark::State& state) {
+  params::ScopedShape shape({true, true});
+  BM_scene_graph_tbb(state);
+}
+#endif // !BENCHMARK_WITHOUT_TBB
+
 // Lead with the incremental partial re-evaluation case -- dispenso's headline
 // graph strength (recompute only the dirty subgraph).
 #ifndef NDEBUG
@@ -502,5 +651,14 @@ BENCHMARK(BM_scene_graph_partial_reeval)->UseRealTime();
 BENCHMARK(BM_scene_graph_concurrent_task_set)->UseRealTime();
 BENCHMARK(BM_scene_graph_parallel_for)->UseRealTime();
 BENCHMARK(BM_scene_graph_taskflow)->UseRealTime();
+#if !defined(BENCHMARK_WITHOUT_TBB)
+BENCHMARK(BM_scene_graph_tbb)->UseRealTime();
+#endif // !BENCHMARK_WITHOUT_TBB
+BENCHMARK(BM_scene_graph_unbalanced_concurrent_task_set)->UseRealTime();
+BENCHMARK(BM_scene_graph_unbalanced_parallel_for)->UseRealTime();
+BENCHMARK(BM_scene_graph_unbalanced_taskflow)->UseRealTime();
+#if !defined(BENCHMARK_WITHOUT_TBB)
+BENCHMARK(BM_scene_graph_unbalanced_tbb)->UseRealTime();
+#endif // !BENCHMARK_WITHOUT_TBB
 
 BENCHMARK_MAIN();
