@@ -182,6 +182,26 @@ constexpr size_t kDestructiveInterferenceSize = kCacheLineSize;
 #define DISPENSO_INTERFERENCE_ALIGNED alignas(kDestructiveInterferenceSize)
 
 /**
+ * @def DISPENSO_HAS_INITIAL_EXEC_TLS
+ * @brief 1 where a thread-local in a shared library may use the initial-exec TLS model: an offset
+ * from the thread pointer instead of a call per access, also when the library is loaded with
+ * dlopen() (the C library reserves static TLS for that), and the attribute compiles without
+ * warnings. 0 elsewhere, where the default model is used.
+ *
+ * Verified so far: glibc on every architecture CI builds (x86-64, x86, aarch64, armv7, riscv64,
+ * riscv32) and FreeBSD. Add a platform once its CI shows it builds without warnings and passes
+ * the tests; until then, the default model (correct everywhere) applies.
+ **/
+#if !defined(DISPENSO_HAS_INITIAL_EXEC_TLS)
+#if defined(__ELF__) && (defined(__GLIBC__) || defined(__FreeBSD__)) && !defined(__ANDROID__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#define DISPENSO_HAS_INITIAL_EXEC_TLS 1
+#else
+#define DISPENSO_HAS_INITIAL_EXEC_TLS 0
+#endif
+#endif // DISPENSO_HAS_INITIAL_EXEC_TLS
+
+/**
  * @def DISPENSO_THREAD_LOCAL
  * @brief A macro that can be used when declaring a lightweight thread-local variable.
  **/

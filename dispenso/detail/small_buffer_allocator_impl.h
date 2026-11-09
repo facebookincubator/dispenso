@@ -11,6 +11,7 @@
 
 #include <dispenso/detail/math.h>
 #include <dispenso/platform.h>
+#include <dispenso/small_buffer_allocator.h>
 #include <dispenso/tsan_annotations.h>
 
 #include <moodycamel/concurrentqueue.h>
@@ -32,6 +33,9 @@ struct SmallBufferGlobals {
 
 template <size_t kChunkSize>
 DISPENSO_DLL_ACCESS SmallBufferGlobals& getSmallBufferGlobals();
+
+// The calling thread's header-visible cache entry for a block size (see smallBufferThreadCaches).
+SmallBufferThreadCache& smallBufferThreadCacheEntry(size_t ordinal);
 
 /**
  * A class for allocating small chunks of memory quickly.  The class is built on concepts of
@@ -162,6 +166,8 @@ class SmallBufferAllocator {
     // ensure registerCleanup is called for any alloc or dealloc, even though this may have a small
     // runtime cost.
     (void)getThreadQueuingData();
+    // Cleanup is registered, so header code may now push to this thread's cache as well.
+    smallBufferThreadCacheEntry(getOrdinal(kChunkSize)).limit = kMaxNumTLBuffers;
   }
 
   static size_t grabFromCentralStore(char** buffers) {
@@ -203,6 +209,15 @@ class SmallBufferAllocator {
     getThreadQueuingData().enqueue_bulk(buffers, numToRecycle);
     // TODO(bbudge): consider whether we need to do any garbage collection and return memory to
     // the system.
+  }
+
+ public:
+  // Points a header-visible cache entry at this thread's buffers and count.
+  static void bindThreadCache(SmallBufferThreadCache& cache) {
+    auto bnc = buffersAndCount();
+    cache.buffers = std::get<0>(bnc);
+    cache.count = &std::get<1>(bnc);
+    cache.limit = 0;
   }
 
  private:

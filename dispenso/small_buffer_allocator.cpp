@@ -13,6 +13,29 @@
 namespace dispenso {
 namespace detail {
 
+namespace {
+DISPENSO_THREAD_LOCAL SmallBufferThreadCaches g_threadCaches;
+DISPENSO_THREAD_LOCAL bool g_threadCachesBound = false;
+} // namespace
+
+SmallBufferThreadCaches* smallBufferThreadCachesImpl() {
+  if (!g_threadCachesBound) {
+    SmallBufferAllocator<4>::bindThreadCache(g_threadCaches.bySize[0]);
+    SmallBufferAllocator<8>::bindThreadCache(g_threadCaches.bySize[1]);
+    SmallBufferAllocator<16>::bindThreadCache(g_threadCaches.bySize[2]);
+    SmallBufferAllocator<32>::bindThreadCache(g_threadCaches.bySize[3]);
+    SmallBufferAllocator<64>::bindThreadCache(g_threadCaches.bySize[4]);
+    SmallBufferAllocator<128>::bindThreadCache(g_threadCaches.bySize[5]);
+    SmallBufferAllocator<256>::bindThreadCache(g_threadCaches.bySize[6]);
+    g_threadCachesBound = true;
+  }
+  return &g_threadCaches;
+}
+
+SmallBufferThreadCache& smallBufferThreadCacheEntry(size_t ordinal) {
+  return smallBufferThreadCachesImpl()->bySize[ordinal];
+}
+
 template <size_t kChunkSize>
 SmallBufferGlobals& getSmallBufferGlobals() {
   // controlled leak here
@@ -95,6 +118,10 @@ size_t approxBytesAllocatedSmallBufferImpl(size_t ordinal) {
 template <size_t kChunkSize>
 SmallBufferAllocator<kChunkSize>::PerThreadQueuingData::~PerThreadQueuingData() {
   enqueue_bulk(buffers_, count_);
+  // The buffers are back in the central store; send any later use on this (exiting) thread
+  // through the library again.
+  count_ = 0;
+  smallBufferThreadCacheEntry(getOrdinal(kChunkSize)).limit = 0;
 
   DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();
   ptoken().~ProducerToken();
