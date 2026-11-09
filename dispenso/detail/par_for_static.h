@@ -185,24 +185,25 @@ void parallel_for_staticImpl(
   size_type numToSchedule = wait ? numThreads - 1 : numThreads;
 
   if (numToSchedule > 0) {
-    taskSet.scheduleBulk(static_cast<size_t>(numToSchedule), [&, callerChunk](size_t idx) {
-      size_type chunkIdx = static_cast<size_type>(idx);
-      if (wait && chunkIdx >= callerChunk) {
-        ++chunkIdx;
-      }
+    detail::scheduleLoopTasks(
+        taskSet, static_cast<size_t>(numToSchedule), [&, callerChunk](size_t idx) {
+          size_type chunkIdx = static_cast<size_type>(idx);
+          if (wait && chunkIdx >= callerChunk) {
+            ++chunkIdx;
+          }
 
-      auto chunkBounds = chunkRange(chunkIdx);
-      IntegerT start = chunkBounds.first;
-      IntegerT end = chunkBounds.second;
+          auto chunkBounds = chunkRange(chunkIdx);
+          IntegerT start = chunkBounds.first;
+          IntegerT end = chunkBounds.second;
 
-      auto stateIt = states.begin();
-      std::advance(stateIt, static_cast<ptrdiff_t>(chunkIdx));
+          auto stateIt = states.begin();
+          std::advance(stateIt, static_cast<ptrdiff_t>(chunkIdx));
 
-      return [it = stateIt, start, end, f]() {
-        auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-        detail::runBody(f, *it, start, end);
-      };
-    });
+          return [it = stateIt, start, end, f]() {
+            auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
+            detail::runBody(f, *it, start, end);
+          };
+        });
   }
 
   if (wait) {

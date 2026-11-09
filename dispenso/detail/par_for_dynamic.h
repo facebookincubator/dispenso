@@ -128,8 +128,8 @@ void parallel_for_dynamicMultiGroupImpl(
 
   {
     auto stateBegin = states.begin();
-    taskSet.scheduleBulk(
-        numToLaunch, [stateBegin, worker, effectiveGroups, totalWorkers](size_t i) {
+    detail::scheduleLoopTasks(
+        taskSet, numToLaunch, [stateBegin, worker, effectiveGroups, totalWorkers](size_t i) {
           auto stateIt = stateBegin;
           std::advance(stateIt, static_cast<ptrdiff_t>(i));
           size_t gIdx = (i * effectiveGroups) / totalWorkers;
@@ -263,11 +263,12 @@ void parallel_for_dynamicImpl(
 
   {
     auto stateBegin = states.begin();
-    taskSet.scheduleBulk(static_cast<size_t>(numToLaunch), [stateBegin, worker](size_t i) {
-      auto stateIt = stateBegin;
-      std::advance(stateIt, static_cast<ptrdiff_t>(i));
-      return [&s = *stateIt, worker]() { worker(s); };
-    });
+    detail::scheduleLoopTasks(
+        taskSet, static_cast<size_t>(numToLaunch), [stateBegin, worker](size_t i) {
+          auto stateIt = stateBegin;
+          std::advance(stateIt, static_cast<ptrdiff_t>(i));
+          return [&s = *stateIt, worker]() { worker(s); };
+        });
   }
 
   if (wait) {

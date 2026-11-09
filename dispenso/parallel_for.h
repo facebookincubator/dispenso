@@ -155,6 +155,24 @@ struct ParForOptions {
    * create new state if we require more than is already available in the container).
    **/
   bool reuseExistingState = false;
+
+  /**
+   * Whether this loop fans out across the pool when it is started inside another parallel_for on
+   * the same pool (a nested loop). By default a nested loop runs inline, on the calling thread: the
+   * outer loop has usually spread the work across the pool already, and fanning out again would
+   * only add overhead. Set this on a nested loop that should fan out instead, typically when the
+   * outer loop is narrow or uneven (a few items with large inner loops), so that running inline
+   * would leave most of the pool idle. It only affects the loop it is passed to: loops
+   * nested inside that one still run inline unless their own options set it too. Has no effect on
+   * a loop that is not nested.
+   **/
+  bool nestedFanOut = false;
+
+  /**
+   * The minimum number of items a nested loop needs to fan out when <code>nestedFanOut</code> is
+   * set; smaller nested loops still run inline.
+   **/
+  uint32_t nestedFanOutMinItems = 1024;
 };
 
 /**
@@ -287,6 +305,30 @@ makeChunkedRange(IntegerA start, IntegerB end, IntegerC chunkSize) {
 }
 
 namespace detail {
+
+// Schedules a parallel_for's worker tasks. A loop that gets here while nested in another
+// parallel_for on the same pool is fanning out (ParForOptions::nestedFanOut); every other nested
+// loop runs inline. For it, the pool-recursion load check is skipped: that check counts the
+// enclosing loops' tasks, and would run this loop's workers inline one after another. A single
+// call keeps one copy of the bulk scheduler in each parallel_for instantiation (two copies
+// measurably hurt inlining of the loop body into its caller).
+template <typename TaskSetT, typename Generator>
+void scheduleLoopTasks(TaskSetT& taskSet, size_t count, Generator&& gen) {
+  ForkJoinAccess::scheduleBulkLoop(
+      taskSet,
+      count,
+      std::forward<Generator>(gen),
+      PerPoolPerThreadInfo::isParForRecursive(&taskSet.pool())
+          ? detail::kNestedPoolRecursiveLoadFactor
+          : kDefaultPoolRecursiveLoadFactor);
+}
+
+// For a loop nested in another parallel_for on the same pool: whether it runs inline rather than
+// fanning out (see ParForOptions::nestedFanOut). Out of line, so the common, non-nested path
+// through parallel_for stays small.
+DISPENSO_NOINLINE inline bool nestedLoopRunsInline(bool fanOut, uint32_t minItems, uint64_t size) {
+  return !fanOut || size < minItems;
+}
 
 struct NoOpIter {
   using difference_type = std::ptrdiff_t;
@@ -524,7 +566,7 @@ void parallel_for_adaptiveWaitDispatch(
     detail::runStripeWorker(stripeState, myIdx, userState, f);
   };
   if (numToLaunch > 0) {
-    taskSet.scheduleBulk(numToLaunch, [stateBegin, worker](size_t idx) {
+    detail::scheduleLoopTasks(taskSet, numToLaunch, [stateBegin, worker](size_t idx) {
       auto stateIt = stateBegin;
       std::advance(stateIt, static_cast<ptrdiff_t>(idx));
       uint32_t myIdx = static_cast<uint32_t>(idx);
@@ -610,10 +652,15 @@ void parallel_for(
 
   const size_type N = taskSet.numPoolThreads();
 
-  // If the parallel portion is empty (entire range is a sub-granularity tail),
-  // or there's no pool / recursion, run everything inline.
+  // If the parallel portion is empty (entire range is a sub-granularity tail), or there's no
+  // pool, or this loop is nested in another on the same pool (unless its options let it fan out),
+  // run everything inline.
   if (parRange.empty() || N == 0 ||
-      detail::PerPoolPerThreadInfo::isParForRecursive(&taskSet.pool())) {
+      (detail::PerPoolPerThreadInfo::isParForRecursive(&taskSet.pool()) &&
+       detail::nestedLoopRunsInline(
+           options.nestedFanOut,
+           options.nestedFanOutMinItems,
+           static_cast<uint64_t>(parRange.size())))) {
     detail::initStates(states, defaultState, 1, options.reuseExistingState);
     f(*states.begin(), range.start, range.end);
     if (options.wait) {

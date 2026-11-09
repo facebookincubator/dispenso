@@ -33,6 +33,11 @@ constexpr float kDefaultPoolRecursiveLoadFactor = 3.0f;
 class TaskSetBase;
 
 namespace detail {
+// Used for the worker tasks of a nested parallel_for that fans out
+// (ParForOptions::nestedFanOut): load from the enclosing loops on the pool does not make them
+// run inline. Large but finite, so numPool * factor stays in range.
+constexpr float kNestedPoolRecursiveLoadFactor = 1048576.0f;
+
 template <typename Result>
 class FutureBase;
 template <typename Result>
