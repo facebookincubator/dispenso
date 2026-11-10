@@ -27,11 +27,12 @@
  * stolen from again). A victim whose remaining work, at its rate, would finish within
  * kAdaptStealQuanta quanta is not worth a steal and is skipped.
  *
- * Victims are tried in order of locality: the slots running on the thief's own L2 group (SMT
- * siblings), slots on nearby L2 groups in the same L3, then kAdaptProbes van der Corput probes
- * spread over all slots. A thief that finds nothing gives up. That never strands work: every slot
- * drains its own stripe before stealing, and the fork-join job runs every slot, so all granules are
- * claimed by the time the job completes.
+ * Victims are tried in order of locality (see AdaptTopology): the slots running on the thief's
+ * own leaf (its finest topology domain, e.g. a core's SMT siblings), then, level by level up to
+ * the NUMA node, slots on up to kAdaptTriesPerLevel nearby leaves sharing the next level's domain,
+ * then kAdaptProbes van der Corput probes spread over all slots. A thief that finds nothing gives
+ * up. That never strands work: every slot drains its own stripe before stealing, and the fork-join
+ * job runs every slot, so all granules are claimed by the time the job completes.
  *
  * The per-slot stripes come from Callisto-RTS (T. Harris, S. Kaestle, USENIX ATC 2015), via
  * par_for_stripe.h; the time-sized claims are in the spirit of lazy binary splitting (Tzannes et
@@ -50,6 +51,7 @@
 #include <vector>
 
 #include <dispenso/cpu_set.h>
+#include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/timestamp.h>
@@ -70,7 +72,6 @@ constexpr float kAdaptStealQuanta = 2.0f;
 // Van der Corput probes over all slots, after the local victims.
 constexpr int kAdaptProbes = 4;
 // Slots registered per L2 group (enough for the SMT siblings of a core, or a small L2 cluster).
-constexpr int kAdaptGroupMembers = 4;
 // Smallest block the per-thread scratch arena allocates.
 constexpr size_t kAdaptScratchMinBlock = 16384;
 
@@ -153,67 +154,6 @@ struct alignas(kCacheLineSize) AdaptStripe {
   std::atomic<float> ticksPerItem;
 };
 
-// The slots that registered on one L2 group for the current job (-1 = empty).
-struct AdaptGroup {
-  std::atomic<int32_t> members[kAdaptGroupMembers];
-};
-
-// L2 group of each hardware thread, and the L3 group of each L2 group. With no topology there is
-// one group.
-struct AdaptTopology {
-  std::vector<int32_t> cpuGroup;
-  std::vector<int32_t> groupL3;
-  int32_t numGroups = 1;
-
-  int32_t currentGroup() const {
-    int32_t cpu = CpuSet::currentHardwareThread();
-    return cpu >= 0 && static_cast<size_t>(cpu) < cpuGroup.size()
-        ? cpuGroup[static_cast<size_t>(cpu)]
-        : 0;
-  }
-};
-
-inline const AdaptTopology& adaptTopology() {
-  static const AdaptTopology topo = []() {
-    AdaptTopology t;
-    const auto& l2 = CpuSet::l2CacheGroups();
-    const auto& l3 = CpuSet::l3CacheGroups();
-    if (l2.empty()) {
-      t.groupL3.assign(1, 0);
-      return t;
-    }
-    int32_t maxCpu = -1;
-    for (const auto& g : l2) {
-      for (int32_t c : g.cpus) {
-        maxCpu = std::max(maxCpu, c);
-      }
-    }
-    std::vector<int32_t> cpuL3(static_cast<size_t>(maxCpu + 1), 0);
-    for (size_t k = 0; k < l3.size(); ++k) {
-      for (int32_t c : l3[k].cpus) {
-        if (c >= 0 && c <= maxCpu) {
-          cpuL3[static_cast<size_t>(c)] = static_cast<int32_t>(k);
-        }
-      }
-    }
-    t.numGroups = static_cast<int32_t>(l2.size());
-    t.cpuGroup.assign(static_cast<size_t>(maxCpu + 1), 0);
-    t.groupL3.assign(l2.size(), 0);
-    for (size_t g = 0; g < l2.size(); ++g) {
-      for (int32_t c : l2[g].cpus) {
-        if (c >= 0) {
-          t.cpuGroup[static_cast<size_t>(c)] = static_cast<int32_t>(g);
-        }
-      }
-      if (!l2[g].cpus.empty() && l2[g].cpus[0] >= 0) {
-        t.groupL3[g] = cpuL3[static_cast<size_t>(l2[g].cpus[0])];
-      }
-    }
-    return t;
-  }();
-  return topo;
-}
-
 inline uint64_t adaptPack(uint32_t b, uint32_t e) {
   return (static_cast<uint64_t>(e) << 32) | b;
 }
@@ -241,7 +181,8 @@ struct AdaptJob {
   float quantumTicks;
   bool useTimestamp;
   AdaptStripe* stripes;
-  AdaptGroup* groups;
+  // topo->leafCapacity registration entries per leaf: the slots running on it (-1 = empty).
+  std::atomic<int32_t>* members;
   const AdaptTopology* topo;
   // The first measured rate of any stripe. A stripe with no rate of its own (not yet claimed
   // from, or just stolen from one that was not) uses it, so thieves arriving together do not halve
@@ -330,27 +271,29 @@ struct AdaptJob {
     }
   }
 
-  bool stealFromGroup(int32_t h, size_t s) {
-    for (auto& m : groups[h].members) {
-      int32_t v = m.load(std::memory_order_relaxed);
-      if (v >= 0 && static_cast<size_t>(v) != s && stealFrom(static_cast<size_t>(v), s)) {
+  bool stealFromLeaf(int32_t leaf, size_t s) {
+    const size_t cap = static_cast<size_t>(topo->leafCapacity);
+    std::atomic<int32_t>* m = members + static_cast<size_t>(leaf) * cap;
+    for (size_t i = 0; i < cap; ++i) {
+      int32_t v = m[i].load(std::memory_order_relaxed);
+      if (v < 0) {
+        break;
+      }
+      if (static_cast<size_t>(v) != s && stealFrom(static_cast<size_t>(v), s)) {
         return true;
       }
     }
     return false;
   }
 
-  bool steal(size_t s, int32_t g) {
-    if (stealFromGroup(g, s)) {
+  bool steal(size_t s, int32_t leaf) {
+    if (stealFromLeaf(leaf, s)) {
       return true;
     }
-    for (int32_t d = 1; d <= 2; ++d) {
-      for (int32_t h : {g - d, g + d}) {
-        if (h >= 0 && h < topo->numGroups &&
-            topo->groupL3[static_cast<size_t>(h)] == topo->groupL3[static_cast<size_t>(g)] &&
-            stealFromGroup(h, s)) {
-          return true;
-        }
+    const size_t l = static_cast<size_t>(leaf);
+    for (uint32_t i = topo->triesBegin[l]; i < topo->triesBegin[l + 1]; ++i) {
+      if (stealFromLeaf(topo->tries[i], s)) {
+        return true;
       }
     }
     for (uint32_t j = 1; j <= static_cast<uint32_t>(kAdaptProbes); ++j) {
@@ -368,10 +311,12 @@ struct AdaptJob {
   }
 
   void runSlot(size_t s) {
-    int32_t g = topo->currentGroup();
-    for (auto& m : groups[g].members) {
+    int32_t g = topo->currentLeaf();
+    const size_t cap = static_cast<size_t>(topo->leafCapacity);
+    std::atomic<int32_t>* m = members + static_cast<size_t>(g) * cap;
+    for (size_t i = 0; i < cap; ++i) {
       int32_t none = -1;
-      if (m.compare_exchange_strong(none, static_cast<int32_t>(s), std::memory_order_relaxed)) {
+      if (m[i].compare_exchange_strong(none, static_cast<int32_t>(s), std::memory_order_relaxed)) {
         break;
       }
     }
@@ -413,11 +358,13 @@ bool parallel_for_adaptForkJoin(
 
   const AdaptTopology& topo = adaptTopology();
   const size_t stripeBytes = sizeof(AdaptStripe) * numSlots;
-  const size_t bytes = stripeBytes + sizeof(AdaptGroup) * static_cast<size_t>(topo.numGroups);
+  const size_t numMembers =
+      static_cast<size_t>(topo.numLeaves) * static_cast<size_t>(topo.leafCapacity);
+  const size_t bytes = stripeBytes + sizeof(std::atomic<int32_t>) * numMembers;
   AdaptScratch::Region scratch(bytes);
   char* buf = scratch.data();
   auto* stripes = reinterpret_cast<AdaptStripe*>(buf);
-  auto* groups = reinterpret_cast<AdaptGroup*>(buf + stripeBytes);
+  auto* members = reinterpret_cast<std::atomic<int32_t>*>(buf + stripeBytes);
   for (uint32_t s = 0; s < numSlots; ++s) {
     auto* st = new (stripes + s) AdaptStripe();
     uint32_t b = static_cast<uint32_t>(items * s / numSlots);
@@ -425,11 +372,8 @@ bool parallel_for_adaptForkJoin(
     st->range.store(adaptPack(b, e), std::memory_order_relaxed);
     st->ticksPerItem.store(0.0f, std::memory_order_relaxed);
   }
-  for (int32_t g = 0; g < topo.numGroups; ++g) {
-    auto* grp = new (groups + g) AdaptGroup();
-    for (auto& m : grp->members) {
-      m.store(-1, std::memory_order_relaxed);
-    }
+  for (size_t i = 0; i < numMembers; ++i) {
+    new (members + i) std::atomic<int32_t>(-1);
   }
 
   const double ticksPerNs = timestampTicksPerNs();
@@ -445,7 +389,7 @@ bool parallel_for_adaptForkJoin(
       static_cast<float>(kAdaptQuantumNs * (ticksPerNs > 0.0 ? ticksPerNs : 1.0)),
       ticksPerNs > 0.0,
       stripes,
-      groups,
+      members,
       &topo};
 
   // The caller takes the slot matching its ring when it is a pool thread, else the last one.
