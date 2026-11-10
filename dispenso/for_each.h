@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <type_traits>
 
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/small_vector.h>
@@ -70,51 +71,74 @@ void for_each_n_schedule(
     size_t smallChunkSize,
     const ForEachOptions& options,
     std::random_access_iterator_tag) {
-  ssize_t numToSchedule = options.wait ? numThreads - 1 : numThreads;
-
-  if (numToSchedule > 0) {
-    tasks.scheduleBulk(
-        static_cast<size_t>(numToSchedule),
-        [start, &f, chunkSize, smallChunkSize, transitionIdx](size_t idx) {
-          ssize_t sidx = static_cast<ssize_t>(idx);
-          ssize_t offset;
-          ssize_t thisChunkSize;
-          if (sidx < transitionIdx) {
-            offset = sidx * static_cast<ssize_t>(chunkSize);
-            thisChunkSize = static_cast<ssize_t>(chunkSize);
-          } else {
-            offset = transitionIdx * static_cast<ssize_t>(chunkSize) +
-                (sidx - transitionIdx) * static_cast<ssize_t>(smallChunkSize);
-            thisChunkSize = static_cast<ssize_t>(smallChunkSize);
-          }
-          Iter s = start + offset;
-          Iter e = s + thisChunkSize;
-          return [s, e, f]() {
-            auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-            for (Iter it = s; it != e; ++it) {
-              f(*it);
-            }
-          };
-        });
-  }
-
-  if (options.wait) {
-    ssize_t lastIdx = numThreads - 1;
+  // Runs chunk idx with fn. Every path below (fork-join slot, scheduled task, the caller's own
+  // chunk) runs chunks through this one function, so f gains no call site per path (an extra call
+  // site can stop the compiler inlining f into the loop). Each chunk run by the fork-join job or a
+  // scheduled task gets its own copy of f, as scheduled tasks always have; the caller's own chunk
+  // passes f.
+  using Fn = typename std::decay<F>::type;
+  auto runChunk = [start, chunkSize, smallChunkSize, transitionIdx](const Fn& fn, size_t idx) {
+    ssize_t sidx = static_cast<ssize_t>(idx);
     ssize_t offset;
     ssize_t thisChunkSize;
-    if (lastIdx < transitionIdx) {
-      offset = lastIdx * static_cast<ssize_t>(chunkSize);
+    if (sidx < transitionIdx) {
+      offset = sidx * static_cast<ssize_t>(chunkSize);
       thisChunkSize = static_cast<ssize_t>(chunkSize);
     } else {
       offset = transitionIdx * static_cast<ssize_t>(chunkSize) +
-          (lastIdx - transitionIdx) * static_cast<ssize_t>(smallChunkSize);
+          (sidx - transitionIdx) * static_cast<ssize_t>(smallChunkSize);
       thisChunkSize = static_cast<ssize_t>(smallChunkSize);
     }
-    Iter lastStart = start + offset;
-    Iter lastEnd = lastStart + thisChunkSize;
-    for (Iter it = lastStart; it != lastEnd; ++it) {
-      f(*it);
+    Iter s = start + offset;
+    Iter e = s + thisChunkSize;
+    for (Iter it = s; it != e; ++it) {
+      fn(*it);
     }
+  };
+  using RunChunk = decltype(runChunk);
+
+  // A waiting for_each runs as a fork-join job when a job slot is free: one slot per chunk,
+  // owned like a static parallel_for's.
+  if (options.wait && numThreads > 1) {
+    struct Job : JobDescriptor {
+      Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
+          : JobDescriptor{&runSlot}, taskSet(t), run(r), f(fn) {}
+      TaskSetT* taskSet;
+      const RunChunk* run;
+      const Fn* f;
+      static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
+        auto& j = static_cast<Job&>(d);
+        ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
+          auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
+          const Fn f(*j.f);
+          (*j.run)(f, slot);
+        });
+      }
+    } job(&tasks, &runChunk, &f);
+    size_t slots = static_cast<size_t>(numThreads);
+    int32_t callerRing = PerPoolPerThreadInfo::ringIndex(&tasks.pool());
+    size_t callerSlot = callerRing >= 0 && static_cast<size_t>(callerRing) < slots
+        ? static_cast<size_t>(callerRing)
+        : slots - 1;
+    if (ForkJoinAccess::runJob(tasks.pool(), job, slots, slots, callerSlot)) {
+      tasks.wait();
+      return;
+    }
+  }
+
+  ssize_t numToSchedule = options.wait ? numThreads - 1 : numThreads;
+
+  if (numToSchedule > 0) {
+    tasks.scheduleBulk(static_cast<size_t>(numToSchedule), [&runChunk, &f](size_t idx) {
+      return [runChunk, idx, f]() {
+        auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
+        runChunk(f, idx);
+      };
+    });
+  }
+
+  if (options.wait) {
+    runChunk(f, static_cast<size_t>(numThreads - 1));
     tasks.wait();
   }
 }
@@ -141,9 +165,48 @@ void for_each_n_schedule(
     boundaries.push_back(next);
   }
 
+  // As in the random-access overload: one chunk runner shared by every path, so f keeps a single
+  // call site.
+  using Fn = typename std::decay<F>::type;
+  const Iter* bounds = boundaries.data();
+  auto runChunk = [bounds](const Fn& fn, size_t idx) {
+    for (Iter it = bounds[idx], e = bounds[idx + 1]; it != e; ++it) {
+      fn(*it);
+    }
+  };
+  using RunChunk = decltype(runChunk);
+
+  if (options.wait && numThreads > 1) {
+    struct Job : JobDescriptor {
+      Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
+          : JobDescriptor{&runSlot}, taskSet(t), run(r), f(fn) {}
+      TaskSetT* taskSet;
+      const RunChunk* run;
+      const Fn* f;
+      static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
+        auto& j = static_cast<Job&>(d);
+        ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
+          auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
+          const Fn f(*j.f);
+          (*j.run)(f, slot);
+        });
+      }
+    } job(&tasks, &runChunk, &f);
+    size_t slots = static_cast<size_t>(numThreads);
+    int32_t callerRing = PerPoolPerThreadInfo::ringIndex(&tasks.pool());
+    size_t callerSlot = callerRing >= 0 && static_cast<size_t>(callerRing) < slots
+        ? static_cast<size_t>(callerRing)
+        : slots - 1;
+    if (ForkJoinAccess::runJob(tasks.pool(), job, slots, slots, callerSlot)) {
+      tasks.wait();
+      return;
+    }
+  }
+
   ssize_t numToSchedule = options.wait ? numThreads - 1 : numThreads;
 
   if (numToSchedule > 0) {
+    // No-wait tasks may outlive this frame (and boundaries), so they keep copying their range.
     tasks.scheduleBulk(static_cast<size_t>(numToSchedule), [&boundaries, &f](size_t idx) {
       return [s = boundaries[idx], e = boundaries[idx + 1], f]() {
         auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
@@ -155,9 +218,7 @@ void for_each_n_schedule(
   }
 
   if (options.wait) {
-    for (Iter it = boundaries[numThreads - 1]; it != boundaries[numThreads]; ++it) {
-      f(*it);
-    }
+    runChunk(f, static_cast<size_t>(numThreads - 1));
     tasks.wait();
   }
 }
