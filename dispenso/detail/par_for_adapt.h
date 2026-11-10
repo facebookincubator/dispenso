@@ -397,11 +397,17 @@ bool parallel_for_adaptForkJoin(
   size_t callerSlot = callerRing >= 0 && static_cast<uint32_t>(callerRing) < numSlots
       ? static_cast<size_t>(callerRing)
       : numSlots - 1;
-  auto run = [](void* p, size_t slot) {
-    auto& j = *static_cast<Job*>(p);
-    ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() { j.runSlot(slot); });
-  };
-  if (!ForkJoinAccess::tryForkJoin(taskSet.pool(), numSlots, numSlots, callerSlot, run, &job)) {
+  // The job's descriptor. Job stays an aggregate (C++14 aggregates have no bases), so this holds
+  // a pointer to it; a slot runs its stripe and then steals from the others (see Job::runSlot).
+  struct Desc : JobDescriptor {
+    explicit Desc(Job* j) : JobDescriptor{&runSlot}, job(j) {}
+    Job* job;
+    static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
+      Job& j = *static_cast<Desc&>(d).job;
+      ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() { j.runSlot(slot); });
+    }
+  } desc(&job);
+  if (!ForkJoinAccess::runJob(taskSet.pool(), desc, numSlots, numSlots, callerSlot)) {
     return false;
   }
   taskSet.wait();

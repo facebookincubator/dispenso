@@ -23,10 +23,11 @@ template <typename IntegerT>
 struct StaticChunkMapper {
   using size_type = typename ChunkedRange<IntegerT>::size_type;
 
-  size_type numThreads;
+  // 32 bits each (thread counts), so a fork-join job holding the mapping fits one cache line.
+  uint32_t numThreads;
+  uint32_t transIdx;
   IntegerT chunkSize;
   IntegerT smallChunk;
-  size_type transIdx;
   IntegerT rangeStart;
   IntegerT rangeEnd;
 
@@ -115,10 +116,11 @@ void parallel_for_staticImpl(
       static_cast<IntegerT>(chunkSize - (perfectlyChunked ? IntegerT{0} : chunkStep));
 
   StaticChunkMapper<IntegerT> chunkRange{
-      numThreads,
+      static_cast<uint32_t>(numThreads),
+      static_cast<uint32_t>(
+          perfectlyChunked ? numThreads : static_cast<size_type>(chunking.transitionTaskIndex)),
       chunkSize,
       smallChunk,
-      perfectlyChunked ? numThreads : static_cast<size_type>(chunking.transitionTaskIndex),
       range.start,
       range.end};
 
@@ -135,41 +137,43 @@ void parallel_for_staticImpl(
   // Fork-join job path: publish the loop once and let each pool thread claim its own chunk,
   // instead of packaging and pushing one task per thread. Falls back to per-thread tasks when
   // the pool's job slot is busy (e.g. a concurrent loop on the same pool).
+  using Fn = typename std::decay<F>::type;
   if (wait && numThreads >= 2) {
     // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),
-    // and calls f through a const reference, as the copied per-task functors do below. The
+    // with its own copy of f, as each per-task functor below has (a body may keep mutable
+    // per-copy state). The
     // caller writes the job just before publishing it and every worker then reads it, so it is
     // one cache line: the chunk mapping by value, and no states pointer for stateless loops.
-    using Fn = typename std::decay<F>::type;
-    struct alignas(kCacheLineSize) Job : JobStates<StateContainer> {
+    struct alignas(kCacheLineSize) Job : JobDescriptor, JobStates<StateContainer> {
       Job(const StaticChunkMapper<IntegerT>& c, TaskSetT* t, const Fn* fn, StateContainer& st)
-          : JobStates<StateContainer>(st), chunks(c), taskSet(t), f(fn) {}
+          : JobDescriptor{&runChunk}, JobStates<StateContainer>(st), chunks(c), taskSet(t), f(fn) {}
       StaticChunkMapper<IntegerT> chunks;
       TaskSetT* taskSet;
       const Fn* f;
+
+      static void runChunk(JobDescriptor& d, size_t chunk, size_t /*numSlots*/) {
+        auto& j = static_cast<Job&>(d);
+        detail::ForkJoinAccess::runAsTask(*j.taskSet, [&j, chunk]() {
+          auto bounds = j.chunks(static_cast<size_type>(chunk));
+          auto it = j.get().begin();
+          std::advance(it, static_cast<ptrdiff_t>(chunk));
+          auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
+          const Fn f(*j.f);
+          detail::runBody(f, *it, bounds.first, bounds.second);
+        });
+      }
     } job(chunkRange, &taskSet, &f, states);
     static_assert(
         !std::is_same<StateContainer, NoOpContainer>::value ||
-            sizeof(StaticChunkMapper<IntegerT>) > kCacheLineSize - 2 * sizeof(void*) ||
+            sizeof(StaticChunkMapper<IntegerT>) > kCacheLineSize - 3 * sizeof(void*) ||
             sizeof(Job) == kCacheLineSize,
         "a stateless static fork-join job should fit one cache line");
-    auto runChunk = [](void* p, size_t chunk) {
-      auto& j = *static_cast<Job*>(p);
-      detail::ForkJoinAccess::runAsTask(*j.taskSet, [&j, chunk]() {
-        auto bounds = j.chunks(static_cast<size_type>(chunk));
-        auto it = j.get().begin();
-        std::advance(it, static_cast<ptrdiff_t>(chunk));
-        auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-        detail::runBody(*j.f, *it, bounds.first, bounds.second);
-      });
-    };
-    if (detail::ForkJoinAccess::tryForkJoin(
+    if (detail::ForkJoinAccess::runJob(
             taskSet.pool(),
+            job,
             static_cast<size_t>(numThreads),
             static_cast<size_t>(numThreads),
-            static_cast<size_t>(callerChunk),
-            runChunk,
-            &job)) {
+            static_cast<size_t>(callerChunk))) {
       taskSet.wait();
       return;
     }
