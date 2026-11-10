@@ -685,14 +685,38 @@ std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
   return groups;
 }
 
+// Groups for cache level 1 to 4 (data or unified), each parsed on first use; empty otherwise.
+const std::vector<CacheGroup>& getCacheGroups(int level) {
+  switch (level) {
+    case 1: {
+      static const std::vector<CacheGroup> groups = parseCacheGroups(1);
+      return groups;
+    }
+    case 2: {
+      static const std::vector<CacheGroup> groups = parseCacheGroups(2);
+      return groups;
+    }
+    case 3: {
+      static const std::vector<CacheGroup> groups = parseCacheGroups(3);
+      return groups;
+    }
+    case 4: {
+      static const std::vector<CacheGroup> groups = parseCacheGroups(4);
+      return groups;
+    }
+    default: {
+      static const std::vector<CacheGroup> none;
+      return none;
+    }
+  }
+}
+
 const std::vector<CacheGroup>& getL2Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroups(2);
-  return groups;
+  return getCacheGroups(2);
 }
 
 const std::vector<CacheGroup>& getL3Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroups(3);
-  return groups;
+  return getCacheGroups(3);
 }
 
 int32_t getNumNumaNodes() {
@@ -973,14 +997,38 @@ std::vector<CacheGroup> parseCacheGroupsWin(int cacheLevel) {
   return groups;
 }
 
+// Groups for cache level 1 to 4 (data or unified), each parsed on first use; empty otherwise.
+const std::vector<CacheGroup>& getCacheGroups(int level) {
+  switch (level) {
+    case 1: {
+      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(1);
+      return groups;
+    }
+    case 2: {
+      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(2);
+      return groups;
+    }
+    case 3: {
+      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(3);
+      return groups;
+    }
+    case 4: {
+      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(4);
+      return groups;
+    }
+    default: {
+      static const std::vector<CacheGroup> none;
+      return none;
+    }
+  }
+}
+
 const std::vector<CacheGroup>& getL2Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroupsWin(2);
-  return groups;
+  return getCacheGroups(2);
 }
 
 const std::vector<CacheGroup>& getL3Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroupsWin(3);
-  return groups;
+  return getCacheGroups(3);
 }
 
 int32_t getNumNumaNodes() {
@@ -1085,13 +1133,15 @@ const std::vector<CpuSet>& getNumaSets() {
   }();
   return fallback;
 }
-const std::vector<CacheGroup>& getL2Groups() {
+const std::vector<CacheGroup>& getCacheGroups(int /*level*/) {
   static const std::vector<CacheGroup> empty;
   return empty;
 }
+const std::vector<CacheGroup>& getL2Groups() {
+  return getCacheGroups(2);
+}
 const std::vector<CacheGroup>& getL3Groups() {
-  static const std::vector<CacheGroup> empty;
-  return empty;
+  return getCacheGroups(3);
 }
 int32_t getNumNumaNodes() {
   return 1;
@@ -1188,6 +1238,10 @@ const std::vector<CacheGroup>& CpuSet::l2CacheGroups() {
 
 const std::vector<CacheGroup>& CpuSet::l3CacheGroups() {
   return getL3Groups();
+}
+
+const std::vector<CacheGroup>& CpuSet::cacheGroups(int level) {
+  return getCacheGroups(level);
 }
 
 // =============================================================================

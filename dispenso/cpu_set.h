@@ -376,6 +376,20 @@ class CpuSet {
   DISPENSO_DLL_ACCESS static const std::vector<CacheGroup>& l3CacheGroups();
 
   /**
+   * @brief Returns the sharing groups of the data or unified cache at `level` (1 to 4).
+   *
+   * Each group contains the CPU IDs that share one instance of that cache: for level 1, usually
+   * the SMT siblings of a core (or, on POWER, of half a core); for level 4, e.g. an eDRAM cache.
+   * l2CacheGroups() and l3CacheGroups() are cacheGroups(2) and cacheGroups(3).
+   *
+   * The groups are sorted by their first CPU ID.
+   *
+   * @return A reference to the cached vector of groups. Empty for other levels, for a level the
+   *         machine does not have, or if detection is not supported on the current platform.
+   */
+  DISPENSO_DLL_ACCESS static const std::vector<CacheGroup>& cacheGroups(int level);
+
+  /**
    * @brief Builds scheduling thread groups from cache topology.
    *
    * Groups are built bottom-up:
