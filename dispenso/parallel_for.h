@@ -20,6 +20,7 @@
 #include <dispenso/small_buffer_allocator.h>
 #include <dispenso/task_set.h>
 #include "detail/can_invoke.h"
+#include "detail/par_for_adapt.h"
 #include "detail/par_for_stripe.h"
 #include "detail/per_thread_info.h"
 
@@ -489,6 +490,23 @@ void parallel_for_adaptiveWaitDispatch(
   auto adaptiveChunkInfo =
       parRange.calcChunkSize(numToLaunch, true, minItemsPerChunk, granularity, /*maxDynFactor=*/64);
   auto adaptiveChunkSize = std::get<0>(adaptiveChunkInfo);
+
+#if DISPENSO_PAR_FOR_ADAPT
+  // Fork-join job path (see par_for_adapt.h). Falls back to per-worker stripe tasks when the
+  // loop does not fit the job's 32-bit stripes or the pool's job slot is busy.
+  if (detail::parallel_for_adaptForkJoin(
+          taskSet,
+          states,
+          parRange.start,
+          parRange.end,
+          f,
+          static_cast<uint32_t>(numStripeWorkers),
+          static_cast<size_t>(adaptiveChunkSize),
+          minItemsPerChunk,
+          granularity)) {
+    return;
+  }
+#endif // DISPENSO_PAR_FOR_ADAPT
 
   detail::StripeState<IntegerT> stripeState;
   detail::initStripeState(
