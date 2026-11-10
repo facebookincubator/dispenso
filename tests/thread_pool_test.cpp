@@ -824,27 +824,111 @@ TEST(ThreadPool, ForkJoinRejectsUnsupportedJobs) {
   }
 }
 
-TEST(ThreadPool, ForkJoinNestedJobIsRejected) {
+// A job opened from inside another job runs in another job slot while one is free; every
+// accepted nested job runs each of its slots exactly once.
+TEST(ThreadPool, ForkJoinNestedJobsRunInOtherSlots) {
   dispenso::ThreadPool pool(4);
   struct Ctx {
     dispenso::ThreadPool* pool;
     std::atomic<int> nestedAccepted{0};
+    std::atomic<int> nestedSlotsRun{0};
     std::atomic<int> ran{0};
   } ctx{&pool};
   auto run = [](void* p, size_t) {
     auto& c = *static_cast<Ctx*>(p);
     c.ran.fetch_add(1, std::memory_order_relaxed);
-    auto noop = [](void*, size_t) {};
-    if (ForkJoinAccess::tryForkJoin(*c.pool, 2, 1, 0, noop, nullptr)) {
+    auto count = [](void* q, size_t) {
+      static_cast<Ctx*>(q)->nestedSlotsRun.fetch_add(1, std::memory_order_relaxed);
+    };
+    if (ForkJoinAccess::tryForkJoin(*c.pool, 3, 3, 0, count, &c)) {
       c.nestedAccepted.fetch_add(1, std::memory_order_relaxed);
     }
   };
-  ASSERT_TRUE(ForkJoinAccess::tryForkJoin(pool, 5, 5, 4, run, &ctx));
-  EXPECT_EQ(ctx.ran.load(), 5);
-  EXPECT_EQ(ctx.nestedAccepted.load(), 0);
-  // The slot is free again afterwards.
-  ASSERT_TRUE(ForkJoinAccess::tryForkJoin(pool, 5, 5, 4, run, &ctx));
-  EXPECT_EQ(ctx.ran.load(), 10);
+  for (int rep = 0; rep < 50; ++rep) {
+    ctx.ran.store(0);
+    ctx.nestedAccepted.store(0);
+    ctx.nestedSlotsRun.store(0);
+    ASSERT_TRUE(ForkJoinAccess::tryForkJoin(pool, 5, 5, 4, run, &ctx));
+    EXPECT_EQ(ctx.ran.load(), 5);
+    EXPECT_GE(ctx.nestedAccepted.load(), 1);
+    EXPECT_EQ(ctx.nestedSlotsRun.load(), 3 * ctx.nestedAccepted.load());
+  }
+}
+
+namespace {
+struct CountingJob : dispenso::detail::JobDescriptor {
+  explicit CountingJob(size_t n) : JobDescriptor{&runSlot}, runs(n) {}
+  std::vector<std::atomic<int>> runs;
+  std::atomic<size_t> badCount{0};
+
+  static void runSlot(JobDescriptor& d, size_t slot, size_t numSlots) {
+    auto& j = static_cast<CountingJob&>(d);
+    if (numSlots != j.runs.size()) {
+      j.badCount.fetch_add(1, std::memory_order_relaxed);
+    }
+    j.runs[slot].fetch_add(1, std::memory_order_relaxed);
+  }
+};
+} // namespace
+
+TEST(ThreadPool, ForkJoinTypedDescriptorRunsEverySlotOnce) {
+  using dispenso::detail::JobOwnership;
+  for (size_t poolSize : {1, 3, 16}) {
+    dispenso::ThreadPool pool(poolSize);
+    for (JobOwnership ownership : {JobOwnership::kOwned, JobOwnership::kShared}) {
+      for (size_t numSlots : {2, 17, 64, 257, 4097}) {
+        size_t numOwners = std::min(numSlots, poolSize + 1);
+        for (int rep = 0; rep < 10; ++rep) {
+          CountingJob job(numSlots);
+          ASSERT_TRUE(
+              ForkJoinAccess::runJob(pool, job, numSlots, numOwners, numOwners - 1, ownership));
+          EXPECT_EQ(job.badCount.load(), 0u);
+          for (size_t i = 0; i < numSlots; ++i) {
+            ASSERT_EQ(job.runs[i].load(), 1) << "slot " << i << " of " << numSlots;
+          }
+        }
+      }
+    }
+  }
+}
+
+// With every job slot held, another job is refused (the caller dispatches another way); once a
+// slot frees, it is accepted again.
+TEST(ThreadPool, ForkJoinAllSlotsBusyIsRejected) {
+  dispenso::ThreadPool pool(8);
+  struct Hold {
+    std::atomic<int> started{0};
+    std::atomic<bool> release{false};
+  } hold;
+  auto block = [](void* p, size_t slot) {
+    auto& h = *static_cast<Hold*>(p);
+    if (slot == 0) {
+      h.started.fetch_add(1, std::memory_order_acq_rel);
+      while (!h.release.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+    }
+  };
+  // Four outside threads each hold a job slot with a job whose caller slot blocks.
+  std::vector<std::thread> holders;
+  for (int i = 0; i < 4; ++i) {
+    holders.emplace_back([&]() { ForkJoinAccess::tryForkJoin(pool, 2, 1, 0, block, &hold); });
+  }
+  while (hold.started.load(std::memory_order_acquire) < 4) {
+    std::this_thread::yield();
+  }
+  std::atomic<int> ran{0};
+  auto count = [](void* p, size_t) {
+    static_cast<std::atomic<int>*>(p)->fetch_add(1, std::memory_order_relaxed);
+  };
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, 4, 4, 3, count, &ran));
+  EXPECT_EQ(ran.load(), 0);
+  hold.release.store(true, std::memory_order_release);
+  for (auto& t : holders) {
+    t.join();
+  }
+  EXPECT_TRUE(ForkJoinAccess::tryForkJoin(pool, 4, 4, 3, count, &ran));
+  EXPECT_EQ(ran.load(), 4);
 }
 
 #if defined(__cpp_exceptions)

@@ -1,0 +1,57 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+// Fork-join job descriptors. Not a public header.
+//
+// A fork-join job is described by a struct deriving from JobDescriptor: the base holds the
+// function that runs one of the job's slots, and the derived type carries whatever its slots need
+// (a range and how it is cut, the functor, the task set the slots run as part of). The caller
+// fills one in, usually on its stack and one cache line in all, and hands it to the pool
+// (detail::ForkJoinAccess::runJob); every participant reads it, and nothing else of the caller's.
+// The pool publishes a pointer to it in one of its job slots, so several jobs can be open at once.
+
+#pragma once
+
+#include <cstddef>
+
+namespace dispenso {
+namespace detail {
+
+struct JobDescriptor {
+  // Runs slot `slot` of a job of numSlots slots. Exceptions it throws are captured by the pool and
+  // rethrown to the caller once every slot has finished.
+  void (*run)(JobDescriptor& job, size_t slot, size_t numSlots);
+};
+
+// How a job's slots are handed out to the threads taking part.
+enum class JobOwnership : unsigned char {
+  // The slots are split into contiguous owner ranges: pool thread i runs range i and the caller
+  // runs its own. A participant takes another owner's slot only once that owner is parked or the
+  // job is late, since taking a slot whose owner is about to claim it only serializes the work.
+  kOwned,
+  // Any participant takes any unclaimed slot at once (work stealing). For jobs opened while the
+  // pool's threads may be busy elsewhere, e.g. from inside another job or task, when waiting for a
+  // particular owner could take as long as that owner's current work.
+  kShared,
+};
+
+// A descriptor for a plain function and context, for callers that keep their own state.
+struct FunctionJob : JobDescriptor {
+  FunctionJob(void (*f)(void*, size_t), void* c) : JobDescriptor{&runFunction}, fn(f), ctx(c) {}
+
+  void (*fn)(void*, size_t);
+  void* ctx;
+
+ private:
+  static void runFunction(JobDescriptor& job, size_t slot, size_t /*numSlots*/) {
+    auto& self = static_cast<FunctionJob&>(job);
+    self.fn(self.ctx, slot);
+  }
+};
+
+} // namespace detail
+} // namespace dispenso
