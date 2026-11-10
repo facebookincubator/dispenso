@@ -451,6 +451,13 @@ struct PerCopyCounter {
   mutable int64_t count = 0;
   std::atomic<int64_t>* total;
 };
+// The same for explicit chunks: one call per chunk.
+struct PerCopyChunkCounter : PerCopyCounter {
+  using PerCopyCounter::PerCopyCounter;
+  void operator()(int, int) const {
+    ++count;
+  }
+};
 } // namespace
 
 TEST(GreedyFor, BodyCopiesAreNotShared) {
@@ -464,4 +471,17 @@ TEST(GreedyFor, BodyCopiesAreNotShared) {
     }
   }
   EXPECT_EQ(total.load(), 50 * 1000);
+}
+
+TEST(GreedyFor, ExplicitChunkBodyCopiesAreNotShared) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<int64_t> total(0);
+  {
+    PerCopyChunkCounter body(total);
+    for (int rep = 0; rep < 50; ++rep) {
+      dispenso::TaskSet tasks(pool);
+      dispenso::parallel_for(tasks, dispenso::makeChunkedRange(0, 1000, 7), body);
+    }
+  }
+  EXPECT_EQ(total.load(), 50 * ((1000 + 6) / 7));
 }

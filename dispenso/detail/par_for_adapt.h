@@ -8,7 +8,8 @@
 /**
  * @file par_for_adapt.h
  * Time-quantum, split-on-steal work distribution for blocking kAdaptive parallel_for, run as one
- * ThreadPool fork-join job.
+ * ThreadPool fork-join job. Blocking explicit-chunk (dynamic) loops run on it too, with the chunk
+ * as the unit (unitOverride) and a body that splits each claim back into chunks.
  *
  * The loop is cut into units of max(granularity, minItemsPerChunk) iterations (a multiple of
  * granularity; the last unit may be short), and the units are split into one contiguous stripe
@@ -164,7 +165,7 @@ inline uint32_t adaptEnd(uint64_t w) {
   return static_cast<uint32_t>(w >> 32);
 }
 
-template <typename TaskSetT, typename IntegerT, typename F, typename StateIt>
+template <typename TaskSetT, typename IntegerT, typename F, typename StateIt, bool kCopyBody>
 struct AdaptJob {
   using Wide = typename std::conditional<std::is_signed<IntegerT>::value, int64_t, uint64_t>::type;
 
@@ -210,7 +211,7 @@ struct AdaptJob {
   }
 
   template <typename UserState>
-  void drain(size_t s, UserState& userState) {
+  void drain(size_t s, UserState& userState, const F& body) {
     AdaptStripe& st = stripes[s];
     float rate = rateOr(st.ticksPerItem.load(std::memory_order_relaxed));
     uint64_t w = st.range.load(std::memory_order_relaxed);
@@ -231,7 +232,7 @@ struct AdaptJob {
       uint64_t t0 = now();
       // Out of line (see runBody), which also keeps the body from being inlined into the claim,
       // CAS and timing code here: there it compiled to ~40% more instructions per iteration.
-      runBody(*f, userState, index(b), index(e));
+      runBody(body, userState, index(b), index(e));
       uint64_t t1 = now();
       float sample = std::max(static_cast<float>(t1 - t0), 1.0f) / static_cast<float>(e - b);
       rate = rate > 0.0f ? 0.5f * (rate + sample) : sample;
@@ -323,9 +324,10 @@ struct AdaptJob {
     StateIt it = states;
     std::advance(it, static_cast<ptrdiff_t>(s));
     auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-    drain(s, *it);
+    std::conditional_t<kCopyBody, std::decay_t<F>, const F&> body(*f);
+    drain(s, *it, body);
     while (steal(s, g)) {
-      drain(s, *it);
+      drain(s, *it, body);
     }
   }
 };
@@ -334,7 +336,12 @@ struct AdaptJob {
 // a fork-join job of numSlots slots, using states[0, numSlots). Returns false without running
 // anything when the loop does not fit (2^32 - 1 units or more) or the pool's job slot is busy;
 // the caller then dispatches another way.
-template <typename TaskSetT, typename IntegerT, typename F, typename StateContainer>
+template <
+    bool kCopyBody = false,
+    typename TaskSetT,
+    typename IntegerT,
+    typename F,
+    typename StateContainer>
 bool parallel_for_adaptForkJoin(
     TaskSetT& taskSet,
     StateContainer& states,
@@ -344,14 +351,17 @@ bool parallel_for_adaptForkJoin(
     uint32_t numSlots,
     size_t chunkSize,
     uint32_t minItemsPerChunk,
-    uint32_t granularity) {
-  using Job = AdaptJob<TaskSetT, IntegerT, F, decltype(states.begin())>;
+    uint32_t granularity,
+    size_t unitOverride = 0) {
+  using Job = AdaptJob<TaskSetT, IntegerT, F, decltype(states.begin()), kCopyBody>;
   using Wide = typename Job::Wide;
   granularity = std::max<uint32_t>(1, granularity);
-  const uint64_t unit = static_cast<uint64_t>(granularity) *
-      ((std::max<uint32_t>(1, minItemsPerChunk) + granularity - 1) / granularity);
+  // unitOverride: an explicit-chunk (dynamic) loop's chunk.
+  const uint64_t unit = unitOverride != 0 ? static_cast<uint64_t>(unitOverride)
+                                          : static_cast<uint64_t>(granularity) *
+          ((std::max<uint64_t>(1, minItemsPerChunk) + granularity - 1) / granularity);
   const uint64_t size = static_cast<uint64_t>(static_cast<Wide>(end) - static_cast<Wide>(start));
-  const uint64_t items = (size + unit - 1) / unit;
+  const uint64_t items = size / unit + (size % unit != 0);
   if (items == 0 || items >= 0xffffffffu || numSlots < 2) {
     return false;
   }

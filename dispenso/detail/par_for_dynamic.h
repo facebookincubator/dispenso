@@ -149,9 +149,14 @@ void parallel_for_dynamicMultiGroupImpl(
   }
 }
 
-// Dynamic (work-stealing) parallel_for implementation.
+// Dynamic (explicit-chunk) parallel_for implementation.
 //
-// Workers are partitioned into groups of ~16 threads, each with its own
+// A blocking loop runs as kAdaptive's fork-join job with the chunk as its unit (see
+// par_for_adapt.h): claims of a time quantum's worth of chunks, range-halving steals in
+// topology order, and one call of the body per chunk. The task-based path below runs the
+// loop when it cannot (a non-blocking loop, a busy job slot, 2^32 chunks or more).
+//
+// In the task-based path workers are partitioned into groups of ~16 threads, each with its own
 // atomic index over a contiguous sub-range of chunks. When the total
 // worker count is below 16, there is exactly one group and the behavior
 // is equivalent to the original single-atomic approach.
@@ -178,6 +183,33 @@ void parallel_for_dynamicImpl(
     IndexRef& index,
     ExitAction exitAction,
     bool wait) {
+  if (wait && numToLaunch >= 1) {
+    // The job claims whole chunks (its unit), several at a time; split each claim back into
+    // chunks, so every call of the body still gets exactly one. A body of its own, so the
+    // kAdaptive instantiation for f (if any) is untouched.
+    auto chunked = [f, chunkSize](auto& s, IntegerT b, IntegerT e) {
+      for (IntegerT c = b; c < e;) {
+        IntegerT ce =
+            e - c > static_cast<IntegerT>(chunkSize) ? static_cast<IntegerT>(c + chunkSize) : e;
+        runBody(f, s, c, ce);
+        c = ce;
+      }
+    };
+    if (parallel_for_adaptForkJoin<true>(
+            taskSet,
+            states,
+            start,
+            end,
+            chunked,
+            static_cast<uint32_t>(numToLaunch + 1),
+            static_cast<size_t>(chunkSize),
+            1,
+            1,
+            static_cast<size_t>(chunkSize))) {
+      return;
+    }
+  }
+
   size_t totalWorkers = numToLaunch + (wait ? 1 : 0);
 
   // Use the L3 cache group count (one per CCD on AMD, one per tile/SNC
