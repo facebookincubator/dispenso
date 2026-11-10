@@ -164,10 +164,22 @@ double chronoTime() {
       .count();
 }
 
+const TimestampClock& timestampClock() {
+  static const TimestampClock clock = calibrate();
+  return clock;
+}
+
 } // namespace
 
+namespace detail {
+double timestampTicksPerNs() {
+  const TimestampClock& clock = timestampClock();
+  return clock.usable ? 1e-9 / clock.secondsPerTick : 0.0;
+}
+} // namespace detail
+
 double getTime() {
-  static const TimestampClock clock = calibrate();
+  const TimestampClock& clock = timestampClock();
   if (!clock.usable) {
     return chronoTime();
   }
@@ -175,6 +187,12 @@ double getTime() {
   return t - clock.startTime;
 }
 #else
+namespace detail {
+double timestampTicksPerNs() {
+  return 0.0;
+}
+} // namespace detail
+
 double getTime() {
   static auto startTime = std::chrono::high_resolution_clock::now();
   auto cur = std::chrono::high_resolution_clock::now();

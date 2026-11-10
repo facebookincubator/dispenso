@@ -15,6 +15,8 @@
 
 #include <cstdint>
 
+#include <dispenso/platform.h>
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(__x86_64__)
@@ -23,6 +25,11 @@
 
 namespace dispenso {
 namespace detail {
+
+// Timestamp ticks per nanosecond, from the calibration getTime() runs during static
+// initialization (dispenso/timing.cpp). 0 when there is no usable timestamp: no counter on this
+// target, a counter whose rate is not invariant, or a calibration that failed.
+DISPENSO_DLL_ACCESS double timestampTicksPerNs();
 
 #if defined(__x86_64__) || defined(_M_AMD64)
 #define DISPENSO_HAS_TIMESTAMP
