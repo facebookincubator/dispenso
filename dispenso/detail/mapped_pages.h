@@ -61,5 +61,31 @@ class MappedPages {
   bool mapped_ = false;
 };
 
+// A block of whole pages from allocPages: where it starts and how many pages it has.
+struct PageSpan {
+  void* data = nullptr;
+  size_t numPages = 0;
+};
+
+// Blocks of whole pages for hot scheduler state (job descriptors and the like) that must share no
+// page with anything else: a neighbour's writes would otherwise bounce the lines that participants
+// poll (through the adjacent-line and streaming prefetchers, which work within a page), and where
+// a caller keeps such state (its stack, say) is out of the library's hands. Blocks of up to 16
+// pages are kept in a central cache, one fixed-capacity slot per size, so a job can get and return
+// one without a system call; larger blocks are mapped and unmapped each time. The library build's
+// DISPENSO_PAGE_CACHE_BYTES sets the bytes kept per size (default 1 MiB); 0 disables the cache.
+// The memory is not zeroed. Throws std::bad_alloc (or aborts without exceptions) if no memory can
+// be had.
+DISPENSO_DLL_ACCESS PageSpan allocPages(size_t numPages);
+// Returns a block from allocPages (null data is ignored).
+DISPENSO_DLL_ACCESS void freePages(PageSpan pages);
+
+// Pages needed to hold bytes (at least one).
+inline size_t pagesFor(size_t bytes) {
+  const size_t page = MappedPages::pageSize();
+  const size_t n = (bytes + page - 1) / page;
+  return n == 0 ? 1 : n;
+}
+
 } // namespace detail
 } // namespace dispenso
