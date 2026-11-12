@@ -102,9 +102,11 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 
 - **Taskflow's work-stealing scheduler.** T.-W. Huang, D.-L. Lin, C.-X. Lin, Y. Lin. *Taskflow: A
   Lightweight Parallel and Heterogeneous Task Graph Computing System.* IEEE TPDS 2022.
-  <https://taskflow.github.io/papers/tpds21-taskflow.pdf> Took: nothing yet; its two-phase notifier
-  and adaptive count of awake thieves are the reference for parking idle participants.
-  Status: **considered**.
+  <https://taskflow.github.io/papers/tpds21-taskflow.pdf> Took: the job region parks idle
+  participants on an epoch waiter after a while (a last look for work after counting itself, a
+  wake on push while anyone is parked, a wake-all at the end of the region), in the spirit of its
+  notifier; without its count of searching thieves, whose line bounced on every steal at 112
+  threads. Status: **adopted** in spirit.
 
 ## Fork-join completion
 

@@ -20,7 +20,9 @@
 // locality first (the last victim that had work, the slots on our own topology leaf, nearby
 // leaves) and then by a Weyl sequence over all slots ("Locality-aware stealing"). A participant
 // that keeps finding nothing yields its CPU now and then, so an owner the scheduler put on the
-// same CPU gets to run. See docs/development/architecture/scheduling_references.md.
+// same CPU gets to run, and after longer parks on the job's epoch (woken by a push, by the end of
+// the region, or after 1 ms), so a long serial stretch runs on a quiet core. See
+// docs/development/architecture/scheduling_references.md.
 //
 // Memory: the job's state is in pages of its own (allocPages), and each participant's deque is
 // in a page of its own thread's, so nothing a caller keeps nearby (its stack, say) shares a page
@@ -38,6 +40,7 @@
 
 #include <dispenso/chase_lev_deque.h>
 #include <dispenso/detail/adapt_topology.h>
+#include <dispenso/detail/epoch_waiter.h>
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/platform.h>
 #include <dispenso/small_buffer_allocator.h>
@@ -251,6 +254,49 @@ struct RegionJob : JobDescriptor {
   std::atomic<bool> done{false};
   std::atomic<bool> failed{false};
   std::exception_ptr exception;
+  // Parked participants (asleep on waiter). Read by every push; written only when someone parks or
+  // wakes, so the read stays a cache hit while nobody parks.
+  struct alignas(kDestructiveInterferenceSize) IdleCounts {
+    std::atomic<int32_t> parked{0};
+  } idle;
+  alignas(kDestructiveInterferenceSize) EpochWaiter waiter;
+  static constexpr uint32_t kParkAfter = 64; // attempts at full backoff before parking
+  static constexpr uint64_t kParkTimeoutUs = 1000;
+
+  // After a push: wake one parked participant, if any. Not fenced against a participant that is
+  // just parking, which can therefore sleep through this push; the timeout bounds that, and the
+  // participants still awake see the task.
+  void notePush() {
+    if (idle.parked.load(std::memory_order_relaxed) > 0) {
+      waiter.bumpAndWake();
+    }
+  }
+
+  // Ends the region for parked participants. Exact: done and the parked count are both seq_cst,
+  // and a parker counts itself before checking done, so one of us sees the other.
+  void wakeAllParked() {
+    if (idle.parked.load(std::memory_order_seq_cst) > 0) {
+      waiter.bumpAndWakeAll();
+    }
+  }
+
+  // Parks until woken, the timeout, or the end of the region. Returns whether it found work on
+  // the way (and ran it).
+  bool park(RegionContext& ctx) {
+    const uint32_t epoch = waiter.current();
+    idle.parked.fetch_add(1, std::memory_order_seq_cst);
+    // A last look, after being counted (so a push or the end of the region from here on knows
+    // to wake us).
+    bool ran = false;
+    if (!done.load(std::memory_order_seq_cst)) {
+      ran = runOne(ctx);
+      if (!ran && !done.load(std::memory_order_seq_cst)) {
+        waiter.waitFor(epoch, kParkTimeoutUs);
+      }
+    }
+    idle.parked.fetch_sub(1, std::memory_order_relaxed);
+    return ran;
+  }
 
   // Idle participants back off up to kMaxBackoff cpuRelax()es between attempts; after
   // kYieldAfter attempts at full backoff they yield their CPU on every kYieldEvery-th further
@@ -302,7 +348,8 @@ struct RegionJob : JobDescriptor {
         // A record on someone's stack (the root, or a nested region's scope): its owner sees the
         // count reach zero; the root's completion ends the region.
         if (isRoot) {
-          done.store(true, std::memory_order_release);
+          done.store(true, std::memory_order_seq_cst);
+          wakeAllParked();
         }
         return;
       }
@@ -432,8 +479,18 @@ struct RegionJob : JobDescriptor {
       }
       if (backoff < kMaxBackoff) {
         backoff *= 2;
-      } else if (++saturated >= kYieldAfter && (saturated - kYieldAfter) % kYieldEvery == 0) {
-        std::this_thread::yield();
+      } else {
+        ++saturated;
+        if (saturated >= kParkAfter) {
+          if (park(ctx)) {
+            backoff = 1;
+          }
+          saturated = 0;
+          continue;
+        }
+        if (saturated >= kYieldAfter && (saturated - kYieldAfter) % kYieldEvery == 0) {
+          std::this_thread::yield();
+        }
       }
     }
   }
@@ -483,7 +540,9 @@ void jobSpawn(F&& f) {
   ctx.current->pending.fetch_add(1, std::memory_order_relaxed);
   if (!ctx.me->deque.try_push(rec)) {
     job->runTask(ctx, rec); // deque full: run it now
+    return;
   }
+  job->notePush();
 }
 
 // Runs root() as a region on pool and returns once it and everything it spawned have finished.

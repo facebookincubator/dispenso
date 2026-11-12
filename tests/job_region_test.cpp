@@ -10,6 +10,7 @@
 #include <dispenso/detail/job_region.h>
 
 #include <atomic>
+#include <chrono>
 #include <stdexcept>
 #include <vector>
 
@@ -119,4 +120,19 @@ TEST(JobRegion, SpawnsBeyondDequeCapacityRunNow) {
     }
   });
   EXPECT_EQ(n.load(), 10000);
+}
+
+TEST(JobRegion, ParkedParticipantsComeBackForLaterWork) {
+  // A long serial stretch first, so idle participants park; then a fan-out they must wake for.
+  dispenso::ThreadPool pool(8);
+  for (int rep = 0; rep < 3; ++rep) {
+    std::atomic<int64_t> nodes(0);
+    dispenso::detail::jobRegion(pool, [&]() {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+      while (std::chrono::steady_clock::now() < until) {
+      }
+      spawnTree(nodes, 14);
+    });
+    EXPECT_EQ(nodes.load(), (int64_t{1} << 15) - 1);
+  }
 }
