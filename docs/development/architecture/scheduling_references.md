@@ -17,6 +17,37 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   `crossbeam-deque`). Took: on x86, the owner's pop uses a locked swap on `bottom` as its full
   barrier instead of a store and `mfence` (`ChaseLevDeque::try_pop`). Status: **adopted**.
 
+- **Non-blocking work stealing under multiprogramming.** N. S. Arora, R. D. Blumofe, C. G. Plaxton.
+  *Thread Scheduling for Multiprogrammed Multiprocessors.* SPAA 1998.
+  Took: the reason the job region steals passively from Chase-Lev deques. Work stealing stays
+  efficient when the OS deschedules workers only if a thief can take work without its victim's
+  help; designs where the owner hands work over strand it while the owner is off the CPU (we
+  measured 3-8 ms stalls at 112 threads). Status: **adopted** (job region).
+
+- **Private deques.** U. A. Acar, A. Charguéraud, M. Rainey. *Scheduling Parallel Programs by Work
+  Stealing with Private Deques.* PPoPP 2013.
+  <https://www.chargueraud.org/research/2013/ppopp/full.pdf> (implemented in PASL).
+  Took: owner-only deques and receiver-initiated stealing (a thief posts a request, the owner
+  answers at polling points). Status: **tried / rejected** for the job region: fast while every
+  owner runs, but a descheduled owner strands its queued work (see Arora et al.).
+
+- **Split deques (Lace).** T. van Dijk, J. van de Pol. *Lace: Non-blocking Split Deque for
+  Work-Stealing.* MuCoCoS 2014, <https://trolando.github.io/lace/design.html>.
+  Took: a shared part of the deque thieves take from without the owner. Status: **tried /
+  rejected**: one to eight "offer cells" on top of private deques did not close the stalls, since
+  the owner must still run to refill them.
+
+- **Steal-half.** D. Hendler, N. Shavit. *Non-blocking Steal-Half Work Queues.* PODC 2002 (also
+  Go's and Tokio's run queues). Took: answering a steal with a share of the victim's tasks.
+  Status: **tried / rejected** for trees: the oldest task already holds about half its owner's
+  work, so more tasks by count added only small ones (no measurable gain).
+
+- **Fence-free work stealing on bounded TSO.** A. Morrison, Y. Afek. ASPLOS 2014,
+  <https://doi.org/10.1145/2541940.2541987>. Status: **considered / rejected**: the provably safe
+  form leaves the newest (store-buffer size, ~56+) tasks unstealable, which strands most of a
+  tree's deque; the useful hybrid needs a store-buffer drain-time bound x86 does not promise; the
+  bound is not portable; and the owner's locked swap measured no cost.
+
 ## Loop scheduling
 
 - **Callisto-RTS.** T. Harris, S. Kaestle. *Callisto-RTS: Fine-Grain Parallel Loops.* USENIX ATC 2015.
@@ -51,6 +82,29 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 - **Van der Corput probes.** A low-discrepancy sequence for spreading probes evenly over all slots
   while guaranteeing every slot is eventually probed; kAdaptive's last-resort steals use it.
   Status: **adopted**.
+
+- **Heartbeat scheduling.** U. A. Acar, A. Charguéraud, A. Guatto, M. Rainey, F. Sieczkowski.
+  *Heartbeat Scheduling: Provable Efficiency for Nested Parallelism.* PLDI 2018; follow-ups TPAL
+  (PLDI 2021), POPL 2024, ASPLOS 2024. Took: nothing yet (full heartbeat needs compiler or
+  cactus-stack support). Status: **considered**.
+
+## Joins
+
+- **Leapfrogging.** D. B. Wagner, B. G. Calder. *Leapfrogging: A Portable Technique for Implementing
+  Efficient Futures.* PPoPP 1993; as used in Wool and Lace. Took: nothing yet (the job region has
+  no blocking joins). Status: **considered** for blocking joins.
+
+- **Continuation stealing in C++.** C. J. Williams et al. (author list to confirm). *Libfork:
+  Portable Continuation-Stealing With Stackless Coroutines.* IEEE TPDS 2025.
+  <https://arxiv.org/pdf/2402.18480> Status: **considered** for C++20 builds.
+
+## Wakes
+
+- **Taskflow's work-stealing scheduler.** T.-W. Huang, D.-L. Lin, C.-X. Lin, Y. Lin. *Taskflow: A
+  Lightweight Parallel and Heterogeneous Task Graph Computing System.* IEEE TPDS 2022.
+  <https://taskflow.github.io/papers/tpds21-taskflow.pdf> Took: nothing yet; its two-phase notifier
+  and adaptive count of awake thieves are the reference for parking idle participants.
+  Status: **considered**.
 
 ## Fork-join completion
 
