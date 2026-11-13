@@ -352,30 +352,6 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // working thread, parallel_for.h); tasks that do not fit fall back to the central queue.
   using Ring = MpmcRingBuffer<OnceFunction, 16>;
 
-  // Steal ring configuration.
-  // Slots per thread: base capacity before sharing multiplier.
-  static constexpr size_t kStealSlotsPerThread = 4;
-  // Sharing factor: threads per steal ring (aligned with wake group size).
-#if defined(DISPENSO_TUNE_STEAL_RING_SHARING)
-  static constexpr size_t kStealRingSharing = DISPENSO_TUNE_STEAL_RING_SHARING;
-#else
-  // Matches the wake group-size default (8). See docs/development/architecture/wake_tuning.md.
-  static constexpr size_t kStealRingSharing = 8;
-#endif
-  static constexpr size_t kStealRingCapacity = kStealSlotsPerThread * kStealRingSharing;
-  using StealRing = MpmcRingBuffer<OnceFunction, kStealRingCapacity>;
-
-  // Cross-ring steal gate: workers only probe other rings' has-work bitmask
-  // after `failCount` consecutive empty pops on their own ring. Preserves
-  // placed-scheduling locality during steady-state operation; the threshold
-  // (~kSpinCheckInterval / 2) means we steal cross-ring only after sustained
-  // local idle, by which point our own ring's locality is exhausted anyway.
-#if defined(DISPENSO_TUNE_CROSS_RING_FAIL_THRESHOLD)
-  static constexpr int kCrossRingFailThreshold = DISPENSO_TUNE_CROSS_RING_FAIL_THRESHOLD;
-#else
-  static constexpr int kCrossRingFailThreshold = 32;
-#endif
-
   // Enqueue a task to the central concurrent queue with optional producer token.
   // Handles TSAN annotations. Used by scheduleBulkToRings for overflow tasks.
   // moodycamel::ConcurrentQueue::enqueue returns false only on allocation
@@ -425,19 +401,13 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
       Generator&& gen,
       moodycamel::ProducerToken* fallbackToken);
 
-  // Shared work-finding logic for both loop variants. Checks own ring,
-  // central queue, and steal ring as third tier.
-  // Returns true if work was found and executed.
+  // Shared work-finding logic for both loop variants. Checks the thread's own ring and the
+  // central queue. Returns true if work was found and executed.
   // preferRing: sticky hint — true = try ring first, false = try central queue first.
-  // failCount: consecutive failures finding work — used to gate cross-ring stealing
-  //   so we preserve placed-scheduling locality during steady-state operation.
   DISPENSO_INLINE bool tryFindAndExecuteWork(
       Ring& myRing,
-      StealRing& myStealRing,
-      size_t myStealIdx,
       moodycamel::ConsumerToken& ctoken,
       bool& preferRing,
-      int failCount,
       bool checkQueue = true);
 
   // Number of tasks each thread accumulates before flushing workRemaining_.
@@ -603,29 +573,6 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // lock on the schedule path. Threads check own ring first in the steal order.
   ConcurrentObjectArena<Ring> rings_;
   std::atomic<size_t> numRings_{0};
-
-  // Steal rings for non-locality work distribution.
-  // Populated by schedule() (both proactive wake and no-sleeper paths).
-  // Consumed in tryFindAndExecuteWork (third tier) and outer thread loop.
-  //
-  // stealRingSharing_: threads per steal ring (default kStealRingSharing).
-  //   Ring capacity = kStealSlotsPerThread * kStealRingSharing.
-  ConcurrentObjectArena<StealRing> stealRings_;
-  std::atomic<size_t> numStealRings_{0};
-  size_t stealRingSharing_{kStealRingSharing};
-
-  // Sparse hint for which steal rings have work. Bit i set means
-  // stealRings_[i] may have work. Set on push (idempotent fetch_or); lazily
-  // cleared by consumers that find a ring empty after popping or that
-  // observe an empty ring at scan time. False positives are benign (just a
-  // wasted try_pop); false negatives are not possible because every
-  // successful push sets the bit before the work is observable.
-  // Pools with >64 steal rings (512+ threads at kStealRingSharing=8) degrade
-  // gracefully: rings beyond index 63 still receive work via try_push, but
-  // aren't tracked in this bitmask, so cross-ring stealing falls back to
-  // local-ring-only polling for those rings.
-  static constexpr size_t kMaxStealRings = 64;
-  alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> stealRingsWithWork_{0};
 
   // Threads not currently in their inner work loop (spinning or sleeping).
   // Incremented when a thread exhausts work (exits inner loop with nothing found).
@@ -819,9 +766,10 @@ DISPENSO_INLINE void ThreadPool::scheduleImplPlaced(
     OnceFunction task,
     moodycamel::ProducerToken* token) {
   // The task always goes to the central queue, where whichever thread is free first (a spinner,
-  // the producer, or a helper we wake) takes it. Reserving it on a woken thread's steal ring
-  // instead made it wait for that thread's futex wake and ramp-up (~10 us) even when the producer
-  // or a spinner was free sooner, and serialized every link of a task chain behind a wake.
+  // the producer, or a helper we wake) takes it. Reserving it for the woken thread (on per-group
+  // steal rings, as dispenso once did) made it wait for that thread's futex wake and ramp-up (~10
+  // us) even when the producer or a spinner was free sooner, and serialized every link of a task
+  // chain behind a wake.
   enqueueToCentralQueue(std::move(task), token);
 
   // Proactive wake: with few spinners left, claim a wake in a group with sleepers to spare.
@@ -886,11 +834,8 @@ inline void ThreadPool::executeNext(OnceFunction next) {
 
 DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
     Ring& myRing,
-    StealRing& myStealRing,
-    size_t myStealIdx,
     moodycamel::ConsumerToken& ctoken,
     bool& preferRing,
-    int failCount,
     bool checkQueue) {
   OnceFunction task;
   if (preferRing) {
@@ -910,26 +855,6 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       }
       // Empty on observation; clear flag (relaxed, plain store).
       centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
-    }
-    if (!myStealRing.empty() && myStealRing.try_pop(task)) {
-      task();
-      return true;
-    }
-    if (failCount >= kCrossRingFailThreshold) {
-      uint64_t mask = stealRingsWithWork_.load(std::memory_order_acquire);
-      if (mask != 0) {
-        if (myStealIdx < kMaxStealRings) {
-          mask &= ~(uint64_t{1} << myStealIdx);
-        }
-        if (mask != 0) {
-          int target = detail::countTrailingZeros(mask);
-          if (stealRings_[static_cast<size_t>(target)].try_pop(task)) {
-            task();
-            return true;
-          }
-          stealRingsWithWork_.fetch_and(~(uint64_t{1} << target), std::memory_order_relaxed);
-        }
-      }
     }
   } else {
     if (checkQueue && centralQueueNonEmpty_.load(std::memory_order_relaxed)) {

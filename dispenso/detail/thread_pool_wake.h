@@ -124,7 +124,7 @@ class PoolWakeState {
       int32_t groupSize = DISPENSO_TUNE_WAKE_GROUP_SIZE,
 #else
       // Default G=8 on all platforms. It won the Linux group-size sweep
-      // (smaller groups reduce steal-ring and group-futex contention), and the
+      // (smaller groups reduce group-futex contention), and the
       // Windows sweep was flat across group sizes; see
       // docs/development/architecture/wake_tuning.md.
       int32_t groupSize = 8,

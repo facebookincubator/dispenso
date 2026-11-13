@@ -489,11 +489,9 @@ class FutureBase {
     }
   }
 
-  // ThreadPool-specific overload: route through schedulePlaced (locality-
-  // aware path) by default.  Most Future workloads are non-trivial computes
-  // where the placed path's per-call overhead is amortized by the work
-  // itself, and where steal-ring distribution avoids central-queue
-  // contention when many futures are being launched concurrently.
+  // ThreadPool-specific overload: route through schedulePlaced by default.
+  // Most Future workloads are non-trivial computes, where the placed path's
+  // proactive wake costs little next to the work and gets it started sooner.
   template <typename F>
   FutureBase(F&& f, ThreadPool& pool, std::launch asyncPolicy, std::launch deferredPolicy)
       : impl_(

@@ -29,7 +29,6 @@ All are compile-time overrides passed as `-D` flags:
 | macro | default | description |
 |---|---|---|
 | `DISPENSO_TUNE_WAKE_GROUP_SIZE` | 8 (all platforms) | Threads per wake group (max 64). Larger = fewer groups to wake, more contention on each group's futex and sleep mask. |
-| `DISPENSO_TUNE_STEAL_RING_SHARING` | 8 | Threads per steal ring. Lower = less ring contention, more rings to scan. Normally matched to the group size. |
 | `DISPENSO_TUNE_WAKE_BRANCH_FACTOR` | 4 (Linux/macOS), 8 (Windows) | Largest wake count served by claiming and waking sleepers one at a time; larger wakes wake whole groups. |
 | `DISPENSO_TUNE_WAKE_ALL_THRESHOLD` | INT_MAX | macOS only: K at which `bumpAndWakeN` switches from looping wake-one to a single wake-all. K wake-ones cost about the same as one wake-all there, so wake-one wins by avoiding spurious wakes. Linux/FreeBSD wake exactly K in one syscall, and Windows never loops wake-one (see Background), so no other platform reads it. |
 | `DISPENSO_TUNE_FIXED_SPIN_ITERS` | 400 (Linux/macOS), 200 (Windows) | Iterations of the work-finding loop before an idle worker parks. 0 parks immediately. |
@@ -46,8 +45,7 @@ writes `tuning_results_<os>.json`. `--list` shows every configuration, and
 | category | sweeps |
 |---|---|
 | `wake_all_threshold` | `WAKE_ALL_THRESHOLD` ∈ {2, 3, 4, 6, 8, 12, 16} |
-| `wake_group` | `WAKE_GROUP_SIZE` ∈ {8, 16, 32, 64} |
-| `wake_combo` | `WAKE_GROUP_SIZE` = `STEAL_RING_SHARING` ∈ {4, 8, 16, 32} |
+| `wake_group` | `WAKE_GROUP_SIZE` ∈ {4, 8, 16, 32, 64} |
 | `wake_factor` | `WAKE_BRANCH_FACTOR` ∈ {2, 4, 8, 16} |
 | `spin_strategy` | `FIXED_SPIN_ITERS` ∈ {0, 32, 64, 128, 200, 400, 800} |
 | `spin_interval` | `SPIN_CHECK_INTERVAL` ∈ {16, 32, 64, 128, 256} |
@@ -81,23 +79,16 @@ Windows using wake-all whenever more than one thread is waiting.
 
 ### Step 2 — group size
 
-Sweep `-c wake_combo`, which keeps steal-ring sharing matched to the group
-size as the defaults do; `-c wake_group` varies the group size alone.
+Sweep `-c wake_group`.
 
-Smaller groups win when:
-
-- **Steal-ring contention** dominates: workloads with many small placed
-  tasks (e.g. tree benchmarks) push tasks onto specific group rings.
-  Fewer threads per ring = less contention on the ring's atomics.
-- **Contention on the group futex** is meaningful: every wake into a group
-  goes through that group's futex. Half the threads per group = half the
-  contenders.
+Smaller groups win when contention on the group futex is meaningful: every
+wake into a group goes through that group's futex and sleep mask. Half the
+threads per group = half the contenders.
 
 Smaller groups cost more groups to wake when the whole pool is needed.
 
 To change a default, edit the `groupSize` default argument of
-`PoolWakeState` in `thread_pool_wake.h`, and `kStealRingSharing` in
-`thread_pool.h`.
+`PoolWakeState` in `thread_pool_wake.h`.
 
 ### Step 3 — branch factor and spinning
 
@@ -123,18 +114,23 @@ Pay attention to:
 - **`pipeline_benchmark`** — frequent small wakes via `claimAndWakeOne`.
 - **`idle_pool_benchmark`** (periodic burst) — full-pool wake latency.
 - **`tree_benchmark`** small/medium variants — high-rate per-task wakes
-  through `scheduleImplPlaced` + steal-ring contention.
+  through `scheduleImplPlaced`.
 
 ## Current per-platform defaults
 
 These are starting points, not necessarily optimal. Update this table as
 you tune.
 
-| platform | groupSize | sharing | wakeAllThreshold | spin limit | source |
-|---|---:|---:|---:|---:|---|
-| Linux x86_64 | 8 | 8 | INT_MAX (exact-K syscall) | 400 | group-size sweep on a 166-thread machine: G=8 beat G=16 net. |
-| macOS | 8 | 8 | INT_MAX | 400 | syscall microbenchmark (since removed) on M-series: K × wake-1 ≈ wake-all (Mach IPC wake-one is cheap), so wake-1 × K wins by avoiding spurious wakes. Group-size sweep showed no significant variation (low core count). |
-| Windows | 8 | 8 | n/a (wake-all for >1 waiter) | 200 | per-bench sweep on a 96-thread Xeon: group size, sharing and branch factor flat across the swept range. A fixed spin of 200 was ~6% faster by geomean than the earlier adaptive spin on a 48-thread Xeon Platinum 8259CL. |
+Until late 2026 the steal rings' sharing factor was a knob too, matched to
+the group size; the sweeps below varied both together. Steal rings have
+since been removed (see [task queue tiers](three_tier_scheduling.md#removed-steal-rings)),
+so re-check the group size when next tuning a platform.
+
+| platform | groupSize | wakeAllThreshold | spin limit | source |
+|---|---:|---:|---:|---|
+| Linux x86_64 | 8 | INT_MAX (exact-K syscall) | 400 | group-size sweep on a 166-thread machine: G=8 beat G=16 net. |
+| macOS | 8 | INT_MAX | 400 | syscall microbenchmark (since removed) on M-series: K × wake-1 ≈ wake-all (Mach IPC wake-one is cheap), so wake-1 × K wins by avoiding spurious wakes. Group-size sweep showed no significant variation (low core count). |
+| Windows | 8 | n/a (wake-all for >1 waiter) | 200 | per-bench sweep on a 96-thread Xeon: group size, sharing and branch factor flat across the swept range. A fixed spin of 200 was ~6% faster by geomean than the earlier adaptive spin on a 48-thread Xeon Platinum 8259CL. |
 
 ## Caveats
 

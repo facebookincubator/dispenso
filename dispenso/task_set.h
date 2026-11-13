@@ -40,11 +40,10 @@ enum class ParentCascadeCancel { kOff, kOn };
  * a small constant overhead per submission; picking kLightweight for heavy
  * parallel work can leave many cores idle.
  **/
-// Implementation note: kHeavy routes through the pool's per-group steal rings
-// (schedulePlaced / scheduleBulkPlaced), which avoids consumer-side contention
-// on the central moodycamel queue at high core counts. kLightweight routes
-// through the central queue, which has lower per-task overhead but does not
-// scale past ~100 contending consumers.
+// Implementation note: both costs queue on the pool's central queue. kHeavy
+// (schedulePlaced / scheduleBulkPlaced) also wakes a sleeping helper whenever
+// few threads are spinning, so heavy tasks start promptly; kLightweight wakes
+// only when queued work outnumbers awake threads, which costs less per task.
 enum class TaskCost { kLightweight, kHeavy };
 } // namespace dispenso
 
