@@ -246,8 +246,14 @@ void ThreadPool::chainWake() {
   }
   ssize_t pending = workRemaining_.load(std::memory_order_relaxed);
   ssize_t awake = numThreads_.load(std::memory_order_relaxed) - static_cast<ssize_t>(sleeping);
-  if (pending > awake) {
+  // Branch the chain on a deep backlog: each hop waking two lets a burst reach its threads in
+  // logarithmically many hops rather than one futex wake latency per task.
+  ssize_t backlog = pending - awake;
+  if (backlog > 0) {
     ws->claimAndWakeOne();
+    if (backlog > 1 && sleeping > 1) {
+      ws->claimAndWakeOne();
+    }
   }
 }
 

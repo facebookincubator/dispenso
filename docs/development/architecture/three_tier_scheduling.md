@@ -73,7 +73,9 @@ handles general-purpose scheduling and overflow from the locality rings.
   Deeper backlogs ramp up through the wake chain: a thread that stops
   searching because it took a queued task wakes another if no one else is
   searching and queued work still outnumbers awake threads (after the Go
-  runtime scheduler).
+  runtime scheduler). When the backlog exceeds awake threads by two or more
+  it wakes two, so a burst reaches its threads in logarithmically many hops
+  instead of one futex wake latency per task.
 - Ring overflow from `scheduleBulkToRings`
 - `scheduleBulkEnqueue` (standard bulk path, bypasses rings entirely)
 

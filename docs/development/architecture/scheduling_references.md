@@ -116,7 +116,9 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   path's gate counting wakes in flight as searchers), and its rule that the last thread to stop
   searching looks at the queues once more after it stops counting as a searcher, so a producer
   that saw threads searching and woke nobody cannot strand a task (`ThreadPool::threadLoopImpl`,
-  before a thread parks). Status: **adopted**.
+  before a thread parks). Changed: on a backlog of two or more beyond the awake threads, a hop wakes
+  two threads instead of one, since a futex wake here takes about 6 us and a strictly serial chain
+  started 16 futures over about 110 us. Status: **adopted**.
 
 ## Fork-join completion
 
