@@ -414,6 +414,25 @@ Key points:
 - Composes naturally with recursive divide-and-conquer algorithms
 - No type erasure or allocation overhead
 
+**Waiting form:** `parallel_invoke(f...)` (global pool) and
+`parallel_invoke(pool, f...)` return once every functor has finished, like
+`tbb::parallel_invoke`. Nested calls wait only for their own functors and
+share the outermost call's work-stealing job, so recursive builders need no
+task set:
+
+```cpp
+void build(Node* n) {
+  if (n->isLeaf()) return;
+  dispenso::parallel_invoke(
+      [&]() { build(n->left); },
+      [&]() { build(n->right); });
+}
+```
+
+It is fastest for long recursive builds. For short bursts (well under a
+millisecond of work) on machines with many threads, the task-set form above
+currently costs less, since the waiting form brings in every pool thread.
+
 ---
 
 ## CPU Affinity and Topology
