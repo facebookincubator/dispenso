@@ -8,17 +8,26 @@
 // Wake infrastructure for ThreadPool's fork-join and central queue scheduling.
 //
 // Threads are partitioned into wake groups of groupSize consecutive threads.
-// Each group shares one EpochWaiter (one futex address) and one atomic sleep
-// mask. Small wakes claim individual sleepers (claimAndWakeOne). Large wakes
+// Each group shares one EpochWaiter (one futex address), one atomic sleep mask
+// and a count of wakes in flight. Small wakes claim a wake in a group with
+// sleepers to spare (claimAndWakeOne). Large wakes
 // (cascadeWakeSeed) bump and wake every affected group directly; on the
 // fork-join ring path, woken cascade-host threads additionally run pre-staged
 // cascadeWake tasks for further groups (see "Pattern C cascade" below).
 //
 // Invariants the wake paths rely on:
-//  - A sleeping thread's bit is set only by that thread (enterSleep), and the
-//    thread clears it again itself on every return from its wait (exitSleep),
-//    including timeouts. Wakers may also clear a bit early (tryClaimSleeper)
-//    to claim the wake; the atomic test-and-clear lets exactly one waker win.
+//  - A sleeping thread's bit is set only by that thread (enterSleep), and only
+//    that thread clears it, on every return from its wait (exitSleep),
+//    including timeouts. So the mask always holds exactly the group's sleepers.
+//  - A claim (claimAndWakeOne) takes one of a group's pendingWakes while the
+//    group has more sleepers than wakes in flight, then wakes one waiter of the
+//    group's futex. The futex picks the waiter, so a claim is for the group,
+//    not for a thread: whichever sleeper wakes serves it. Every exitSleep gives
+//    back one pending wake (if any), and every claim is followed by an epoch
+//    bump that makes at least one sleeper exit, so pendingWakes drains to zero
+//    and no sleeper is left unclaimable. (Claiming one thread's bit instead
+//    strands it: the futex may wake a different waiter, and the claimed thread
+//    sleeps on, invisible to later claims, until its wait times out.)
 //  - Every wake path bumps the target group's epoch, even when no bit is set.
 //    A worker samples the epoch before it marks itself asleep and waits on
 //    that value, so a bump that races with it going to sleep makes its wait
@@ -64,12 +73,12 @@ constexpr int32_t kDefaultWakeBranchFactor = 8;
 constexpr int32_t kDefaultWakeBranchFactor = 4;
 #endif
 
-// Per-group state. sleepMask: bit i set when thread i in the group is sleeping
-// on the group's EpochWaiter. Wakers may atomically test-and-clear bits to
-// claim exclusive wake responsibility (e.g. for targeted wakes via
-// claimAndWakeOne).
+// Per-group state. sleepMask: bit i set while thread i in the group is
+// sleeping on the group's EpochWaiter (set and cleared only by that thread).
+// pendingWakes: claimed wakes not yet taken up by a sleeper leaving its wait.
 struct DISPENSO_INTERFERENCE_ALIGNED GroupWakeState {
   std::atomic<uint64_t> sleepMask{0};
+  std::atomic<int32_t> pendingWakes{0};
 };
 
 // Maximum number of threads that share a single wake group (one futex address).
@@ -97,7 +106,6 @@ struct DISPENSO_INTERFERENCE_ALIGNED WaiterBlock {
 //
 // Thread safety:
 //  - enterSleep / exitSleep: called only by the owning thread
-//  - tryClaimSleeper: safe to call from any thread (atomic test-and-clear)
 //  - claimAndWakeOne / wakeRange / cascadeWakeSeed / wakeAll: safe from any
 //    thread
 //  - cascadeWake: called only from cascade-host lambdas (one per cascade slot
@@ -154,35 +162,27 @@ class PoolWakeState {
     totalSleeping_.fetch_add(1, std::memory_order_relaxed);
   }
 
-  // Mark a thread as awake. Called after returning from EpochWaiter sleep.
-  // Clears the thread's bit in its group's sleep mask. This handles the
-  // timeout-wake case where no waker cleared the bit.
+  // Mark a thread as awake. Called after returning from EpochWaiter sleep, for
+  // whatever reason it returned (a wake, a timeout, or never waiting). Clears
+  // the thread's bit and takes up one of its group's pending wakes, if any.
   void exitSleep(int32_t threadIdx) {
     int32_t group = threadIdx / groupSize_;
     int32_t bit = threadIdx % groupSize_;
-    groupStates_[static_cast<size_t>(group)].sleepMask.fetch_and(
-        ~(uint64_t{1} << bit), std::memory_order_relaxed);
+    GroupWakeState& gs = groupStates_[static_cast<size_t>(group)];
+    gs.sleepMask.fetch_and(~(uint64_t{1} << bit), std::memory_order_acq_rel);
     totalSleeping_.fetch_sub(1, std::memory_order_relaxed);
+    int32_t pending = gs.pendingWakes.load(std::memory_order_relaxed);
+    while (pending > 0 &&
+           !gs.pendingWakes.compare_exchange_weak(
+               pending, pending - 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+    }
   }
 
-  // Atomically try to claim a sleeping thread for waking. Returns true if we
-  // cleared the bit (we own the wake and should call bumpAndWake on the
-  // thread's waiter); false if the thread was already awake or claimed by
-  // another waker.
-  bool tryClaimSleeper(int32_t threadIdx) {
-    int32_t group = threadIdx / groupSize_;
-    int32_t bit = threadIdx % groupSize_;
-    uint64_t bitMask = uint64_t{1} << bit;
-    uint64_t prev = groupStates_[static_cast<size_t>(group)].sleepMask.fetch_and(
-        ~bitMask, std::memory_order_acq_rel);
-    return (prev & bitMask) != 0;
-  }
-
-  // Claim a sleeping thread, wake it, and return its index. Proactive wake:
-  // atomically claims the sleeper (clears its bit so subsequent callers see
-  // fewer sleepers), bumps its waiter, and returns the thread index. The
-  // caller can then push work directly to that thread's ring so it's waiting
-  // when the thread wakes. Returns -1 if no sleeping threads.
+  // Claim a wake in a group that has more sleepers than wakes in flight, wake
+  // one of its waiters, and return the index of a sleeper in that group. The
+  // futex chooses which waiter wakes, so the index says which group was woken,
+  // not which thread; don't reserve work for that thread. Returns -1 if no
+  // group has a sleeper to spare.
   DISPENSO_DLL_ACCESS int32_t claimAndWakeOne();
 
   // Wake threads in range [0, count) that are sleeping. Serial fork-join wake:

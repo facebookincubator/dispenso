@@ -270,7 +270,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Core scheduling: central queue + bulk-like wake (default, throughput-oriented).
   DISPENSO_INLINE void scheduleImpl(OnceFunction task, moodycamel::ProducerToken* token);
 
-  // Placed scheduling: proactive wake → steal ring → central queue.
+  // Placed scheduling: central queue + a proactive wake whenever few spinners are left.
   // Higher per-call cost but better latency for individual tasks (futures, pipelines).
   DISPENSO_INLINE void scheduleImplPlaced(OnceFunction task, moodycamel::ProducerToken* token);
 
@@ -305,7 +305,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   template <bool kPlaced, typename Generator>
   void scheduleBulkImpl(size_t count, Generator&& gen);
 
-  // Bulk placed scheduling: chunked submit through the steal-ring path. Internal only —
+  // Bulk placed scheduling: chunked submit through scheduleImplPlaced. Internal only —
   // exposed via ConcurrentTaskSet's scheduleBulk under TaskCost::kHeavy routing.
   template <typename Generator>
   void scheduleBulkPlaced(size_t count, Generator&& gen);
@@ -818,28 +818,22 @@ DISPENSO_INLINE void ThreadPool::scheduleImpl(OnceFunction task, moodycamel::Pro
 DISPENSO_INLINE void ThreadPool::scheduleImplPlaced(
     OnceFunction task,
     moodycamel::ProducerToken* token) {
-  // Proactive wake: claim a sleeping thread and push to its steal ring.
+  // The task always goes to the central queue, where whichever thread is free first (a spinner,
+  // the producer, or a helper we wake) takes it. Reserving it on a woken thread's steal ring
+  // instead made it wait for that thread's futex wake and ramp-up (~10 us) even when the producer
+  // or a spinner was free sooner, and serialized every link of a task chain behind a wake.
+  enqueueToCentralQueue(std::move(task), token);
+
+  // Proactive wake: with few spinners left, claim a wake in a group with sleepers to spare.
   auto* ws = detail::consumeLoad(wakeState_);
   if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
     int32_t sleeping = ws->totalSleeping();
     if (sleeping > 0 &&
-        numNotWorking_.load(std::memory_order_relaxed) - sleeping < kSpinnerWakeThreshold) {
-      int32_t wokeThread = ws->claimAndWakeOne();
-      if (wokeThread >= 0) {
-        size_t stealIdx = static_cast<size_t>(wokeThread) / stealRingSharing_;
-        if (stealIdx < numStealRings_.load(std::memory_order_relaxed) &&
-            stealRings_[stealIdx].try_push(std::move(task))) {
-          if (stealIdx < kMaxStealRings) {
-            stealRingsWithWork_.fetch_or(uint64_t{1} << stealIdx, std::memory_order_release);
-          }
-          return;
-        }
-      }
+        numNotWorking_.load(std::memory_order_relaxed) - sleeping < kSpinnerWakeThreshold &&
+        ws->claimAndWakeOne() >= 0) {
+      return;
     }
   }
-
-  // Central queue fallback.
-  enqueueToCentralQueue(std::move(task), token);
 
   conditionallyWake();
 }

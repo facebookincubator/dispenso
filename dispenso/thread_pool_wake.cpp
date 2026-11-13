@@ -109,18 +109,21 @@ int32_t PoolWakeState::claimAndWakeOne() {
     g = 0;
   }
   for (int32_t gi = 0; gi < numGroups_; ++gi) {
-    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask.load(std::memory_order_relaxed);
-    while (mask) {
-      int bit = detail::countTrailingZeros(mask);
-      int32_t threadIdx = g * groupSize_ + bit;
-      if (threadIdx < numThreads_ && tryClaimSleeper(threadIdx)) {
-        // Wake one thread from this group's shared waiter (the claimed
-        // thread's bit is cleared so other callers see one fewer sleeper).
-        waiterFor(threadIdx).bumpAndWake();
-        nextWakeGroup_.store(nextGroupTable_[static_cast<size_t>(g)], std::memory_order_relaxed);
-        return threadIdx;
+    GroupWakeState& gs = groupStates_[static_cast<size_t>(g)];
+    uint64_t mask = gs.sleepMask.load(std::memory_order_acquire);
+    if (mask) {
+      // Take one of the group's spare wakes. The futex wakes an arbitrary waiter of the group, so
+      // this claims a wake for the group rather than for one thread (see the invariants above).
+      const int32_t sleepers = detail::countSetBits(mask);
+      int32_t pending = gs.pendingWakes.load(std::memory_order_relaxed);
+      while (pending < sleepers) {
+        if (gs.pendingWakes.compare_exchange_weak(
+                pending, pending + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+          waiterFor(g * groupSize_).bumpAndWake();
+          nextWakeGroup_.store(nextGroupTable_[static_cast<size_t>(g)], std::memory_order_relaxed);
+          return g * groupSize_ + detail::countTrailingZeros(mask);
+        }
       }
-      mask &= mask - 1;
     }
     g = nextGroupTable_[static_cast<size_t>(g)];
   }

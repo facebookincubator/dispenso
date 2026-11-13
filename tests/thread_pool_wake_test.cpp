@@ -8,6 +8,7 @@
 #include <dispenso/detail/thread_pool_wake.h>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -61,15 +62,15 @@ TEST(PoolWakeState, EnterExitSleep) {
 
   // Initially no one is sleeping
   EXPECT_EQ(state.totalSleeping(), 0);
-  EXPECT_FALSE(state.tryClaimSleeper(0));
+  EXPECT_FALSE(state.isSleeping(0));
 
-  // Enter sleep
   state.enterSleep(0);
   EXPECT_EQ(state.totalSleeping(), 1);
-  EXPECT_TRUE(state.tryClaimSleeper(0));
+  EXPECT_TRUE(state.isSleeping(0));
 
-  // After claim, the bit is cleared — second claim fails
-  EXPECT_FALSE(state.tryClaimSleeper(0));
+  state.exitSleep(0);
+  EXPECT_EQ(state.totalSleeping(), 0);
+  EXPECT_FALSE(state.isSleeping(0));
 }
 
 TEST(PoolWakeState, ExitSleepClearsBit) {
@@ -80,8 +81,8 @@ TEST(PoolWakeState, ExitSleepClearsBit) {
   state.exitSleep(5);
   EXPECT_EQ(state.totalSleeping(), 0);
 
-  // Bit was cleared by exitSleep — claim should fail
-  EXPECT_FALSE(state.tryClaimSleeper(5));
+  EXPECT_FALSE(state.isSleeping(5));
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
 TEST(PoolWakeState, MultipleSleepers) {
@@ -91,14 +92,17 @@ TEST(PoolWakeState, MultipleSleepers) {
   state.enterSleep(5);
   state.enterSleep(15);
 
-  EXPECT_TRUE(state.tryClaimSleeper(0));
-  EXPECT_TRUE(state.tryClaimSleeper(5));
-  EXPECT_TRUE(state.tryClaimSleeper(15));
+  EXPECT_EQ(state.totalSleeping(), 3);
+  EXPECT_TRUE(state.isSleeping(0));
+  EXPECT_TRUE(state.isSleeping(5));
+  EXPECT_TRUE(state.isSleeping(15));
+  EXPECT_FALSE(state.isSleeping(1));
 
-  // All claimed
-  EXPECT_FALSE(state.tryClaimSleeper(0));
-  EXPECT_FALSE(state.tryClaimSleeper(5));
-  EXPECT_FALSE(state.tryClaimSleeper(15));
+  // One claim per sleeper, then none to spare.
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_GE(state.claimAndWakeOne(), 0);
+  }
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
 TEST(PoolWakeState, SleepersAcrossGroups) {
@@ -107,8 +111,15 @@ TEST(PoolWakeState, SleepersAcrossGroups) {
   state.enterSleep(0); // Group 0
   state.enterSleep(16); // Group 1
 
-  EXPECT_TRUE(state.tryClaimSleeper(0));
-  EXPECT_TRUE(state.tryClaimSleeper(16));
+  EXPECT_TRUE(state.isSleeping(0));
+  EXPECT_TRUE(state.isSleeping(16));
+  // One claim lands in each group.
+  int32_t a = state.claimAndWakeOne();
+  int32_t b = state.claimAndWakeOne();
+  ASSERT_GE(a, 0);
+  ASSERT_GE(b, 0);
+  EXPECT_NE(a / 16, b / 16);
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
 // =============================================================================
@@ -141,8 +152,8 @@ TEST(PoolWakeState, CascadeWakeSeedZero) {
   PoolWakeState state(16);
   state.enterSleep(0);
   EXPECT_FALSE(state.cascadeWakeSeed(0));
-  // Thread 0 should still be marked sleeping (no bit cleared).
-  EXPECT_TRUE(state.tryClaimSleeper(0));
+  // Thread 0 is still sleeping.
+  EXPECT_TRUE(state.isSleeping(0));
 }
 
 // =============================================================================
@@ -161,8 +172,15 @@ TEST(PoolWakeState, ClaimAndWakeOneReturnsIndex) {
   // Epoch should be bumped
   EXPECT_NE(state.waiterFor(3).current(), epochBefore);
 
-  // Bit should be cleared (claimed)
-  EXPECT_FALSE(state.tryClaimSleeper(3));
+  // Its wake is in flight: no second claim until it is taken up, and the sleeper stays marked
+  // asleep until it leaves its wait itself.
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
+  EXPECT_TRUE(state.isSleeping(3));
+
+  // Once it wakes, the wake is taken up; asleep again, it can be claimed again.
+  state.exitSleep(3);
+  state.enterSleep(3);
+  EXPECT_EQ(state.claimAndWakeOne(), 3);
 }
 
 TEST(PoolWakeState, ClaimAndWakeOneNoSleepers) {
@@ -299,12 +317,12 @@ TEST(PoolWakeState, ConcurrentClaimNoDuplicateWake) {
 
   state.enterSleep(5);
 
-  // Multiple threads try to claim the same sleeper
+  // Multiple threads try to claim a wake for the one sleeper
   std::atomic<int32_t> claimCount{0};
   std::vector<std::thread> threads;
   for (int i = 0; i < 8; ++i) {
     threads.emplace_back([&state, &claimCount]() {
-      if (state.tryClaimSleeper(5)) {
+      if (state.claimAndWakeOne() >= 0) {
         claimCount.fetch_add(1, std::memory_order_relaxed);
       }
     });
@@ -373,4 +391,102 @@ TEST(PoolWakeState, WakeAllBumpsEpochsAndDrains) {
     state.exitSleep(i);
   }
   EXPECT_EQ(state.totalSleeping(), 0);
+}
+
+// Sleepers park and wake through the same epoch protocol as pool threads. However the futex picks
+// which waiter a claim wakes, no sleeper may be left unclaimable: once everyone is parked again,
+// one claim per sleeper must succeed and wake them all, long before their wait would time out.
+TEST(PoolWakeState, ClaimsDoNotStrandSleepers) {
+  constexpr int32_t kThreads = 8;
+  constexpr uint64_t kLongWaitUs = 10'000'000;
+  PoolWakeState state(kThreads);
+  std::atomic<bool> reSleep{true};
+  std::atomic<bool> stop{false};
+  std::atomic<int64_t> wakes{0};
+  std::vector<std::atomic<int32_t>> wokeAfterChurn(kThreads);
+  for (auto& w : wokeAfterChurn) {
+    w.store(0);
+  }
+
+  std::vector<std::thread> workers;
+  for (int32_t i = 0; i < kThreads; ++i) {
+    workers.emplace_back([&, i]() {
+      while (!stop.load(std::memory_order_acquire)) {
+        uint32_t epoch = state.waiterFor(i).current();
+        state.enterSleep(i);
+        state.waiterFor(i).waitFor(epoch, kLongWaitUs);
+        state.exitSleep(i);
+        wakes.fetch_add(1, std::memory_order_acq_rel);
+        if (!reSleep.load(std::memory_order_acquire)) {
+          wokeAfterChurn[static_cast<size_t>(i)].store(1, std::memory_order_release);
+          while (!stop.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+          }
+        }
+      }
+    });
+  }
+
+  auto waitUntil = [](auto&& done, std::chrono::milliseconds limit) {
+    auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!done()) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return true;
+  };
+
+  // Churn: claims while sleepers keep waking and parking again.
+  for (int r = 0; r < 2000; ++r) {
+    waitUntil([&] { return state.totalSleeping() > 0; }, std::chrono::milliseconds(1000));
+    int64_t before = wakes.load(std::memory_order_acquire);
+    if (state.claimAndWakeOne() >= 0) {
+      waitUntil(
+          [&] { return wakes.load(std::memory_order_acquire) > before; },
+          std::chrono::milliseconds(1000));
+    }
+  }
+
+  // Everyone parked again: all counted asleep and nobody woken for a while (a sleeper counts as
+  // asleep before it blocks, and returns at once if its epoch went stale meanwhile). From now on
+  // a woken sleeper stays awake.
+  auto settled = [&] {
+    int64_t w = wakes.load(std::memory_order_acquire);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return state.totalSleeping() == kThreads && wakes.load(std::memory_order_acquire) == w;
+  };
+  EXPECT_TRUE(waitUntil(settled, std::chrono::milliseconds(5000)))
+      << state.totalSleeping() << " of " << kThreads << " asleep, " << wakes.load() << " wakes";
+  reSleep.store(false, std::memory_order_release);
+  EXPECT_EQ(state.totalSleeping(), kThreads);
+
+  // One claim per sleeper, until a claim finds nobody left to wake. Where a group's wake wakes all
+  // its waiters (Windows' WakeByAddressAll), the first claim already wakes everyone, and the
+  // sleepers leaving their waits leave later claims nothing to take; that is not a strand. The
+  // check below is the guarantee: every sleeper wakes long before its wait would time out.
+  int32_t claimed = 0;
+  for (int32_t k = 0; k < kThreads && state.claimAndWakeOne() >= 0; ++k) {
+    ++claimed;
+  }
+  EXPECT_GE(claimed, 1);
+  EXPECT_TRUE(waitUntil(
+      [&] {
+        for (auto& w : wokeAfterChurn) {
+          if (!w.load(std::memory_order_acquire)) {
+            return false;
+          }
+        }
+        return true;
+      },
+      std::chrono::milliseconds(2000)));
+
+  // Wake the group's futex directly, so even a stranded sleeper (invisible to the sleep mask)
+  // leaves its wait now rather than at its timeout.
+  stop.store(true, std::memory_order_release);
+  state.waiterFor(0).bumpAndWakeAll();
+  for (auto& t : workers) {
+    t.join();
+  }
 }
