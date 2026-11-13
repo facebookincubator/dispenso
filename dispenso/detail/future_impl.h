@@ -159,8 +159,15 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     decRefCountMaybeDestroy();
   }
 
+  // Runs the functor here if nobody has started it. If another thread is running it, spins briefly
+  // (short computes finish within a futex wake's latency) and then sleeps. It deliberately does not
+  // run other pool work meanwhile: a task run on top of this frame could wait on something that
+  // needs this frame to continue, and deadlock.
   void wait() {
     if (waitCommon(true)) {
+      return;
+    }
+    if (spinUntilReady()) {
       return;
     }
     status_.wait(kReady);
@@ -322,6 +329,17 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     if (status_.intrusiveStatus().load(std::memory_order_acquire) == kReady) {
       tryExecuteThenChain();
     }
+  }
+
+  bool spinUntilReady() {
+    constexpr int kSpins = 1 << 12;
+    for (int i = 0; i < kSpins; ++i) {
+      if (ready()) {
+        return true;
+      }
+      cpuRelax();
+    }
+    return false;
   }
 
   inline bool waitCommon(bool allowInline) {
