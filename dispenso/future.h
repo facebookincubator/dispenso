@@ -265,6 +265,7 @@ class Future : detail::FutureBase<Result> {
 
   template <typename R>
   friend class Future;
+  friend struct detail::FutureAccess;
 };
 
 /**
@@ -350,6 +351,7 @@ class Future<Result&> : detail::FutureBase<Result&> {
 
   template <typename R>
   friend class Future;
+  friend struct detail::FutureAccess;
 };
 
 /**
@@ -432,6 +434,7 @@ class Future<void> : detail::FutureBase<void> {
 
   template <typename R>
   friend class Future;
+  friend struct detail::FutureAccess;
 };
 
 // TODO(bbudge): Determine if we should

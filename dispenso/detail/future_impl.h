@@ -143,6 +143,17 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     return status_.intrusiveStatus().load(std::memory_order_acquire) == kReady;
   }
 
+  // True until some thread has begun running the functor.
+  bool notStarted() {
+    return status_.intrusiveStatus().load(std::memory_order_acquire) == kNotStarted;
+  }
+
+  // Runs the functor on this thread if nobody has started it. Returns true if the future is now
+  // ready, false if another thread is running it.
+  bool tryRunInline() {
+    return waitCommon(true);
+  }
+
   void run() {
     (void)run(kNotStarted);
     decRefCountMaybeDestroy();
@@ -460,6 +471,14 @@ struct TaskSetInterceptionInvoker {
   }
   TaskSetType& taskSet;
   OnceFunction savedOffFn;
+};
+
+// Lets detail code (when_any) reach a Future's shared state.
+struct FutureAccess {
+  template <typename FutureT>
+  static auto* impl(const FutureT& f) {
+    return f.impl_;
+  }
 };
 
 template <typename Result>
