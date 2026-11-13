@@ -62,6 +62,35 @@ class ParallelForExecutor : public detail::ExecutorBase {
   std::vector<ThreadLocalCollector> threadStates_;
 };
 /**
+ * Class to invoke <code>Graph</code> or <code>BiPropGraph</code> on a <code>ThreadPool</code>,
+ * returning once every node has run. Each thread that runs a node continues with one newly ready
+ * dependent and leaves the others in its work-stealing deque for idle threads to take, so no task
+ * set or central queue is involved. Wide fan-outs (many start nodes, or a node with many
+ * dependents) are split in halves so they spread across threads in logarithmically many steals.
+ *
+ * Usually the fastest executor, especially for large graphs of small nodes. A pool thread that
+ *finds no node to run takes unclaimed parts of other open fork-join jobs (such as a node's own
+ *blocking <code>parallel_for</code>), and one that finds nothing for a while leaves the region and
+ *is brought back when work appears. Every pool thread joins the region when it starts, so for
+ *graphs that take well under a millisecond on many threads <code>ConcurrentTaskSetExecutor</code>
+ *can be cheaper.
+ **/
+class JobRegionExecutor : public detail::ExecutorBase {
+ public:
+  /**
+   * Invoke the graph and wait for it to finish. This is not concurrency safe.
+   *
+   * @param pool The pool whose threads run the graph's nodes.
+   * @param graph graph to invoke
+   **/
+  template <typename G>
+  void operator()(ThreadPool& pool, const G& graph);
+
+ private:
+  std::vector<const Node*> startNodes_;
+};
+
+/**
  * Class to invoke <code>Graph</code> or <code>BiPropGraph</code> using
  * <code>dispenso::ConcurrentTaskSet</code>
  **/

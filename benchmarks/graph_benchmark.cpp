@@ -425,6 +425,24 @@ static void BM_execute_big_tree(benchmark::State& state) {
   }
 }
 
+template <class G>
+static void BM_execute_big_tree_job_region(benchmark::State& state) {
+  BigTree<G> bigTree;
+  bigTree.allocateMemory();
+  bigTree.buildTree();
+  dispenso::JobRegionExecutor executor;
+  for (auto _ : state) {
+    state.PauseTiming();
+    bigTree.initData();
+    setAllNodesIncomplete(bigTree.g_);
+    state.ResumeTiming();
+    executor(dispenso::globalThreadPool(), bigTree.g_);
+  }
+  if (bigTree.data_[BigTree<G>::numLevels_ - 1][0] != kBigTreeSum) {
+    state.SkipWithError("wrong result");
+  }
+}
+
 #if !defined(BENCHMARK_WITHOUT_TBB)
 static void BM_tbb_execute_big_tree(benchmark::State& state) {
   TbbBigTree bigTree;
@@ -565,6 +583,7 @@ BENCHMARK(BM_tbb_build_big_tree);
 #endif // !BENCHMARK_WITHOUT_TBB
 BENCHMARK(BM_taskflow_execute_big_tree)->UseRealTime();
 BENCHMARK_TEMPLATE(BM_execute_big_tree, dispenso::Graph)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_execute_big_tree_job_region, dispenso::Graph)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK(BM_tbb_execute_big_tree)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB

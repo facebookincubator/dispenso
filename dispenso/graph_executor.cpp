@@ -141,6 +141,25 @@ void ConcurrentTaskSetExecutor::operator()(
 }
 
 template <typename G>
+void JobRegionExecutor::operator()(ThreadPool& pool, const G& graph) {
+  using NodeType = typename G::NodeType;
+  startNodes_.clear();
+
+  graph.forEachNode([&](const NodeType& node) {
+    if (hasNoIncompletePredecessors(node)) {
+      startNodes_.emplace_back(&node);
+    }
+  });
+  if (startNodes_.empty()) {
+    return;
+  }
+
+  detail::jobRegion(pool, [this]() {
+    evaluateNodesInRegion<NodeType>(startNodes_.data(), 0, startNodes_.size());
+  });
+}
+
+template <typename G>
 void setAllNodesIncomplete(const G& graph) {
   using NodeType = typename G::NodeType;
 
@@ -229,6 +248,13 @@ template DISPENSO_DLL_ACCESS void ConcurrentTaskSetExecutor::operator()<BiPropGr
     const BiPropGraph& graph,
     bool wait,
     float poolRecursiveLoadFactor);
+
+template DISPENSO_DLL_ACCESS void JobRegionExecutor::operator()<Graph>(
+    ThreadPool& pool,
+    const Graph& graph);
+template DISPENSO_DLL_ACCESS void JobRegionExecutor::operator()<BiPropGraph>(
+    ThreadPool& pool,
+    const BiPropGraph& graph);
 
 template DISPENSO_DLL_ACCESS void setAllNodesIncomplete<Graph>(const Graph&);
 template DISPENSO_DLL_ACCESS void setAllNodesIncomplete<BiPropGraph>(const BiPropGraph&);

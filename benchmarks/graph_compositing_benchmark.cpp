@@ -331,6 +331,22 @@ static void BM_compositing_concurrent_task_set(benchmark::State& state) {
   }
 }
 
+static void BM_compositing_job_region(benchmark::State& state) {
+  dispenso::ThreadPool& pool = dispenso::globalThreadPool();
+  dispenso::Graph g;
+  FrameData frame;
+  buildCompositingGraph(g, frame);
+
+  dispenso::JobRegionExecutor executor;
+
+  for (auto _ : state) {
+    state.PauseTiming();
+    setAllNodesIncomplete(g);
+    state.ResumeTiming();
+    executor(pool, g);
+  }
+}
+
 static void BM_compositing_partial_reeval(benchmark::State& state) {
   dispenso::ThreadPool& pool = dispenso::globalThreadPool();
   dispenso::BiPropGraph g;
@@ -395,6 +411,7 @@ static void BM_compositing_taskflow(benchmark::State& state) {
 // graph strength (recompute only the dirty subgraph).
 BENCHMARK(BM_compositing_partial_reeval)->UseRealTime();
 BENCHMARK(BM_compositing_concurrent_task_set)->UseRealTime();
+BENCHMARK(BM_compositing_job_region)->UseRealTime();
 BENCHMARK(BM_compositing_parallel_for)->UseRealTime();
 BENCHMARK(BM_compositing_taskflow)->UseRealTime();
 

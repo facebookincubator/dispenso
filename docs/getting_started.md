@@ -316,7 +316,9 @@ Complete program: [examples/graph_example.cpp](https://github.com/facebookincuba
 
 Key points:
 - Use `dependsOn()` to specify prerequisites
-- Multiple executors available: single-thread, parallel_for, ConcurrentTaskSet
+- Multiple executors available: single-thread, parallel_for, ConcurrentTaskSet, and
+  `JobRegionExecutor` (`executor(pool, graph)`, no task set), much the fastest for large graphs
+  of small nodes; keep `ConcurrentTaskSetExecutor` for nodes that run parallel loops of their own
 - Graphs can be re-executed after calling `setAllNodesIncomplete()`
 - Subgraphs help organize large graphs
 
