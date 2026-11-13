@@ -19,6 +19,7 @@
 #include <iterator>
 #include <type_traits>
 
+#include <dispenso/detail/job_scratch.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/small_vector.h>
 #include <dispenso/task_set.h>
@@ -98,7 +99,8 @@ void for_each_n_schedule(
   using RunChunk = decltype(runChunk);
 
   // A waiting for_each runs as a fork-join job when a job slot is free: one slot per chunk,
-  // owned like a static parallel_for's.
+  // owned like a static parallel_for's. The descriptor lives in the
+  // calling thread's job scratch, not on its stack (see JobScratch).
   if (options.wait && numThreads > 1) {
     struct Job : JobDescriptor {
       Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
@@ -114,13 +116,14 @@ void for_each_n_schedule(
           (*j.run)(f, slot);
         });
       }
-    } job(&tasks, &runChunk, &f);
+    };
+    ScratchObject<Job> job(&tasks, &runChunk, &f);
     size_t slots = static_cast<size_t>(numThreads);
     int32_t callerRing = PerPoolPerThreadInfo::ringIndex(&tasks.pool());
     size_t callerSlot = callerRing >= 0 && static_cast<size_t>(callerRing) < slots
         ? static_cast<size_t>(callerRing)
         : slots - 1;
-    if (ForkJoinAccess::runJob(tasks.pool(), job, slots, slots, callerSlot)) {
+    if (ForkJoinAccess::runJob(tasks.pool(), *job, slots, slots, callerSlot)) {
       tasks.wait();
       return;
     }
@@ -191,13 +194,14 @@ void for_each_n_schedule(
           (*j.run)(f, slot);
         });
       }
-    } job(&tasks, &runChunk, &f);
+    };
+    ScratchObject<Job> job(&tasks, &runChunk, &f);
     size_t slots = static_cast<size_t>(numThreads);
     int32_t callerRing = PerPoolPerThreadInfo::ringIndex(&tasks.pool());
     size_t callerSlot = callerRing >= 0 && static_cast<size_t>(callerRing) < slots
         ? static_cast<size_t>(callerRing)
         : slots - 1;
-    if (ForkJoinAccess::runJob(tasks.pool(), job, slots, slots, callerSlot)) {
+    if (ForkJoinAccess::runJob(tasks.pool(), *job, slots, slots, callerSlot)) {
       tasks.wait();
       return;
     }

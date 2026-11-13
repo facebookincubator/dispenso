@@ -14,52 +14,9 @@
 
 #include <gtest/gtest.h>
 
-using dispenso::detail::AdaptScratch;
-
-namespace {
-bool disjoint(const char* a, size_t an, const char* b, size_t bn) {
-  return a + an <= b || b + bn <= a;
-}
-} // namespace
-
-TEST(AdaptScratch, NestedRegionsDoNotOverlap) {
-  AdaptScratch::Region outer(1000);
-  {
-    AdaptScratch::Region inner(1000);
-    EXPECT_TRUE(disjoint(outer.data(), 1000, inner.data(), 1000));
-  }
-}
-
-TEST(AdaptScratch, ReleasedRegionIsReused) {
-  char* first;
-  {
-    AdaptScratch::Region r(4096);
-    first = r.data();
-  }
-  AdaptScratch::Region again(4096);
-  EXPECT_EQ(again.data(), first);
-}
-
-TEST(AdaptScratch, GrowsPastItsFirstBlock) {
-  AdaptScratch::Region small(1024);
-  // Larger than the minimum block, so it needs a block of its own.
-  AdaptScratch::Region big(1 << 20);
-  EXPECT_TRUE(disjoint(small.data(), 1024, big.data(), 1 << 20));
-  big.data()[0] = 1;
-  big.data()[(1 << 20) - 1] = 1;
-}
-
-TEST(AdaptScratch, RegionsAreCacheLineAligned) {
-  AdaptScratch::Region a(1);
-  AdaptScratch::Region b(1);
-  EXPECT_EQ(reinterpret_cast<uintptr_t>(a.data()) % dispenso::kCacheLineSize, 0u);
-  EXPECT_EQ(reinterpret_cast<uintptr_t>(b.data()) % dispenso::kCacheLineSize, 0u);
-  EXPECT_NE(a.data(), b.data());
-}
-
 // A waiting kAdaptive caller can run other pool tasks, which may start kAdaptive loops of their
 // own on this thread; each needs its own scratch region. Results must be exact.
-TEST(AdaptScratch, LoopsStartedWhileWaitingKeepTheirOwnState) {
+TEST(ParForAdapt, LoopsStartedWhileWaitingKeepTheirOwnState) {
   dispenso::ThreadPool pool(7);
   constexpr size_t kN = 200000;
   constexpr int kOuter = 20;

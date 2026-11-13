@@ -143,7 +143,8 @@ void parallel_for_staticImpl(
     // with its own copy of f, as each per-task functor below has (a body may keep mutable
     // per-copy state). The
     // caller writes the job just before publishing it and every worker then reads it, so it is
-    // one cache line: the chunk mapping by value, and no states pointer for stateless loops.
+    // one cache line: the chunk mapping by value, and no states pointer for stateless loops. It
+    // lives in the calling thread's job scratch, not on its stack (see JobScratch).
     struct alignas(kCacheLineSize) Job : JobDescriptor, JobStates<StateContainer> {
       Job(const StaticChunkMapper<IntegerT>& c, TaskSetT* t, const Fn* fn, StateContainer& st)
           : JobDescriptor{&runChunk}, JobStates<StateContainer>(st), chunks(c), taskSet(t), f(fn) {}
@@ -162,7 +163,8 @@ void parallel_for_staticImpl(
           detail::runBody(f, *it, bounds.first, bounds.second);
         });
       }
-    } job(chunkRange, &taskSet, &f, states);
+    };
+    ScratchObject<Job> job(chunkRange, &taskSet, &f, states);
     static_assert(
         !std::is_same<StateContainer, NoOpContainer>::value ||
             sizeof(StaticChunkMapper<IntegerT>) > kCacheLineSize - 3 * sizeof(void*) ||
@@ -170,7 +172,7 @@ void parallel_for_staticImpl(
         "a stateless static fork-join job should fit one cache line");
     if (detail::ForkJoinAccess::runJob(
             taskSet.pool(),
-            job,
+            *job,
             static_cast<size_t>(numThreads),
             static_cast<size_t>(numThreads),
             static_cast<size_t>(callerChunk))) {
