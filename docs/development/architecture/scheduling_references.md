@@ -108,6 +108,13 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   notifier; without its count of searching thieves, whose line bounced on every steal at 112
   threads. Status: **adopted** in spirit.
 
+- **Go runtime scheduler (spinning threads).** D. Vyukov. *Scalable Go Scheduler Design Doc.*
+  2012, <https://golang.org/s/go11sched>; the Go runtime's `runtime/proc.go`, "Worker thread
+  parking/unparking". Took: wake a parked thread only when no thread is already searching for
+  work, and let a searching thread that finds work wake the next one, so wakes ramp up with the
+  backlog and stop when a woken thread finds nothing (`ThreadPool::chainWake`, and the placed
+  path's gate counting wakes in flight as searchers). Status: **adopted**.
+
 ## Fork-join completion
 
 - **citor.** Vitalii Shutov, <https://github.com/Lallapallooza/citor>.

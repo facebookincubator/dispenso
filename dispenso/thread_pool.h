@@ -260,10 +260,14 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   void markWorkDone(bool& isWorking);
   // Count the thread as working before it runs a task it found. Wake decisions read
   // numNotWorking_ as "threads still searching", so a thread that found work must leave that
-  // count before its task runs, not after its run of tasks ends.
-  DISPENSO_INLINE void startWork(bool& isWorking) {
+  // count before its task runs, not after its run of tasks ends. A thread that stops searching
+  // for a central-queue task continues the wake chain (chainWake).
+  DISPENSO_INLINE void startWork(bool& isWorking, bool fromQueue) {
     if (!isWorking) {
       markWorkDone(isWorking);
+      if (fromQueue) {
+        chainWake();
+      }
     }
   }
   void markIdle(bool& isWorking);
@@ -325,23 +329,19 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   void
   scheduleBulkEnqueue(size_t count, Generator&& gen, moodycamel::ProducerToken* token = nullptr);
 
-  // Wake enough threads to handle pending work, via PoolWakeState.
-  // Missed wakes are benign: the EpochWaiter's sleep timeout provides a safety
-  // net, so a missed wake only delays wakeup by up to that duration.
-  void conditionallyWake() {
-    auto* ws = detail::consumeLoad(wakeState_);
-    if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
-      int32_t sleeping = ws->totalSleeping();
-      if (sleeping > 0) {
-        ssize_t pending = workRemaining_.load(std::memory_order_relaxed);
-        ssize_t numT = numThreads_.load(std::memory_order_relaxed);
-        ssize_t awake = numT - static_cast<ssize_t>(sleeping);
-        if (pending > awake) {
-          ws->claimAndWakeOne();
-        }
-      }
-    }
+  // Threads looking for work: awake but not working, plus wakes on their way (a woken thread
+  // takes ~10 us to arrive). The placed path and the wake chain wake another thread only while
+  // fewer than kSpinnerWakeThreshold are searching.
+  int32_t searchingThreads(const detail::PoolWakeState& ws, int32_t sleeping) const {
+    return numNotWorking_.load(std::memory_order_relaxed) - sleeping + ws.wakesInFlight();
   }
+
+  // Wake chain, after the Go runtime scheduler (see scheduling_references.md): a thread that
+  // stops searching because it found a queued task wakes another thread if none is left
+  // searching and the queue still holds more work than awake threads. Producers wake only while
+  // few threads search, so a burst ramps up through the threads that find work, and the chain
+  // stops as soon as a woken thread finds nothing.
+  void chainWake();
 
  public:
   // If we are not yet C++17, we provide aligned new/delete to avoid false sharing.
@@ -426,9 +426,8 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // must be reduced accordingly for accurate load-shedding in schedule().
   static constexpr int kWorkBatchSize = 8;
 
-  // Minimum spinning threads before we skip waking a sleeper. If fewer than
-  // this many threads are spinning, we wake a sleeper to ensure coverage.
-  // Higher = more aggressive waking; lower = trust spinners more.
+  // Minimum searching threads (see searchingThreads) before a placed schedule or the wake chain
+  // skips waking a sleeper. Higher = more aggressive waking; lower = trust searchers more.
   static constexpr int32_t kSpinnerWakeThreshold = 2;
 
   mutable std::mutex threadsMutex_;
@@ -782,18 +781,16 @@ DISPENSO_INLINE void ThreadPool::scheduleImplPlaced(
   // chain behind a wake.
   enqueueToCentralQueue(std::move(task), token);
 
-  // Proactive wake: with few spinners left, claim a wake in a group with sleepers to spare.
+  // Proactive wake: with few threads searching, claim a wake in a group with sleepers to spare.
+  // Deeper backlogs are left to the wake chain (chainWake): waking on queue depth here woke
+  // threads that arrived ~10 us later to find the work already taken, spun, and parked again.
   auto* ws = detail::consumeLoad(wakeState_);
   if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
     int32_t sleeping = ws->totalSleeping();
-    if (sleeping > 0 &&
-        numNotWorking_.load(std::memory_order_relaxed) - sleeping < kSpinnerWakeThreshold &&
-        ws->claimAndWakeOne() >= 0) {
-      return;
+    if (sleeping > 0 && searchingThreads(*ws, sleeping) < kSpinnerWakeThreshold) {
+      ws->claimAndWakeOne();
     }
   }
-
-  conditionallyWake();
 }
 
 inline bool ThreadPool::tryExecuteNext() {
@@ -852,7 +849,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
   if (preferRing) {
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
-      startWork(isWorking);
+      startWork(isWorking, false);
       task();
       return true;
     }
@@ -862,7 +859,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
       if (got) {
         preferRing = false;
-        startWork(isWorking);
+        startWork(isWorking, true);
         task();
         return true;
       }
@@ -875,7 +872,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       bool got = work_.try_dequeue(ctoken, task);
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
       if (got) {
-        startWork(isWorking);
+        startWork(isWorking, true);
         task();
         return true;
       }
@@ -884,7 +881,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
       preferRing = true;
-      startWork(isWorking);
+      startWork(isWorking, false);
       task();
       return true;
     }

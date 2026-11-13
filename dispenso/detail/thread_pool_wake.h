@@ -19,15 +19,20 @@
 //  - A sleeping thread's bit is set only by that thread (enterSleep), and only
 //    that thread clears it, on every return from its wait (exitSleep),
 //    including timeouts. So the mask always holds exactly the group's sleepers.
-//  - A claim (claimAndWakeOne) takes one of a group's pendingWakes while the
+//  - A claim (claimAndWakeOne) takes one of a group's pending wakes while the
 //    group has more sleepers than wakes in flight, then wakes one waiter of the
-//    group's futex. The futex picks the waiter, so a claim is for the group,
-//    not for a thread: whichever sleeper wakes serves it. Every exitSleep gives
-//    back one pending wake (if any), and every claim is followed by an epoch
-//    bump that makes at least one sleeper exit, so pendingWakes drains to zero
-//    and no sleeper is left unclaimable. (Claiming one thread's bit instead
-//    strands it: the futex may wake a different waiter, and the claimed thread
-//    sleeps on, invisible to later claims, until its wait times out.)
+//    group's futex. The sleep mask and the pending count share one word, so a
+//    claim compares against the sleepers it saw and fails if any of them left
+//    meanwhile, and a sleeper leaving gives back a pending wake in the same
+//    step: pending never exceeds the group's sleepers. (With the two kept
+//    apart, a claim could count a sleeper that had just timed out and leave a
+//    wake that nobody takes up, after which the group looked woken already and
+//    its next sleeper could not be claimed.) The futex picks the waiter, so a claim is for the
+//    group, not for a thread: whichever sleeper wakes serves it. Every exitSleep gives back one
+//    pending wake (if any), and every claim is followed by an epoch bump that makes at least one
+//    sleeper exit, so the pending count drains to zero and no sleeper is left unclaimable.
+//    (Claiming one thread's bit instead strands it: the futex may wake a different waiter, and the
+//    claimed thread sleeps on, invisible to later claims, until its wait times out.)
 //  - Every wake path bumps the target group's epoch, even when no bit is set.
 //    A worker samples the epoch before it marks itself asleep and waits on
 //    that value, so a bump that races with it going to sleep makes its wait
@@ -73,16 +78,27 @@ constexpr int32_t kDefaultWakeBranchFactor = 8;
 constexpr int32_t kDefaultWakeBranchFactor = 4;
 #endif
 
-// Per-group state. sleepMask: bit i set while thread i in the group is
-// sleeping on the group's EpochWaiter (set and cleared only by that thread).
-// pendingWakes: claimed wakes not yet taken up by a sleeper leaving its wait.
-struct DISPENSO_INTERFERENCE_ALIGNED GroupWakeState {
-  std::atomic<uint64_t> sleepMask{0};
-  std::atomic<int32_t> pendingWakes{0};
-};
-
 // Maximum number of threads that share a single wake group (one futex address).
-static constexpr int32_t kMaxThreadsPerWakeGroup = 64;
+static constexpr int32_t kMaxThreadsPerWakeGroup = 56;
+
+// Per-group state, one word: the low kMaxThreadsPerWakeGroup bits are the sleep mask (bit i set
+// while thread i in the group is sleeping on the group's EpochWaiter, set and cleared only by that
+// thread), the bits above count pending wakes (claimed, not yet taken up by a sleeper leaving its
+// wait). Never more pending wakes than sleepers.
+struct DISPENSO_INTERFERENCE_ALIGNED GroupWakeState {
+  static constexpr int kPendingShift = kMaxThreadsPerWakeGroup;
+  static constexpr uint64_t kSleepBits = (uint64_t{1} << kPendingShift) - 1;
+  static constexpr uint64_t kOnePending = uint64_t{1} << kPendingShift;
+
+  std::atomic<uint64_t> word{0};
+
+  uint64_t sleepMask(std::memory_order order = std::memory_order_relaxed) const {
+    return word.load(order) & kSleepBits;
+  }
+  static int32_t pending(uint64_t w) {
+    return static_cast<int32_t>(w >> kPendingShift);
+  }
+};
 
 // Cache-line-aligned block of EpochWaiters for one group. Each group shares one
 // EpochWaiter (one futex address); the block is cache-line aligned to prevent
@@ -148,8 +164,7 @@ class PoolWakeState {
   bool isSleeping(int32_t threadIdx) const {
     int32_t group = threadIdx / groupSize_;
     int32_t bit = threadIdx % groupSize_;
-    return (groupStates_[static_cast<size_t>(group)].sleepMask.load(std::memory_order_relaxed) &
-            (uint64_t{1} << bit)) != 0;
+    return (groupStates_[static_cast<size_t>(group)].sleepMask() & (uint64_t{1} << bit)) != 0;
   }
 
   // Mark a thread as sleeping. Called before entering EpochWaiter sleep. Sets
@@ -157,7 +172,7 @@ class PoolWakeState {
   void enterSleep(int32_t threadIdx) {
     int32_t group = threadIdx / groupSize_;
     int32_t bit = threadIdx % groupSize_;
-    groupStates_[static_cast<size_t>(group)].sleepMask.fetch_or(
+    groupStates_[static_cast<size_t>(group)].word.fetch_or(
         uint64_t{1} << bit, std::memory_order_release);
     totalSleeping_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -169,12 +184,17 @@ class PoolWakeState {
     int32_t group = threadIdx / groupSize_;
     int32_t bit = threadIdx % groupSize_;
     GroupWakeState& gs = groupStates_[static_cast<size_t>(group)];
-    gs.sleepMask.fetch_and(~(uint64_t{1} << bit), std::memory_order_acq_rel);
+    // Clear our bit and take up one pending wake, if any, in one step.
+    uint64_t w = gs.word.load(std::memory_order_relaxed);
+    uint64_t next;
+    do {
+      next = (w & ~(uint64_t{1} << bit)) -
+          (GroupWakeState::pending(w) > 0 ? GroupWakeState::kOnePending : 0);
+    } while (!gs.word.compare_exchange_weak(
+        w, next, std::memory_order_acq_rel, std::memory_order_relaxed));
     totalSleeping_.fetch_sub(1, std::memory_order_relaxed);
-    int32_t pending = gs.pendingWakes.load(std::memory_order_relaxed);
-    while (pending > 0 &&
-           !gs.pendingWakes.compare_exchange_weak(
-               pending, pending - 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+    if (GroupWakeState::pending(w) > 0) {
+      wakesInFlight_.fetch_sub(1, std::memory_order_relaxed);
     }
   }
 
@@ -216,6 +236,12 @@ class PoolWakeState {
   int32_t totalSleeping() const {
     return totalSleeping_.load(std::memory_order_relaxed);
   }
+  // Claimed wakes not yet taken up by a sleeper leaving its wait, across all
+  // groups: threads on their way to look for work. A hint for wake policy;
+  // it can briefly disagree with the per-group pending counts it sums.
+  int32_t wakesInFlight() const {
+    return wakesInFlight_.load(std::memory_order_relaxed);
+  }
 
   // ---- Pattern C cascade for scheduleBulkToRings ----
   //
@@ -252,8 +278,7 @@ class PoolWakeState {
   // Wakes one target group: bumps the group's epoch and issues bumpAndWakeN
   // only if the sleepMask is non-zero. Called by cascade-host lambdas.
   void cascadeWake(int32_t targetGroup) {
-    uint64_t mask =
-        groupStates_[static_cast<size_t>(targetGroup)].sleepMask.load(std::memory_order_relaxed);
+    uint64_t mask = groupStates_[static_cast<size_t>(targetGroup)].sleepMask();
     auto& waiter = waiterFor(targetGroup * groupSize_);
     if (mask == 0) {
       waiter.bump();
@@ -284,6 +309,9 @@ class PoolWakeState {
   // cascadeWakeSeed, avoiding the O(numGroups) sleep mask scan during
   // sustained bursts.
   alignas(kDestructiveInterferenceSize) std::atomic<int32_t> totalSleeping_{0};
+  // Sum of the groups' pending wakes (see wakesInFlight()). Read with
+  // totalSleeping_ by the same wake decisions, so it shares its line.
+  std::atomic<int32_t> wakesInFlight_{0};
 
   // Precomputed wrap-around table: nextGroupTable_[i] = (i + 1) % numGroups_.
   // Avoids modulo in the hot path.

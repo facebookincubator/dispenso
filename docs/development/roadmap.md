@@ -27,15 +27,14 @@ mean something; a long one is a backlog again.
 | # | Item | Area | Why now |
 |---|------|------|---------|
 | 1 | `parallel_invoke` on the job region | [Core scheduling](roadmap/core_scheduling.md) | On a large light-work tree, `parallel_invoke` and `TaskSet` recursion run about 5x behind TBB, while the job region already beats TBB by about 1.8x |
-| 2 | Follow-ups to the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Claimed wakes no longer strand sleepers, but the pool now over-wakes on pipeline-style bursts (`mixed_workload` mode 2: 1.2x slower, 55% more CPU than before the fix) |
-| 3 | Graphs on the job region, including compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | Compositing graphs have never been optimized for and trail Taskflow by 2.5x on Windows |
-| 4 | Pipelines on the job region | [Core scheduling](roadmap/core_scheduling.md) | Pipelines are still on the task path the other utilities are leaving |
-| 5 | A shared cache of job descriptors | [Core scheduling](roadmap/core_scheduling.md) | Per-thread record pages cost one page per participant, about 448 KB at 112 threads |
-| 6 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | 8-18% behind TBB's `task_group` at 10M elements |
-| 7 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` trailed folly on time to first result; the wake fix sped it up, so re-measure first |
-| 8 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU; measure against TBB before deciding whether anything is needed |
-| 9 | Re-measure `for_each_n` and `parallel_for` locality on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md), [Core scheduling](roadmap/core_scheduling.md) | Both have changed since they were queued (fork-join jobs, the inline cutoff, page-split descriptors); drop whichever is fixed |
-| 10 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
+| 2 | Graphs on the job region, including compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | Compositing graphs have never been optimized for and trail Taskflow by 2.5x on Windows; `execute_big_tree` may have lost ~10% to the wake fix (noisy) |
+| 3 | Pipelines on the job region | [Core scheduling](roadmap/core_scheduling.md) | Pipelines are still on the task path the other utilities are leaving, and stop scaling past one socket: the pipeline-only `mixed_workload` frame is fastest at 48 threads |
+| 4 | A shared cache of job descriptors | [Core scheduling](roadmap/core_scheduling.md) | Per-thread record pages cost one page per participant, about 448 KB at 112 threads |
+| 5 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | 8-18% behind TBB's `task_group` at 10M elements |
+| 6 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` trailed folly on time to first result; the wake fix sped it up, so re-measure first |
+| 7 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU (the wake chain cut burst CPU back by 30-50%); measure against TBB before deciding whether anything is needed |
+| 8 | Re-measure `for_each_n` and `parallel_for` locality on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md), [Core scheduling](roadmap/core_scheduling.md) | Both have changed since they were queued (fork-join jobs, the inline cutoff, page-split descriptors); drop whichever is fixed |
+| 9 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
 
 Numbers in this queue come from a two-socket 112-thread Xeon unless they say otherwise; re-measure on the
 published platforms before treating an item as done.

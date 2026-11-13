@@ -164,7 +164,7 @@ def define_configurations():
         )
 
     # --- Wake group size ---
-    for gs in [4, 8, 16, 32, 64]:
+    for gs in [4, 8, 16, 32, 56]:
         configs.append(
             {
                 "name": f"wake_group_{gs}",

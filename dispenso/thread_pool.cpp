@@ -233,6 +233,24 @@ void ThreadPool::markWorkDone(bool& isWorking) {
   }
 }
 
+void ThreadPool::chainWake() {
+  // Wake chain after the Go runtime scheduler's spinning threads (runtime/proc.go, "Worker thread
+  // parking/unparking"; see scheduling_references.md).
+  auto* ws = detail::consumeLoad(wakeState_);
+  if (!enableEpochWaiter_.load(std::memory_order_relaxed) || !ws) {
+    return;
+  }
+  int32_t sleeping = ws->totalSleeping();
+  if (sleeping <= 0 || searchingThreads(*ws, sleeping) > 0) {
+    return;
+  }
+  ssize_t pending = workRemaining_.load(std::memory_order_relaxed);
+  ssize_t awake = numThreads_.load(std::memory_order_relaxed) - static_cast<ssize_t>(sleeping);
+  if (pending > awake) {
+    ws->claimAndWakeOne();
+  }
+}
+
 void ThreadPool::markIdle(bool& isWorking) {
   if (isWorking) {
     numNotWorking_.fetch_add(1, std::memory_order_relaxed);

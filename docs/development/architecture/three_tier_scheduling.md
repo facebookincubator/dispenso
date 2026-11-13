@@ -68,7 +68,12 @@ handles general-purpose scheduling and overflow from the locality rings.
   queued work outnumbers awake threads
 - `schedulePlaced()` (`scheduleImplPlaced`, used by `TaskCost::kHeavy`
   task sets and futures): enqueue, then claim a wake whenever fewer than
-  `kSpinnerWakeThreshold` threads are spinning, so the task starts promptly
+  `kSpinnerWakeThreshold` threads are searching for work (awake and not
+  working, plus wakes still on their way), so the task starts promptly.
+  Deeper backlogs ramp up through the wake chain: a thread that stops
+  searching because it took a queued task wakes another if no one else is
+  searching and queued work still outnumbers awake threads (after the Go
+  runtime scheduler).
 - Ring overflow from `scheduleBulkToRings`
 - `scheduleBulkEnqueue` (standard bulk path, bypasses rings entirely)
 

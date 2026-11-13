@@ -28,7 +28,7 @@ All are compile-time overrides passed as `-D` flags:
 
 | macro | default | description |
 |---|---|---|
-| `DISPENSO_TUNE_WAKE_GROUP_SIZE` | 8 (all platforms) | Threads per wake group (max 64). Larger = fewer groups to wake, more contention on each group's futex and sleep mask. |
+| `DISPENSO_TUNE_WAKE_GROUP_SIZE` | 8 (all platforms) | Threads per wake group (max 56: the sleep mask shares a word with the pending-wake count). Larger = fewer groups to wake, more contention on each group's futex and sleep mask. |
 | `DISPENSO_TUNE_WAKE_BRANCH_FACTOR` | 4 (Linux/macOS), 8 (Windows) | Largest wake count served by claiming and waking sleepers one at a time; larger wakes wake whole groups. |
 | `DISPENSO_TUNE_WAKE_ALL_THRESHOLD` | INT_MAX | macOS only: K at which `bumpAndWakeN` switches from looping wake-one to a single wake-all. K wake-ones cost about the same as one wake-all there, so wake-one wins by avoiding spurious wakes. Linux/FreeBSD wake exactly K in one syscall, and Windows never loops wake-one (see Background), so no other platform reads it. |
 | `DISPENSO_TUNE_FIXED_SPIN_ITERS` | 400 (Linux/macOS), 200 (Windows) | Iterations of the work-finding loop before an idle worker parks. 0 parks immediately. |
@@ -45,7 +45,7 @@ writes `tuning_results_<os>.json`. `--list` shows every configuration, and
 | category | sweeps |
 |---|---|
 | `wake_all_threshold` | `WAKE_ALL_THRESHOLD` ∈ {2, 3, 4, 6, 8, 12, 16} |
-| `wake_group` | `WAKE_GROUP_SIZE` ∈ {4, 8, 16, 32, 64} |
+| `wake_group` | `WAKE_GROUP_SIZE` ∈ {4, 8, 16, 32, 56} |
 | `wake_factor` | `WAKE_BRANCH_FACTOR` ∈ {2, 4, 8, 16} |
 | `spin_strategy` | `FIXED_SPIN_ITERS` ∈ {0, 32, 64, 128, 200, 400, 800} |
 | `spin_interval` | `SPIN_CHECK_INTERVAL` ∈ {16, 32, 64, 128, 256} |
