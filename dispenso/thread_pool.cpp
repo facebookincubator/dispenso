@@ -444,7 +444,7 @@ struct ThreadPool::ForkJoinPolicy {
       : pool(p),
         js(slot),
         job(jobDesc),
-        shared(ownership == detail::JobOwnership::kShared),
+        shared(ownership != detail::JobOwnership::kOwned),
         numSlots(view.shape.numSlots),
         owners(numOwners),
         ws(wakeState),
@@ -594,7 +594,7 @@ bool ThreadPool::tryForkJoin(
   ForkJoinSlot& js = fjs.jobs[slotIndex];
   // The other slots open only while slot 0 is busy, so their owners may well be busy too: let
   // every participant take any unclaimed slot at once.
-  if (slotIndex > 0) {
+  if (slotIndex > 0 && ownership == detail::JobOwnership::kOwned) {
     ownership = detail::JobOwnership::kShared;
   }
   const ForkJoinClock& clock = forkJoinClock();

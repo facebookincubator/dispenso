@@ -553,10 +553,21 @@ void jobRegion(ThreadPool& pool, F&& root) {
     // Nested in a region on the same pool: a scope that waits for its own spawns, helping
     // meanwhile. A region on another pool starts its own job below (enter() saves and restores
     // this thread's context around it), so the work runs where the caller asked.
+    // If root throws, the scope's spawns (which point at scope) still finish before the exception
+    // leaves.
     RegionTask scope{nullptr, nullptr, nullptr};
     RegionTask* saved = ctx.current;
     ctx.current = &scope;
+#if defined(__cpp_exceptions)
+    std::exception_ptr thrown;
+    try {
+      std::forward<F>(root)();
+    } catch (...) {
+      thrown = std::current_exception();
+    }
+#else
     std::forward<F>(root)();
+#endif // __cpp_exceptions
     ctx.current = saved;
     scope.pending.fetch_sub(1, std::memory_order_acq_rel);
     while (scope.pending.load(std::memory_order_acquire) != 0) {
@@ -564,6 +575,11 @@ void jobRegion(ThreadPool& pool, F&& root) {
         cpuRelax();
       }
     }
+#if defined(__cpp_exceptions)
+    if (thrown) {
+      std::rethrow_exception(thrown);
+    }
+#endif // __cpp_exceptions
     return;
   }
   const size_t numSlots = pool.numThreads() + 1;
@@ -587,9 +603,10 @@ void jobRegion(ThreadPool& pool, F&& root) {
       ring >= 0 && static_cast<size_t>(ring) < numSlots ? static_cast<size_t>(ring) : numSlots - 1;
   // Shared: the slots are interchangeable (a slot only says where its runner registers), so a
   // participant takes any unclaimed one at once, and slots of threads still asleep when the work
-  // is done are closed right away instead of after the steal grace.
+  // is done are closed right away instead of after the steal grace. Threads waiting to join other
+  // fork-join jobs never help with a region (see kSharedNoHelpers).
   if (!ForkJoinAccess::runJob(
-          pool, job, numSlots, numSlots, job.callerSlot, JobOwnership::kShared)) {
+          pool, job, numSlots, numSlots, job.callerSlot, JobOwnership::kSharedNoHelpers)) {
     // No job slot free: run it on this thread (spawns run inline outside a region).
     rootFn();
     return;

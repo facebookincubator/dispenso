@@ -37,6 +37,11 @@ enum class JobOwnership : unsigned char {
   // pool's threads may be busy elsewhere, e.g. from inside another job or task, when waiting for a
   // particular owner could take as long as that owner's current work.
   kShared,
+  // As kShared, but a thread waiting to join its own fork-join job never helps with this one. For
+  // jobs whose slots run until the whole job is done (a job region): a helper would stay in that
+  // job on top of its own waiting frame, and if the job's completion needs that frame to go on (a
+  // region task that opened the waiting job), neither finishes.
+  kSharedNoHelpers,
 };
 
 // A descriptor for a plain function and context, for callers that keep their own state.
