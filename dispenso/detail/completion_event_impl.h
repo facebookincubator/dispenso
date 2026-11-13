@@ -31,24 +31,40 @@ namespace detail {
 
 #if defined(__linux__) || defined(__FreeBSD__)
 
+// The status word is the futex word. Waiters register in waiters_ before they check the status, so
+// notify() makes the wake system call only when someone may be blocked: most events complete
+// before anyone waits on them, and the call costs microseconds on hosts with mitigations on.
+//
+// Why a notifier cannot miss a waiter: notify writes the status and then does an RMW on waiters_
+// (release-acquire); a waiter increments waiters_ (also an RMW) and then reads the status. RMWs on
+// one atomic are totally ordered and each reads the value before it. If the notifier's RMW reads
+// zero, it precedes the waiter's increment, which reads from it and so synchronizes with it; the
+// status write happens before the waiter's status read, which therefore sees it and does not
+// sleep. Otherwise the notifier sees the waiter and wakes it (the futex compare covers a waiter
+// between its read and its sleep).
 class CompletionEventImpl {
  public:
   CompletionEventImpl(int initStatus) : ftx_(initStatus) {}
 
   void notify(int completedStatus) {
     status_.store(completedStatus, std::memory_order_release);
-    futex(&ftx_, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr, nullptr, 0);
+    wakeIfWaiters();
   }
 
   void tryNotify() {
-    futex(&ftx_, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr, nullptr, 0);
+    wakeIfWaiters();
   }
 
   void waitUntilChanged(int currentValue) const {
+    WaiterScope scope(waiters_);
     futex(&ftx_, FUTEX_WAIT_PRIVATE, currentValue, nullptr, nullptr, 0);
   }
 
   void wait(int completedStatus) const {
+    if (status_.load(std::memory_order_acquire) == completedStatus) {
+      return;
+    }
+    WaiterScope scope(waiters_);
     int current;
     while ((current = status_.load(std::memory_order_acquire)) != completedStatus) {
       futex(&ftx_, FUTEX_WAIT_PRIVATE, current, nullptr, nullptr, 0);
@@ -70,6 +86,7 @@ class CompletionEventImpl {
     relSeconds -= static_cast<double>(ts.tv_sec);
     ts.tv_nsec = static_cast<long>(1e9 * relSeconds);
 
+    WaiterScope scope(waiters_);
     // TODO: determine if we should worry about reducing timeout time subsequent times through the
     // loop in the case of spurious wake.
     int current;
@@ -103,10 +120,28 @@ class CompletionEventImpl {
   }
 
  private:
+  struct WaiterScope {
+    explicit WaiterScope(std::atomic<int>& w) : waiters(w) {
+      waiters.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~WaiterScope() {
+      waiters.fetch_sub(1, std::memory_order_release);
+    }
+    std::atomic<int>& waiters;
+  };
+
+  void wakeIfWaiters() {
+    // An RMW, not a load: see the class comment.
+    if (waiters_.fetch_add(0, std::memory_order_acq_rel) != 0) {
+      futex(&ftx_, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr, nullptr, 0);
+    }
+  }
+
   union {
     mutable int ftx_;
     std::atomic<int> status_;
   };
+  mutable std::atomic<int> waiters_{0};
 };
 
 #elif defined(__APPLE__) && defined(DISPENSO_HAS_OS_SYNC)
