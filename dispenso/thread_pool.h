@@ -258,6 +258,14 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   }
 
   void markWorkDone(bool& isWorking);
+  // Count the thread as working before it runs a task it found. Wake decisions read
+  // numNotWorking_ as "threads still searching", so a thread that found work must leave that
+  // count before its task runs, not after its run of tasks ends.
+  DISPENSO_INLINE void startWork(bool& isWorking) {
+    if (!isWorking) {
+      markWorkDone(isWorking);
+    }
+  }
   void markIdle(bool& isWorking);
 
   bool tryExecuteNext();
@@ -404,10 +412,12 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Shared work-finding logic for both loop variants. Checks the thread's own ring and the
   // central queue. Returns true if work was found and executed.
   // preferRing: sticky hint — true = try ring first, false = try central queue first.
+  // isWorking: the thread's working flag; set (see startWork) before a found task runs.
   DISPENSO_INLINE bool tryFindAndExecuteWork(
       Ring& myRing,
       moodycamel::ConsumerToken& ctoken,
       bool& preferRing,
+      bool& isWorking,
       bool checkQueue = true);
 
   // Number of tasks each thread accumulates before flushing workRemaining_.
@@ -836,11 +846,13 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
     Ring& myRing,
     moodycamel::ConsumerToken& ctoken,
     bool& preferRing,
+    bool& isWorking,
     bool checkQueue) {
   OnceFunction task;
   if (preferRing) {
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
+      startWork(isWorking);
       task();
       return true;
     }
@@ -850,6 +862,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
       if (got) {
         preferRing = false;
+        startWork(isWorking);
         task();
         return true;
       }
@@ -862,6 +875,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       bool got = work_.try_dequeue(ctoken, task);
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
       if (got) {
+        startWork(isWorking);
         task();
         return true;
       }
@@ -870,6 +884,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
       preferRing = true;
+      startWork(isWorking);
       task();
       return true;
     }

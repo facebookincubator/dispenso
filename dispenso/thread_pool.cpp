@@ -285,7 +285,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     int localWorkDone = 0;
     bool checkQueue = (failCount < kSpinCheckInterval) ||
         (((failCount + ringIndex) & (kQueueCheckInterval - 1)) == 0);
-    while (tryFindAndExecuteWork(myRing, ctoken, preferRing, checkQueue)) {
+    while (tryFindAndExecuteWork(myRing, ctoken, preferRing, isWorking, checkQueue)) {
       ++localWorkDone;
       if (localWorkDone >= kWorkBatchSize) {
         workRemaining_.fetch_sub(localWorkDone, std::memory_order_relaxed);
@@ -295,7 +295,6 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       checkQueue = true;
     }
     if (localWorkDone > 0) {
-      markWorkDone(isWorking);
       workRemaining_.fetch_sub(localWorkDone, std::memory_order_relaxed);
       failCount = 0;
       continue;
