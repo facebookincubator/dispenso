@@ -289,7 +289,8 @@ struct RegionJob : JobDescriptor {
     // to wake us).
     bool ran = false;
     if (!done.load(std::memory_order_seq_cst)) {
-      ran = runOne(ctx);
+      ran = runOne(ctx) ||
+          (ctx.slot != callerSlot && ForkJoinAccess::helpOpenJobs(*pool, ctx.slot) > 0);
       if (!ran && !done.load(std::memory_order_seq_cst)) {
         waiter.waitFor(epoch, kParkTimeoutUs);
       }
@@ -468,8 +469,11 @@ struct RegionJob : JobDescriptor {
   void participate(RegionContext& ctx) {
     uint32_t backoff = 1;
     uint32_t saturated = 0;
+    // The caller's slot does not help other jobs: its thread is waiting for the region, and a
+    // job it took on could hold that wait up.
+    const bool mayHelp = ctx.slot != callerSlot;
     while (!done.load(std::memory_order_acquire)) {
-      if (runOne(ctx)) {
+      if (runOne(ctx) || (mayHelp && ForkJoinAccess::helpOpenJobs(*pool, ctx.slot) > 0)) {
         backoff = 1;
         saturated = 0;
         continue;

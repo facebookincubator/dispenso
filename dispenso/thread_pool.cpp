@@ -522,6 +522,56 @@ bool ThreadPool::helpOtherJobs(ForkJoinSlot& self, detail::PoolWakeState* ws, si
   return helped;
 }
 
+size_t ThreadPool::helpOpenJobs(size_t hint) {
+  auto* ws = detail::consumeLoad(wakeState_);
+  if (!ws) {
+    return 0;
+  }
+  const size_t rings = static_cast<size_t>(ws->numThreads());
+  // The shared jobs this thread found nothing to take in: their slots only go from unclaimed to
+  // claimed, so a later look at the same job finds nothing either. Each job's scan reads a line
+  // per slot, and every idle participant of a region scans, so this keeps them off those lines.
+  struct Seen {
+    const ThreadPool* pool = nullptr;
+    uint64_t gen[kForkJoinSlots] = {};
+  };
+  static DISPENSO_THREAD_LOCAL Seen seen;
+  if (seen.pool != this) {
+    seen = Seen{};
+    seen.pool = this;
+  }
+  size_t ran = 0;
+  for (size_t k = 0; k < kForkJoinSlots; ++k) {
+    ForkJoinSlot& o = fj().jobs[k];
+    uint64_t gen = o.gen.load(std::memory_order_acquire);
+    if (!(gen & 1) || seen.gen[k] == gen) {
+      continue;
+    }
+    detail::JobDescriptor* job = o.job.load(std::memory_order_acquire);
+    size_t numSlots = o.numSlots.load(std::memory_order_acquire);
+    size_t owners = o.numOwners.load(std::memory_order_acquire);
+    detail::JobOwnership ownership = o.ownership.load(std::memory_order_acquire);
+    // Never another region: a region participant inside another region's participation would
+    // hold that region open until its own ends.
+    if (o.gen.load(std::memory_order_relaxed) != gen ||
+        ownership == detail::JobOwnership::kSharedNoHelpers) {
+      continue;
+    }
+    auto view = o.tree.view(gen, numSlots, o.gen);
+    ForkJoinPolicy policy(*this, o, job, ownership, view, owners, ws, rings);
+    // One group's worth of slots, at a place that depends on the helper (hint), so that many
+    // helpers spread over the job rather than all reading every slot's line.
+    const size_t took = o.tree.helpSome(
+        view, policy, hint * detail::ForkJoinTree::kFanout, detail::ForkJoinTree::kFanout);
+    if (took == 0 && ownership != detail::JobOwnership::kOwned) {
+      // (In an owned job, slots refused before the owners were late may be taken later.)
+      seen.gen[k] = gen;
+    }
+    ran += took;
+  }
+  return ran;
+}
+
 bool ThreadPool::forkJoinParticipate(
     ForkJoinSlot& js,
     int32_t ringIndex,

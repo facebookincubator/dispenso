@@ -554,6 +554,10 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // One pass over the other open shared jobs, taking their unclaimed slots; for a waiter whose
   // own job's remaining slots run elsewhere. Returns whether any other job was open.
   bool helpOtherJobs(ForkJoinSlot& self, detail::PoolWakeState* ws, size_t rings);
+  // For an idle job region participant: one pass over the open fork-join jobs other than
+  // regions, taking the unclaimed slots it may (at once in shared jobs, once owners are late in
+  // owned ones). Returns how many slots it ran.
+  DISPENSO_DLL_ACCESS size_t helpOpenJobs(size_t hint);
   // ws and rings are the worker's own copies of wakeState_ and numRings_, which change only while
   // every worker is stopped (resizeLocked), so a job does not read those shared lines again.
   bool forkJoinParticipate(
@@ -631,6 +635,10 @@ struct ForkJoinAccess {
       size_t callerOwner,
       JobOwnership ownership = JobOwnership::kOwned) {
     return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, ownership);
+  }
+  // See ThreadPool::helpOpenJobs.
+  static size_t helpOpenJobs(ThreadPool& pool, size_t hint) {
+    return pool.helpOpenJobs(hint);
   }
   // A job given as a function and context (see FunctionJob).
   static bool tryForkJoin(
