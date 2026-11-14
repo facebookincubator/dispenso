@@ -8,6 +8,9 @@
 #include "task_set.h"
 
 #include <cstdio>
+#include <new>
+
+#include <dispenso/detail/mapped_pages.h>
 
 namespace dispenso {
 
@@ -15,6 +18,79 @@ namespace detail {
 namespace {
 DISPENSO_THREAD_LOCAL ThreadTaskStack g_taskStack;
 } // namespace
+
+namespace {
+// Where the counters sit in their page: mid-page rather than at its start, since the pool's other
+// page-aligned data (job slots, region records) starts at offset 0, which maps to the same L1 set
+// on every page.
+size_t counterOffset() {
+  return MappedPages::pageSize() / 2;
+}
+
+// Each thread reuses the pages it released itself first: warm in its cache and on its NUMA node,
+// as counters inline in a set on its stack would be. Other pages come from and go to allocPages'
+// central cache, as do the pages a thread still holds when it exits.
+struct ThreadCounterPages {
+  static constexpr size_t kPages = 2;
+  TaskSetCounters* pages[kPages] = {};
+  ~ThreadCounterPages();
+};
+DISPENSO_THREAD_LOCAL ThreadCounterPages* g_threadPages = nullptr;
+// Set once the thread's cache is destroyed (thread exit): later task sets on this thread go to
+// allocPages directly.
+DISPENSO_THREAD_LOCAL bool g_threadPagesGone = false;
+
+ThreadCounterPages* threadCounterPages() {
+  if (g_threadPages == nullptr && !g_threadPagesGone) {
+    static thread_local ThreadCounterPages holder;
+    g_threadPages = &holder;
+  }
+  return g_threadPages;
+}
+
+void freeCounterPage(TaskSetCounters* counters) {
+  freePages(PageSpan{reinterpret_cast<char*>(counters) - counterOffset(), 1});
+}
+
+ThreadCounterPages::~ThreadCounterPages() {
+  for (TaskSetCounters*& c : pages) {
+    if (c != nullptr) {
+      freeCounterPage(c);
+      c = nullptr;
+    }
+  }
+  g_threadPages = nullptr;
+  g_threadPagesGone = true;
+}
+} // namespace
+
+TaskSetCounters* acquireTaskSetCounters() {
+  if (ThreadCounterPages* mine = threadCounterPages()) {
+    for (TaskSetCounters*& c : mine->pages) {
+      if (c != nullptr) {
+        TaskSetCounters* page = c;
+        c = nullptr;
+        return new (page) TaskSetCounters();
+      }
+    }
+  }
+  static_assert(sizeof(TaskSetCounters) <= 2048, "counters must fit in half of the smallest page");
+  char* page = static_cast<char*>(allocPages(1).data);
+  return new (page + counterOffset()) TaskSetCounters();
+}
+
+void releaseTaskSetCounters(TaskSetCounters* counters) {
+  counters->~TaskSetCounters();
+  if (ThreadCounterPages* mine = threadCounterPages()) {
+    for (TaskSetCounters*& c : mine->pages) {
+      if (c == nullptr) {
+        c = counters;
+        return;
+      }
+    }
+  }
+  freeCounterPage(counters);
+}
 
 ThreadTaskStack& threadTaskStack() {
   return g_taskStack;

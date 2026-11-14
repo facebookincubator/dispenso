@@ -286,7 +286,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       ParentCascadeCancel registerForParentCancel,
       ssize_t stealingLoadMultiplier = kDefaultStealingMultiplier,
       TaskCost cost = TaskCost::kHeavy)
-      : TaskSetBase(pool, registerForParentCancel, stealingLoadMultiplier), cost_(cost) {}
+      : TaskSetBase(pool, registerForParentCancel, stealingLoadMultiplier, true), cost_(cost) {}
 
   /** Construct a ConcurrentTaskSet with default options. @param p The backing pool. */
   ConcurrentTaskSet(ThreadPool& p)
