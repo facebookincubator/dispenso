@@ -26,15 +26,14 @@ mean something; a long one is a backlog again.
 
 | # | Item | Area | Why now |
 |---|------|------|---------|
-| 1 | `parallel_invoke` on the job region | [Core scheduling](roadmap/core_scheduling.md) | On a large light-work tree, `parallel_invoke` and `TaskSet` recursion run about 5x behind TBB, while the job region already beats TBB by about 1.8x |
-| 2 | Graphs on the job region, including compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | Compositing graphs have never been optimized for and trail Taskflow by 2.5x on Windows; `execute_big_tree` may have lost ~10% to the wake fix (noisy) |
-| 3 | Pipelines on the job region | [Core scheduling](roadmap/core_scheduling.md) | Pipelines are still on the task path the other utilities are leaving, and stop scaling past one socket: the pipeline-only `mixed_workload` frame is fastest at 48 threads |
-| 4 | A shared cache of job descriptors | [Core scheduling](roadmap/core_scheduling.md) | Per-thread record pages cost one page per participant, about 448 KB at 112 threads |
-| 5 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | 8-18% behind TBB's `task_group` at 10M elements |
-| 6 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` trailed folly on time to first result; the wake fix sped it up, so re-measure first |
-| 7 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU (the wake chain cut burst CPU back by 30-50%); measure against TBB before deciding whether anything is needed |
-| 8 | Re-measure `for_each_n` and `parallel_for` locality on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md), [Core scheduling](roadmap/core_scheduling.md) | Both have changed since they were queued (fork-join jobs, the inline cutoff, page-split descriptors); drop whichever is fixed |
-| 9 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
+| 1 | Job regions on short frames; `ConcurrentTaskSet` follow-ups | [Core scheduling](roadmap/core_scheduling.md), [proposal](proposals/work_stealing_jobs.md) | Regions now leave and rejoin (unbalanced scene graph 2.3x faster) but `mixed_workload`'s parts on the region still trail the task path (trees about 15%, 2x the CPU); the leave policy cannot yet tell a busy frame from a long heavy build (heavy-work tree 5% slower). The task-set job is about 2x behind TBB on the large light tree |
+| 2 | Pipelines on the job region | [Core scheduling](roadmap/core_scheduling.md) | Waits on item 1: a region pipeline is ~8% faster standalone but 1.8x slower in `mixed_workload`; pipelines also stop scaling past one socket (fastest at 48 threads) |
+| 3 | Compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | 2.5x behind Taskflow on Windows; on the 112-thread Xeon `JobRegionExecutor` is level with the task-set executor (0.46 vs 0.43 ms) |
+| 4 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | 8-18% behind TBB's `task_group` at 10M elements |
+| 5 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` used to wait for its first input; fixed (about 50 us against 130-147 us; one serial candidate takes 121 us). Re-measure against folly, which needs folly built here |
+| 6 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU (the wake chain cut burst CPU back by 30-50%); measure against TBB before deciding whether anything is needed |
+| 7 | Re-measure `for_each_n` and `parallel_for` locality on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md), [Core scheduling](roadmap/core_scheduling.md) | Both have changed since they were queued (fork-join jobs, the inline cutoff, page-split descriptors); drop whichever is fixed |
+| 8 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
 
 Numbers in this queue come from a two-socket 112-thread Xeon unless they say otherwise; re-measure on the
 published platforms before treating an item as done.
@@ -58,6 +57,12 @@ not dangle once done.
 | `util.h` public utilities | 1.5.0 | Exposes internal utilities |
 | OpenMP migration guide | 1.4.x | docs/migrating_from_openmp.md |
 | TBB migration guide | 1.4.x | docs/migrating_from_tbb.md |
+| Waiting `parallel_invoke` on the job region | next | `parallel_invoke(f...)`: light tree 2.5 ms against TBB's 3.7 ms and the task-set form's 24 ms on the 112-thread Xeon; 4-ary and 8-ary trees at TBB; short bursts wait on "Job regions for short bursts" |
+| Graphs on the job region | next | `JobRegionExecutor`: `execute_big_tree` 0.64 ms against 44 ms with the task-set executor; graphs whose nodes run loops wait on "Job regions for short bursts" |
+| Region participants help other fork-join jobs; 8 job slots | next | Loops started from tasks, graph nodes and region tasks get fork-join slots and participants: `nested_for_benchmark`'s fan-out cases 1.5-2x faster at 112 threads (`narrow_nested/8` 1.03 to 0.49 ms; TBB 0.43 ms), the unbalanced scene graph on `JobRegionExecutor` 82 to 62 ms |
+| Job region participants leave and rejoin | next | Idle participants return to the pool after a learned wait and come back through rejoin tokens: unbalanced scene graph on `JobRegionExecutor` 62 to 27 ms, scene graph 15% and compositing 30% faster, tree builds level |
+| `ConcurrentTaskSet` work-stealing job | next | Recursive spawns from pool threads go to per-thread Chase-Lev deques with steal tokens and per-thread counts: light task-set trees 2-3x faster (large 18 to 6-9 ms; TBB 3.2 ms), idle-pool task chains 2.5-5x faster. See [the proposal](proposals/work_stealing_jobs.md) |
+| A central cache of job descriptor blocks | next | Job regions and kAdaptive take one block from a lock-free cache (a line of eight tagged words per kind) instead of a page per participant thread: a 113-slot region is about 90 KB instead of 450 KB; times level. `ConcurrentTaskSet` counts moved to a page of their own (task-set trees 11-20% faster) |
 | Task chains on a mostly idle pool | next | At 112 threads 4.6x faster than TBB (10K-link chain: 8.3 ms vs 38 ms); at 32 threads still 2x behind (8.9 ms vs 4.4 ms), the cost of not running a pool thread's own task next. See [the investigation](investigations/idle_pool_wake_latency.md) |
 | Fork-join scheduling and thread groups | 1.6.0 | Locality rings, steal rings, wake cascade, CpuSet topology. See [three_tier_scheduling.md](architecture/three_tier_scheduling.md), and `dispenso/detail/thread_pool_wake.h` for the wake cascade |
 

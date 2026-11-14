@@ -54,6 +54,16 @@ header:
 ## Backlog
 
 - Integration examples (game engines, scientific computing)
+- **Build times of tests and benchmarks** (a short sprint). A few translation units take far
+  longer than the rest and set the length of a parallel build. On the 112-thread Xeon, during a
+  full parallel build: `tests/chunked_for_test.cpp` about 150 s, `tests/greedy_for_test.cpp` and
+  `tests/greedy_for_ranges_test.cpp` about 85-95 s, `benchmarks/concurrent_vector_benchmark.cpp`
+  about 80 s, the four `concurrent_vector_*_test.cpp` 45-60 s, and
+  `benchmarks/cascading_parallel_for_benchmark.cpp`, `nested_for_benchmark.cpp`,
+  `mixed_workload_benchmark.cpp` and `tree_benchmark.cpp` 30-60 s. Measure each one alone first
+  (`-ftime-trace`), then try explicit template instantiation of the instantiations that repeat
+  (for example the `parallel_for` overloads and `ConcurrentVector` element types the tests use),
+  splitting the largest test files, and trimming header includes.
 - Discord/Slack community channel
 - Benchmark dashboard follow-ups:
   - In every rw_lock chart, on all four platforms, each lock is missing results at some thread counts, and `std::shared_mutex` and `dispenso::RWLock` are missing different ones. Find out why the benchmark's thread sweeps differ.
