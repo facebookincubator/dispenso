@@ -35,6 +35,7 @@ namespace detail {
 
 enum class JdKind : uint32_t {
   kRegion, // a job region: its header, leaf membership and every participant's deque
+  kAdaptive, // a kAdaptive parallel_for: its descriptor, then its stripes and leaf membership
   kCount
 };
 
@@ -56,6 +57,24 @@ struct JdCacheStats {
   uint64_t frees;
 };
 DISPENSO_DLL_ACCESS JdCacheStats jdCacheStats(JdKind kind);
+
+// Holds a block for the scope (returned to the cache on exit, exceptions included).
+class JdHold {
+ public:
+  JdHold(JdKind kind, size_t bytes) : kind_(kind), block_(jdAcquire(kind, bytes)) {}
+  JdHold(const JdHold&) = delete;
+  JdHold& operator=(const JdHold&) = delete;
+  ~JdHold() {
+    jdRelease(kind_, block_);
+  }
+  char* data() const {
+    return block_.data;
+  }
+
+ private:
+  JdKind kind_;
+  JdBlock block_;
+};
 
 } // namespace detail
 } // namespace dispenso
