@@ -136,7 +136,8 @@ void parallel_for_staticImpl(
 
   // Fork-join job path: publish the loop once and let each pool thread claim its own chunk,
   // instead of packaging and pushing one task per thread. Falls back to per-thread tasks when
-  // the pool's job slot is busy (e.g. a concurrent loop on the same pool).
+  // every fork-join job slot of the pool is busy (e.g. loops already running on the pool from
+  // other tasks).
   using Fn = typename std::decay<F>::type;
   if (wait && numThreads >= 2) {
     // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),

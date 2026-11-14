@@ -506,8 +506,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   };
   // Slot 0 takes jobs from callers outside the pool and the first job of a burst; the others
   // let jobs opened while it is busy (from pool threads running other work, or concurrent
-  // callers) run as fork-join jobs too, instead of falling back to per-thread tasks.
-  static constexpr size_t kForkJoinSlots = 4;
+  // callers) run as fork-join jobs too, instead of falling back to per-thread tasks. A loop
+  // started from a task, graph node or region task counts as outermost, so several can be open
+  // at once: 8 slots made nested_for_benchmark's fan-out cases 1.5-2x faster at 112 threads
+  // than 4 did, at no cost elsewhere; 16 added nothing.
+  static constexpr size_t kForkJoinSlots = 8;
   // The fork-join state every idle worker polls.
   struct ForkJoinState {
     ForkJoinSlot jobs[kForkJoinSlots];
@@ -626,6 +629,8 @@ namespace detail {
 // Internal, not public API: dispenso's algorithms (and tests) reach the pool's fork-join job
 // primitive through here. See ThreadPool::tryForkJoin.
 struct ForkJoinAccess {
+  // How many fork-join jobs a pool can have open at once.
+  static constexpr size_t kJobSlots = ThreadPool::kForkJoinSlots;
   // Runs job as a fork-join job on pool (see ThreadPool::tryForkJoin).
   static bool runJob(
       ThreadPool& pool,

@@ -909,12 +909,13 @@ TEST(ThreadPool, ForkJoinAllSlotsBusyIsRejected) {
       }
     }
   };
-  // Four outside threads each hold a job slot with a job whose caller slot blocks.
+  // Outside threads each hold a job slot with a job whose caller slot blocks.
+  constexpr int kSlots = static_cast<int>(ForkJoinAccess::kJobSlots);
   std::vector<std::thread> holders;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < kSlots; ++i) {
     holders.emplace_back([&]() { ForkJoinAccess::tryForkJoin(pool, 2, 1, 0, block, &hold); });
   }
-  while (hold.started.load(std::memory_order_acquire) < 4) {
+  while (hold.started.load(std::memory_order_acquire) < kSlots) {
     std::this_thread::yield();
   }
   std::atomic<int> ran{0};
