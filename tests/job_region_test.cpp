@@ -190,3 +190,65 @@ TEST(JobRegion, NestedRegionThrowWaitsForSpawns) {
   }
 }
 #endif // __cpp_exceptions
+
+// A serial stretch long enough for idle participants to leave, then a burst of spawns that brings
+// threads back through rejoin tokens; repeated, with other pool work running alongside so leaving
+// participants find something else to do. The regions repeat until that work has run (at least 20
+// times, for up to 10 s): on a small machine the pool's threads may still be starting when 20
+// short regions are done, and the work must get to run while regions keep coming.
+TEST(JobRegion, ParticipantsLeaveAndRejoin) {
+  dispenso::ThreadPool pool(16);
+  std::atomic<bool> stop(false);
+  std::atomic<int64_t> background(0);
+  dispenso::TaskSet other(pool);
+  for (int i = 0; i < 4; ++i) {
+    other.schedule([&]() {
+      while (!stop.load(std::memory_order_relaxed)) {
+        background.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::yield();
+      }
+    });
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  for (int rep = 0;
+       rep < 20 || (background.load() == 0 && std::chrono::steady_clock::now() < deadline);
+       ++rep) {
+    std::atomic<int64_t> nodes(0);
+    dispenso::detail::jobRegion(pool, [&]() {
+      for (int phase = 0; phase < 3; ++phase) {
+        auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(300);
+        while (std::chrono::steady_clock::now() < until) {
+        }
+        // A nested scope waits for this phase's spawns before the next serial stretch.
+        dispenso::detail::jobRegion(pool, [&]() { spawnTree(nodes, 10); });
+      }
+    });
+    EXPECT_EQ(nodes.load(), 3 * ((int64_t{1} << 11) - 1));
+  }
+  stop.store(true);
+  other.wait();
+  EXPECT_GT(background.load(), 0);
+}
+
+// Short regions opened and closed from several threads at once: rejoin tokens of a closed region
+// may still be queued when its block is reused or returned, and must do nothing.
+TEST(JobRegion, ShortRegionsFromManyThreadsWithLateTokens) {
+  dispenso::ThreadPool pool(16);
+  std::vector<std::thread> threads;
+  std::atomic<int> wrong(0);
+  for (int t = 0; t < 8; ++t) {
+    threads.emplace_back([&]() {
+      for (int rep = 0; rep < 200; ++rep) {
+        std::atomic<int64_t> nodes(0);
+        dispenso::detail::jobRegion(pool, [&]() { spawnTree(nodes, 6); });
+        if (nodes.load() != (int64_t{1} << 7) - 1) {
+          wrong.fetch_add(1);
+        }
+      }
+    });
+  }
+  for (auto& th : threads) {
+    th.join();
+  }
+  EXPECT_EQ(wrong.load(), 0);
+}

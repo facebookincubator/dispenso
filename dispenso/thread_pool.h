@@ -641,6 +641,10 @@ struct ForkJoinAccess {
       JobOwnership ownership = JobOwnership::kOwned) {
     return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, ownership);
   }
+  // Tasks in the pool's queues (a hint: read without ordering).
+  static ssize_t queuedWork(ThreadPool& pool) {
+    return pool.workRemaining_.load(std::memory_order_relaxed);
+  }
   // See ThreadPool::helpOpenJobs.
   static size_t helpOpenJobs(ThreadPool& pool, size_t hint) {
     return pool.helpOpenJobs(hint);

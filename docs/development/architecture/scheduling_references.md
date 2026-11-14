@@ -133,6 +133,8 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   that leaves work behind arms another steal token, so thieves multiply while the work lasts.
   Status: **adopted**.
 
+- **Competitive spinning (ski rental).** A. R. Karlin, K. Li, M. S. Manasse, S. Owicki. *Empirical Studies of Competitive Spinning for a Shared-Memory Multiprocessor.* SOSP 1991. Took: spin about as long as giving up and coming back would cost; a job region participant waits a learned number of idle rounds before leaving the region, doubled each time it is brought back into the region it left. Status: **adopted** (job regions).
+
 ## Fork-join completion
 
 - **citor.** Vitalii Shutov, <https://github.com/Lallapallooza/citor>.
