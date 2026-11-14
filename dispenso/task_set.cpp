@@ -158,6 +158,78 @@ inline bool TaskSetBase::testAndResetException() {
   return canceled_.load(std::memory_order_acquire);
 }
 
+namespace {
+// The set whose own deque this thread is draining (a task run from the drain drains nothing more
+// of the same set; the outer loop does).
+DISPENSO_THREAD_LOCAL const ConcurrentTaskSet* g_drainingSet = nullptr;
+} // namespace
+
+void ConcurrentTaskSet::drainOwn() {
+  if (g_drainingSet == this) {
+    return;
+  }
+  detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  if (ws == nullptr || ring < 0 || static_cast<size_t>(ring) >= ws->numRecords) {
+    return;
+  }
+  const ConcurrentTaskSet* saved = g_drainingSet;
+  g_drainingSet = this;
+  while (detail::WsTask* t = ws->popOwn(static_cast<size_t>(ring))) {
+    t->runAndFree(t);
+  }
+  g_drainingSet = saved;
+}
+
+void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
+  ws->tokens.fetch_add(1, std::memory_order_relaxed);
+  pool_.schedulePlaced(packageTask<false>([this, ws]() { runToken(ws); }), ForceQueuingTag());
+}
+
+void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
+  // No longer queued. Pairs with the fence after a push (see spawnLocal): either the pusher sees
+  // no token queued and arms one, or our scans below see its push.
+  ws->tokens.fetch_sub(1, std::memory_order_seq_cst);
+  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  // Spread thieves: start each scan past this thread's own deque.
+  const size_t from = ring >= 0 ? (static_cast<size_t>(ring) + 1) % ws->numRecords : size_t{0};
+  for (;;) {
+    bool moreLeft = false;
+    detail::WsTask* t = ws->steal(from, moreLeft);
+    if (t == nullptr) {
+      break;
+    }
+    // Work left behind: bring in another thief, so thieves double while the work lasts (each
+    // successful thief invites one more). Capped so a burst cannot flood the queue with tokens.
+    if (moreLeft &&
+        ws->tokens.load(std::memory_order_relaxed) < static_cast<int32_t>(ws->numRecords / 2 + 1)) {
+      armToken(ws);
+    }
+    t->runAndFree(t);
+  }
+}
+
+bool ConcurrentTaskSet::helpFromDeques() {
+  detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+  if (ws == nullptr) {
+    return false;
+  }
+  bool ran = false;
+  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  if (ring >= 0 && static_cast<size_t>(ring) < ws->numRecords) {
+    while (detail::WsTask* t = ws->popOwn(static_cast<size_t>(ring))) {
+      t->runAndFree(t);
+      ran = true;
+    }
+  }
+  bool moreLeft;
+  while (detail::WsTask* t = ws->steal(0, moreLeft)) {
+    t->runAndFree(t);
+    ran = true;
+  }
+  return ran;
+}
+
 bool ConcurrentTaskSet::waitSlow() {
   // Steal work until our set is unblocked.  Note that this is not the
   // fastest possible way to unblock the current set, but it will alleviate
@@ -170,7 +242,9 @@ bool ConcurrentTaskSet::waitSlow() {
   // Work may be in the central queue or in per-thread rings (via proactive
   // wake). Drain each source fully before switching to avoid oscillation.
   size_t startRing = 0;
-  while (outstanding()) {
+  while (outstandingAll()) {
+    // Tasks pushed onto the set's deques
+    helpFromDeques();
     // Drain central queue
     while (pool_.tryExecuteNext()) {
     }
@@ -178,7 +252,7 @@ bool ConcurrentTaskSet::waitSlow() {
     while (pool_.tryExecuteNextFromRings(startRing)) {
     }
     // If neither had work, yield and retry
-    if (outstanding()) {
+    if (outstandingAll()) {
       std::this_thread::yield();
     }
   }
@@ -188,8 +262,13 @@ bool ConcurrentTaskSet::waitSlow() {
 
 bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   size_t startRing = 0;
-  while (outstanding() && maxToExecute) {
-    if (pool_.tryExecuteNext()) {
+  while (outstandingAll() && maxToExecute) {
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    bool moreLeft;
+    if (detail::WsTask* t = ws != nullptr ? ws->steal(0, moreLeft) : nullptr) {
+      t->runAndFree(t);
+      --maxToExecute;
+    } else if (pool_.tryExecuteNext()) {
       --maxToExecute;
     } else if (pool_.tryExecuteNextFromRings(startRing)) {
       --maxToExecute;
@@ -201,7 +280,7 @@ bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   // Must check completion prior to checking exceptions, otherwise there could be a case where
   // exceptions are checked, then an exception is propagated, and then we return whether all items
   // have been completed, thus dropping the exception.
-  if (outstanding()) {
+  if (outstandingAll()) {
     return false;
   }
 

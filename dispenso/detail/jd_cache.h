@@ -36,6 +36,7 @@ namespace detail {
 enum class JdKind : uint32_t {
   kRegion, // a job region: its header, leaf membership and every participant's deque
   kAdaptive, // a kAdaptive parallel_for: its descriptor, then its stripes and leaf membership
+  kTaskSet, // a ConcurrentTaskSet's work-stealing job: its header, then every pool thread's deque
   kCount
 };
 

@@ -48,6 +48,7 @@ enum class TaskCost { kLightweight, kHeavy };
 } // namespace dispenso
 
 #include <dispenso/detail/task_set_impl.h>
+#include <dispenso/detail/ws_job.h>
 
 namespace dispenso {
 
@@ -332,6 +333,21 @@ class ConcurrentTaskSet : public TaskSetBase {
       F&& f,
       bool skipRecheck = false,
       float poolRecursiveLoadFactor = kDefaultPoolRecursiveLoadFactor) {
+    if (spawnLocal(f)) {
+      return;
+    }
+    scheduleQueued(std::forward<F>(f), skipRecheck, poolRecursiveLoadFactor);
+  }
+
+ private:
+  // schedule() without the work-stealing job: the pool's queue, or inline under load. For
+  // producer/consumer flows (pipelines), where running a stalled consumer inline would serialize
+  // the flow on the producer's thread.
+  template <typename F>
+  void scheduleQueued(
+      F&& f,
+      bool skipRecheck = false,
+      float poolRecursiveLoadFactor = kDefaultPoolRecursiveLoadFactor) {
     if (cost_ == TaskCost::kHeavy) {
       schedulePlaced(std::forward<F>(f), skipRecheck, poolRecursiveLoadFactor);
       return;
@@ -367,6 +383,7 @@ class ConcurrentTaskSet : public TaskSetBase {
     pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
   }
 
+ public:
   /**
    * Schedule a functor for execution on the underlying pool.
    *
@@ -442,7 +459,7 @@ class ConcurrentTaskSet : public TaskSetBase {
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
-    if (outstanding() == 0 && !hasException()) {
+    if (outstandingAll() == 0 && !hasException()) {
       return canceled_.load(std::memory_order_acquire);
     }
     return waitSlow();
@@ -488,6 +505,9 @@ class ConcurrentTaskSet : public TaskSetBase {
    **/
   ~ConcurrentTaskSet() {
     wait();
+    if (detail::WsJob* ws = ws_.load(std::memory_order_acquire)) {
+      detail::WsJob::destroy(ws);
+    }
   }
 
  private:
@@ -496,6 +516,104 @@ class ConcurrentTaskSet : public TaskSetBase {
   bool tryExecuteNext() {
     return pool_.tryExecuteNext();
   }
+
+  // The set's work-stealing job (see detail/ws_job.h), made on the first push from a pool thread.
+  detail::WsJob* wsJob() {
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    if (ws == nullptr) {
+      detail::WsJob* made = detail::WsJob::create(static_cast<size_t>(pool_.numThreads()));
+      if (ws_.compare_exchange_strong(ws, made, std::memory_order_acq_rel)) {
+        ws = made;
+      } else {
+        detail::WsJob::destroy(made);
+      }
+    }
+    return ws;
+  }
+
+  // On a pool thread: runs f inline if this thread's earlier pushes are still waiting (lazy binary
+  // splitting), else pushes it onto the thread's deque. Returns false (f untouched) elsewhere.
+  template <typename F>
+  bool spawnLocal(F& f) {
+    const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+    if (ring < 0 || DISPENSO_EXPECT(canceled(), false)) {
+      return false;
+    }
+    detail::WsJob* ws = wsJob();
+    const size_t r = static_cast<size_t>(ring);
+    if (r >= ws->numRecords) {
+      return false;
+    }
+    if (ws->shouldInline(r) && detail::PerPoolPerThreadInfo::canInlineSchedule()) {
+      detail::InlineDepthGuard depthGuard;
+      f();
+      return true;
+    }
+    auto task = packageWs(std::move(f));
+    using Task = detail::WsTaskOf<decltype(task)>;
+    detail::WsTask* t = Task::make(std::move(task));
+    ws->notePushed(r);
+    if (!ws->push(r, t)) {
+      t->runAndFree(t); // deque full: run it now
+      return true;
+    }
+    // Pairs with a token's seq_cst decrement as it starts (see runToken): either we see no token
+    // queued and arm one, or a queued token's scan sees our push.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    // One token whenever none is queued; more only while this thread's deque has a backlog (a burst
+    // of spawns), so a chain of single tasks does not wake threads it cannot use.
+    const int32_t queued = ws->tokens.load(std::memory_order_relaxed);
+    if (queued == 0 ||
+        (queued <= detail::WsJob::kPushArmQueued && ws->record(r).deque.size() >= 2)) {
+      armToken(ws);
+    }
+    return true;
+  }
+
+  // A task in the set's deques, run as the set's tasks are (this set as the thread's parent,
+  // skipped once canceled, exceptions captured for wait()), then whatever its thread pushed
+  // meanwhile, newest first; counted finished on the running thread's record.
+  template <typename F>
+  auto packageWs(F&& f) {
+    return [this, f = std::move(f)]() mutable {
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
+#if defined(__cpp_exceptions)
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
+#else
+          f();
+#endif // __cpp_exceptions
+        }
+      }
+      drainOwn();
+      ws_.load(std::memory_order_relaxed)
+          ->noteFinished(detail::PerPoolPerThreadInfo::ringIndex(&pool_));
+    };
+  }
+
+  // Tasks scheduled and not finished, through the pool's queue and the deques. All finished counts
+  // are read before all pushed counts: a task's pushes happen before its finish, so a finish seen
+  // brings its pushes into view, and an unfinished task is always counted pushed.
+  ssize_t outstandingAll() const {
+    // A queued task can publish the first deque and then finish. If we count its
+    // completion, the following pointer load must see the work-stealing job it published.
+    const ssize_t done = counters_->completed.load(std::memory_order_acquire);
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    const int64_t wsDone = ws != nullptr ? ws->sumFinished() : 0;
+    const ssize_t pushed = counters_->pushed.load(std::memory_order_acquire);
+    return pushed - done + (ws != nullptr ? static_cast<ssize_t>(ws->sumPushed() - wsDone) : 0);
+  }
+
+  DISPENSO_DLL_ACCESS void drainOwn();
+  DISPENSO_DLL_ACCESS void armToken(detail::WsJob* ws);
+  DISPENSO_DLL_ACCESS void runToken(detail::WsJob* ws);
+  // Runs tasks from the deques (own first) until none is found; for waiters.
+  DISPENSO_DLL_ACCESS bool helpFromDeques();
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
@@ -542,6 +660,7 @@ class ConcurrentTaskSet : public TaskSetBase {
   friend class detail::LimitGatedScheduler;
 
   TaskCost cost_{TaskCost::kHeavy};
+  std::atomic<detail::WsJob*> ws_{nullptr};
 };
 
 /**
