@@ -24,9 +24,11 @@
 // the region, or after 1 ms), so a long serial stretch runs on a quiet core. See
 // docs/development/architecture/scheduling_references.md.
 //
-// Memory: the job's state is in pages of its own (allocPages), and each participant's deque is
-// in a page of its own thread's, so nothing a caller keeps nearby (its stack, say) shares a page
-// with the lines every participant polls.
+// Memory: a job is one block of pages of its own from the job descriptor cache (jd_cache.h): its
+// header and leaf membership, then, from a page boundary, a record for every slot, each record's
+// written lines kDestructiveInterferenceSize apart. Nothing a caller keeps nearby (its stack, say)
+// shares a page with the lines every participant polls, and a region of a steady size reuses a
+// block already laid out.
 
 #pragma once
 
@@ -41,6 +43,7 @@
 #include <dispenso/chase_lev_deque.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/epoch_waiter.h>
+#include <dispenso/detail/jd_cache.h>
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/platform.h>
 #include <dispenso/small_buffer_allocator.h>
@@ -97,75 +100,13 @@ struct RegionTaskOf : RegionTask {
   }
 };
 
-// A participant's record: its deque, which other participants steal from. Each thread keeps its
-// records in pages of its own (see acquireRegionRecord).
+// A participant's record: its deque, which other participants steal from. Records live in their
+// job's block (see RegionJob::create); a record's deque is empty whenever no region is running in
+// the block, so a reused block needs no reset.
 struct alignas(kDestructiveInterferenceSize) RegionRecord {
   static constexpr size_t kDequeCapacity = 64;
   ChaseLevDeque<RegionTask*, kDequeCapacity> deque;
-  // Bookkeeping for the record itself, touched only when a job takes or returns it.
-  std::atomic<bool> busy{false}; // held by a job until that job is destroyed
-  bool cached = false; // one of its thread's reusable records (else freed with the job)
 };
-
-// A thread's reusable records, a page each, up to kCachedRecords. A record belongs to the job it
-// serves until that job is destroyed (a thief of that job may reach it until then). A thread in
-// several live jobs at once (a caller runs other pool work while its job finishes, and that work
-// may open a region) takes another; beyond the cached ones, records are allocated for the job and
-// freed with it.
-struct RegionRecordCache {
-  static constexpr size_t kCachedRecords = 4;
-  RegionRecord* records[kCachedRecords] = {};
-  ~RegionRecordCache() {
-    for (RegionRecord* r : records) {
-      if (r != nullptr && !r->busy.load(std::memory_order_acquire)) {
-        r->~RegionRecord();
-        freePages(PageSpan{r, pagesFor(sizeof(RegionRecord))});
-      }
-    }
-  }
-};
-
-inline RegionRecord* newRegionRecord(bool cached) {
-  auto* r = static_cast<RegionRecord*>(allocPages(pagesFor(sizeof(RegionRecord))).data);
-  new (r) RegionRecord();
-  r->cached = cached;
-  return r;
-}
-
-inline RegionRecord* acquireRegionRecord() {
-  static thread_local RegionRecordCache cache;
-  RegionRecord* r = nullptr;
-  for (RegionRecord*& c : cache.records) {
-    if (c == nullptr) {
-      c = newRegionRecord(true);
-    }
-    if (!c->busy.load(std::memory_order_acquire)) {
-      r = c;
-      // Fresh state for the new job (the last one left its deque empty; start from scratch).
-      r->~RegionRecord();
-      new (r) RegionRecord();
-      r->cached = true;
-      break;
-    }
-  }
-  if (r == nullptr) {
-    r = newRegionRecord(false);
-  }
-  r->busy.store(true, std::memory_order_relaxed);
-  return r;
-}
-
-inline void releaseRegionRecord(RegionRecord* r) {
-  if (r == nullptr) {
-    return;
-  }
-  if (r->cached) {
-    r->busy.store(false, std::memory_order_release);
-  } else {
-    r->~RegionRecord();
-    freePages(PageSpan{r, pagesFor(sizeof(RegionRecord))});
-  }
-}
 
 struct RegionJob;
 struct RegionContext {
@@ -183,56 +124,58 @@ inline RegionContext& regionContext() {
 }
 
 struct RegionJob : JobDescriptor {
-  // A job lives in a block of pages of its own (allocPages), with its record pointers and leaf
-  // membership carved from the same block, each starting on its own interference region.
+  // The block's layout depends only on the topology and the block's capacity, so a reused block
+  // is already laid out: the header and leaf membership, then the records from a page boundary
+  // (records are written by their owners; the header and membership are read by every thief).
+  static size_t membersAt() {
+    constexpr size_t kAlign = kDestructiveInterferenceSize;
+    return (sizeof(RegionJob) + kAlign - 1) / kAlign * kAlign;
+  }
+  static size_t recordsAt(size_t numMembers) {
+    const size_t page = MappedPages::pageSize();
+    return (membersAt() + sizeof(std::atomic<int32_t>) * numMembers + page - 1) / page * page;
+  }
+
   static RegionJob* create(ThreadPool& p, size_t n) {
     const AdaptTopology* topo = &adaptTopology();
     const size_t numMembers =
         static_cast<size_t>(topo->numLeaves) * static_cast<size_t>(topo->leafCapacity);
-    // static: usable in the lambda without a capture (MSVC before C++17 requires one otherwise).
-    static constexpr size_t kAlign = kDestructiveInterferenceSize;
-    auto up = [](size_t x) { return (x + kAlign - 1) / kAlign * kAlign; };
-    const size_t slotsAt = up(sizeof(RegionJob));
-    const size_t membersAt = up(slotsAt + sizeof(std::atomic<RegionRecord*>) * n);
-    const PageSpan span =
-        allocPages(pagesFor(membersAt + sizeof(std::atomic<int32_t>) * numMembers));
-    char* block = static_cast<char*>(span.data);
-    return new (block) RegionJob(p, n, topo, block + slotsAt, block + membersAt, numMembers, span);
+    const size_t at = recordsAt(numMembers);
+    const JdBlock blk = jdAcquire(JdKind::kRegion, at + sizeof(RegionRecord) * n);
+    auto* records = reinterpret_cast<RegionRecord*>(blk.data + at);
+    if (blk.fresh) {
+      for (size_t i = 0, cap = (blk.bytes - at) / sizeof(RegionRecord); i < cap; ++i) {
+        new (&records[i]) RegionRecord();
+      }
+    }
+    return new (blk.data) RegionJob(p, n, topo, blk.data + membersAt(), numMembers, records, blk);
   }
+  // Every participant has left by now (the job has joined), so no thief can still reach the
+  // block, and every deque is empty.
   static void destroy(RegionJob* job) {
-    const PageSpan span = job->block;
+    const JdBlock blk = job->block;
     job->~RegionJob();
-    freePages(span);
+    jdRelease(JdKind::kRegion, blk);
   }
 
   RegionJob(
       ThreadPool& p,
       size_t n,
       const AdaptTopology* t,
-      char* slotMem,
       char* memberMem,
       size_t nMembers,
-      PageSpan blk)
+      RegionRecord* recs,
+      const JdBlock& blk)
       : JobDescriptor{&runSlot},
         pool(&p),
         numSlots(n),
         topo(t),
-        slots(reinterpret_cast<std::atomic<RegionRecord*>*>(slotMem)),
+        records(recs),
         members(reinterpret_cast<std::atomic<int32_t>*>(memberMem)),
         numMembers(nMembers),
         block(blk) {
-    for (size_t i = 0; i < numSlots; ++i) {
-      new (&slots[i]) std::atomic<RegionRecord*>(nullptr);
-    }
     for (size_t i = 0; i < numMembers; ++i) {
       new (&members[i]) std::atomic<int32_t>(-1);
-    }
-  }
-  // Every participant has left by now (the job has joined), so no thief can still reach the
-  // records: hand them back to their threads.
-  ~RegionJob() {
-    for (size_t i = 0; i < numSlots; ++i) {
-      releaseRegionRecord(slots[i].load(std::memory_order_acquire));
     }
   }
   RegionJob(const RegionJob&) = delete;
@@ -241,12 +184,12 @@ struct RegionJob : JobDescriptor {
   ThreadPool* pool;
   size_t numSlots;
   const AdaptTopology* topo;
-  // Each participant's record (null until its runner arrives).
-  std::atomic<RegionRecord*>* slots;
+  // Each slot's record (its deque stays empty until its runner arrives).
+  RegionRecord* records;
   // The slots running on each topology leaf, leafCapacity entries per leaf (-1 = none).
   std::atomic<int32_t>* members;
   size_t numMembers;
-  PageSpan block;
+  JdBlock block;
   size_t callerSlot = 0;
   RegionTask root{nullptr, nullptr, nullptr};
   void (*rootBody)(void*) = nullptr;
@@ -309,7 +252,7 @@ struct RegionJob : JobDescriptor {
   static constexpr int kProbes = 4;
 
   RegionRecord* recordAt(size_t i) const {
-    return slots[i].load(std::memory_order_acquire);
+    return &records[i];
   }
 
   void capture(std::exception_ptr e) {
@@ -364,9 +307,6 @@ struct RegionJob : JobDescriptor {
       return false;
     }
     RegionRecord* v = recordAt(victim);
-    if (v == nullptr) {
-      return false; // its runner has not arrived
-    }
     RegionTask* t;
     if (!v->deque.try_steal(t)) {
       return false;
@@ -505,8 +445,7 @@ struct RegionJob : JobDescriptor {
     const RegionContext saved = ctx;
     ctx.job = &job;
     ctx.slot = slot;
-    ctx.me = acquireRegionRecord();
-    job.slots[slot].store(ctx.me, std::memory_order_release);
+    ctx.me = job.recordAt(slot);
     ctx.current = nullptr;
     ctx.lastVictim = -1;
     ctx.probe = static_cast<uint32_t>(slot) * 0x9E3779B9u;
