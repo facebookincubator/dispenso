@@ -989,3 +989,58 @@ TEST(ThreadPool, ForkJoinSlotBlockedOnPoolTask) {
     ASSERT_FALSE(ctx.timedOut.load()) << "blocked slot was never released, rep " << rep;
   }
 }
+
+// Bursts of tasks scheduled from outside the pool onto mostly idle threads, waited for without
+// helping, so only the pool's threads can run them. However the threads go to sleep around the
+// bursts, a queued task must not sit until a sleeping thread's wait times out: either the producer
+// wakes someone, or a thread on its way to sleep sees the task. The test sets the backstop to 2 s,
+// so a stranded task waits at least that long, and allows 500 ms, which covers the scheduling
+// delays of a small loaded VM (CI macOS runners reached 74-116 ms against the default 100 ms).
+TEST(ThreadPool, BurstsFromOutsideNeverWaitForASleepTimeout) {
+  constexpr int kThreads = 7;
+  constexpr int kBurst = 14;
+  constexpr int kFrames = 1500;
+  const auto kWork = std::chrono::microseconds(100);
+  const auto kBound = std::chrono::milliseconds(500);
+  dispenso::ThreadPool pool(kThreads);
+  pool.setSignalingWake(true, std::chrono::seconds(2));
+  std::chrono::steady_clock::duration worst{0};
+  for (int f = 0; f < kFrames; ++f) {
+    std::atomic<int> done(0);
+    std::atomic<int64_t> latestNs(0);
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+      dispenso::ConcurrentTaskSet tasks(pool);
+      for (int i = 0; i < kBurst; ++i) {
+        tasks.schedule([&]() {
+          const auto start = std::chrono::steady_clock::now();
+          const int64_t d =
+              std::chrono::duration_cast<std::chrono::nanoseconds>(start - t0).count();
+          int64_t m = latestNs.load(std::memory_order_relaxed);
+          while (d > m && !latestNs.compare_exchange_weak(m, d, std::memory_order_relaxed)) {
+          }
+          while (std::chrono::steady_clock::now() - start < kWork) {
+          }
+          done.fetch_add(1, std::memory_order_release);
+        });
+      }
+      // Wait without running anything ourselves.
+      while (done.load(std::memory_order_acquire) < kBurst) {
+        std::this_thread::yield();
+      }
+      tasks.wait();
+    }
+    worst = std::max<std::chrono::steady_clock::duration>(
+        worst, std::chrono::nanoseconds(latestNs.load(std::memory_order_relaxed)));
+    if (worst > kBound) {
+      break;
+    }
+    // A short gap, as between frames.
+    const auto gapEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+    while (std::chrono::steady_clock::now() < gapEnd) {
+    }
+  }
+  EXPECT_LT(worst, kBound) << "a task waited "
+                           << std::chrono::duration_cast<std::chrono::microseconds>(worst).count()
+                           << " us to start";
+}

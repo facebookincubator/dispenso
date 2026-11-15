@@ -113,7 +113,10 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   parking/unparking". Took: wake a parked thread only when no thread is already searching for
   work, and let a searching thread that finds work wake the next one, so wakes ramp up with the
   backlog and stop when a woken thread finds nothing (`ThreadPool::chainWake`, and the placed
-  path's gate counting wakes in flight as searchers). Status: **adopted**.
+  path's gate counting wakes in flight as searchers), and its rule that the last thread to stop
+  searching looks at the queues once more after it stops counting as a searcher, so a producer
+  that saw threads searching and woke nobody cannot strand a task (`ThreadPool::threadLoopImpl`,
+  before a thread parks). Status: **adopted**.
 
 ## Fork-join completion
 

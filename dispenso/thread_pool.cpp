@@ -356,7 +356,19 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         for (size_t k = 0; k < kForkJoinSlots; ++k) {
           jobAppeared |= fjs.jobs[k].gen.load(std::memory_order_relaxed) != fjSeen[k];
         }
-        if (jobAppeared) {
+        // Likewise for queued tasks, after the Go scheduler's rule: the last thread to stop
+        // searching looks at the queue once more after it stops counting as searching. A producer
+        // that saw threads searching may have woken nobody, and the queue hint may have been
+        // cleared over its task; it fences after its enqueue (setQueueHint) before reading the
+        // sleep counts, so either it sees us asleep or we see its task here. While others still
+        // search, the last of them looks (size_approx reads every producer's queue, too costly for
+        // every thread that parks).
+        bool queued = false;
+        if (searchingThreads(*ws, ws->totalSleeping()) <= 0 && work_.size_approx() != 0) {
+          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+          queued = true;
+        }
+        if (jobAppeared || queued) {
           ws->exitSleep(ringIndex);
           failCount = 0;
           continue;
@@ -367,17 +379,9 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       if (kUseWakeSleep) {
         ws->exitSleep(ringIndex);
       }
-      // centralQueueNonEmpty_ is a cheap hint and is allowed to be wrong: a
-      // worker clearing it after a failed dequeue can overwrite a concurrent
-      // producer's store, leaving a task queued while the hint reads empty.
-      // Nothing on the normal path looks at the queue once the hint is clear,
-      // so this probe is what bounds how long such a task can sit there.
-      //
-      // An unchanged epoch means no producer signalled us, which is exactly
-      // when the hint may be stale, so consult the queue directly and repair
-      // it. A signalled wake needs no probe -- the producer that signalled also
-      // set the hint -- and confining it to timeout wakes, storing only when
-      // the queue is genuinely non-empty, keeps it off the busy path.
+      // A backstop: the check before sleeping keeps queued work from waiting for
+      // a timeout, but a timeout wake costs little to check, and an unchanged
+      // epoch means no producer signalled us.
       if (epoch == preWaitEpoch && work_.size_approx() != 0) {
         centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
       }

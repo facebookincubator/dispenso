@@ -384,7 +384,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 #endif
     }
     // Mark queue as possibly-non-empty so spinning workers will try_dequeue.
-    centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+    setQueueHint();
   }
 
   // Push task i to ring i (linear layout) for fork-join scheduling.
@@ -442,19 +442,32 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 
   moodycamel::ConcurrentQueue<OnceFunction> work_;
 
-  // Approximate flag indicating the central queue may have work. Set (store
-  // true) after enqueue, cleared (store false) when try_dequeue finds the queue
-  // empty. Used to gate try_dequeue in tryFindAndExecuteWork: a relaxed load
-  // replaces the expensive try_dequeue CAS when the queue is known empty,
-  // eliminating CAS contention from idle spinning threads. No atomic RMW —
-  // only plain stores and loads — so no contention on the flag itself.
-  // A clear can race an enqueue and drop it: the clearing worker decides the
-  // queue is empty, a producer enqueues and sets the flag, and the clear then
-  // overwrites that store. The task stays queued with the flag reading empty,
-  // and no spinning worker will look at the queue again. Recovery is the
-  // timeout-wake probe in threadLoopImpl, which bounds the delay to one sleep
-  // period; do not treat a false negative as self-correcting on its own.
+  // Flag indicating the central queue may have work. Set after an enqueue
+  // (setQueueHint), cleared when try_dequeue comes back empty (clearQueueHint).
+  // Used to gate try_dequeue in tryFindAndExecuteWork: a relaxed load replaces
+  // the expensive try_dequeue when the queue is known empty, and one thread
+  // finding the queue empty stops the rest from trying. No atomic RMW, only
+  // plain stores and loads, so producers do not contend with the spinners that
+  // poll it.
+  //
+  // It can read false over a queued task: a clear can overwrite a concurrent
+  // producer's set, or follow a try_dequeue that failed spuriously. The last
+  // thread to stop searching looks at the queue itself before it sleeps (see
+  // threadLoopImpl) and sets the flag again, so such a task waits at most for
+  // the searching threads to give up, never for a sleeping thread's timeout.
   alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
+
+  // After an enqueue. The fence pairs with the one a thread on its way to sleep
+  // issues after it counts itself asleep: either the producer's wake decision
+  // sees that thread asleep, or the thread sees the task.
+  DISPENSO_INLINE void setQueueHint() {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+  }
+  // After a try_dequeue found nothing.
+  DISPENSO_INLINE void clearQueueHint() {
+    centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
+  }
 
   alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> workRemaining_{0};
 
@@ -863,8 +876,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
         task();
         return true;
       }
-      // Empty on observation; clear flag (relaxed, plain store).
-      centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
+      clearQueueHint();
     }
   } else {
     if (checkQueue && centralQueueNonEmpty_.load(std::memory_order_relaxed)) {
@@ -876,7 +888,7 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
         task();
         return true;
       }
-      centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
+      clearQueueHint();
     }
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
@@ -1059,7 +1071,7 @@ void ThreadPool::scheduleBulkEnqueue(
 #endif
   }
   // Mark queue as possibly-non-empty so spinning workers will try_dequeue.
-  centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+  setQueueHint();
 
   // Wake appropriate threads. Cap by actual sleeping count to avoid over-waking.
   // Spinning threads (numNotWorking - totalSleeping) will find enqueued work
