@@ -95,8 +95,17 @@ DISPENSO_DLL_ACCESS size_t approxBytesAllocatedSmallBufferImpl(size_t ordinal);
 // (tiny startup/teardown cost, and trivial amount of memory) when not using 4-byte or smaller
 // allocations, and makes the code simpler.
 constexpr size_t getOrdinal(size_t blockSize) {
+  // floor(log2): a size that is not a power of two maps to the class below it (see
+  // kIsValidSmallBufferSize).
   return static_cast<size_t>(std::max<ssize_t>(0, static_cast<ssize_t>(log2const(blockSize)) - 2));
 }
+
+// Sizes up to 4 share the 4-byte class; above that, a block class is chosen by floor(log2(size)),
+// so a size that is not a power of two would get a block smaller than itself (24 bytes -> a
+// 16-byte block, overlapping its neighbour).
+template <size_t kBlockSize>
+constexpr bool kIsValidSmallBufferSize = kBlockSize > 0 &&
+    (kBlockSize <= 4 || (kBlockSize & (kBlockSize - 1)) == 0);
 
 template <size_t kBlockSize>
 inline std::enable_if_t<(kBlockSize <= kMaxSmallBufferSize), char*> allocSmallOrLarge() {
@@ -147,8 +156,8 @@ inline std::enable_if_t<(kBlockSize > kMaxSmallBufferSize), void> deallocSmallOr
 /**
  * Allocate a small buffer from a small buffer pool.
  *
- * @tparam kBlockSize The size of the block to allocate.  Must be a power of two, and must be less
- * than or equal to kMaxSmallBufferSize.
+ * @tparam kBlockSize The size of the block to allocate.  Must be a power of two (sizes up to 4 are
+ * also accepted and use 4-byte blocks); checked at compile time.
  * @return The pointer to the allocated block of memory.
  * @note: The returned buffer must be returned to the pool via deallocSmallBuffer templatized on the
  * same block size.  If kBlockSize > kMaxSmallBufferSize, this function falls back on alignedMalloc.
@@ -157,19 +166,27 @@ inline std::enable_if_t<(kBlockSize > kMaxSmallBufferSize), void> deallocSmallOr
  **/
 template <size_t kBlockSize>
 inline char* allocSmallBuffer() {
+  static_assert(
+      detail::kIsValidSmallBufferSize<kBlockSize>,
+      "allocSmallBuffer: the block size must be a power of two (round up, e.g. with "
+      "detail::nextPow2(sizeof(T)))");
   return detail::allocSmallOrLarge<kBlockSize>();
 }
 /**
  * Free a small buffer from a small buffer pool.
  *
- * @tparam kBlockSize The size of the block to allocate.  Must be a power of two, and must be less
- * than or equal to kMaxSmallBufferSize.
+ * @tparam kBlockSize The size of the block to allocate.  Must be a power of two (sizes up to 4 are
+ * also accepted and use 4-byte blocks); checked at compile time.
  * @param buf the pointer to block of memory to return to the pool.  Must have been allocated with
  * allocSmallBuffer templatized on the same block size.
  * @note: If kBlockSize > kMaxSmallBufferSize, this function falls back on alignedFree.
  **/
 template <size_t kBlockSize>
 inline void deallocSmallBuffer(void* buf) {
+  static_assert(
+      detail::kIsValidSmallBufferSize<kBlockSize>,
+      "deallocSmallBuffer: the block size must be a power of two (round up, e.g. with "
+      "detail::nextPow2(sizeof(T)))");
   detail::deallocSmallOrLarge<kBlockSize>(buf);
 }
 
@@ -182,6 +199,9 @@ inline void deallocSmallBuffer(void* buf) {
  **/
 template <size_t kBlockSize>
 size_t approxBytesAllocatedSmallBuffer() {
+  static_assert(
+      detail::kIsValidSmallBufferSize<kBlockSize>,
+      "approxBytesAllocatedSmallBuffer: the block size must be a power of two");
   return detail::approxBytesAllocatedSmallBufferImpl(detail::getOrdinal(kBlockSize));
 }
 
