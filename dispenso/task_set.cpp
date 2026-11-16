@@ -141,6 +141,9 @@ void TaskSetBase::trySetCurrentException(std::exception_ptr e) {
 }
 
 inline bool TaskSetBase::testAndResetException() {
+  // Every task has finished: the set is reset for what is scheduled next, whether we return or
+  // rethrow a task's exception (see takeCanceled).
+  const bool wasCanceled = takeCanceled();
 #if defined(__cpp_exceptions)
   if (guardException_.load(std::memory_order_acquire) == kSet) {
     auto exception = std::move(exception_);
@@ -149,13 +152,13 @@ inline bool TaskSetBase::testAndResetException() {
     // captured. Rethrowing null is undefined behaviour -- in practice the MSVC
     // runtime turns it into a std::bad_exception, which is what an earlier
     // version of this code produced and which tells the caller nothing. The
-    // set is still cancelled, so report that instead of inventing an exception.
+    // set was cancelled, so report that instead of inventing an exception.
     if (exception) {
       std::rethrow_exception(exception);
     }
   }
 #endif // __cpp_exceptions
-  return canceled_.load(std::memory_order_acquire);
+  return wasCanceled;
 }
 
 namespace {

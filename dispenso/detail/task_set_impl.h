@@ -168,6 +168,19 @@ class TaskSetBase {
     return canceled_.load(std::memory_order_acquire);
   }
 
+  // For a wait that has seen every task finish: clears the canceled state (by cancel() or by a
+  // task's exception), so the set runs what is scheduled next, unless a canceled parent still
+  // cascades it. Returns whether the set was canceled.
+  bool takeCanceled() {
+    if (!canceled_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    if (parent_ == nullptr || !parent_->canceled()) {
+      canceled_.store(false, std::memory_order_release);
+    }
+    return true;
+  }
+
   /**
    * Check whether an exception has been captured by this task set.
    * When exceptions are disabled at compile time, this always returns false,

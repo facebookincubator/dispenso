@@ -181,12 +181,14 @@ class TaskSet : public TaskSetBase {
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
    *
-   * @return true if the TaskSet was canceled, false otherwise
+   * @return true if the TaskSet was canceled, false otherwise. Either way the set is no longer
+   * canceled afterwards (unless a canceled parent set still cascades to it), so tasks scheduled
+   * after <code>wait</code> run; this holds when <code>wait</code> rethrows a task's exception too.
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
     if (outstanding() == 0 && !hasException()) {
-      return canceled_.load(std::memory_order_acquire);
+      return takeCanceled();
     }
     return waitSlow();
   }
@@ -459,11 +461,16 @@ class ConcurrentTaskSet : public TaskSetBase {
   /**
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
+   *
+   * @return true if the ConcurrentTaskSet was canceled, false otherwise. Either way the set is no
+   * longer canceled afterwards (unless a canceled parent set still cascades to it), so tasks
+   * scheduled after <code>wait</code> run; this holds when <code>wait</code> rethrows a task's
+   * exception too.
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
     if (outstandingAll() == 0 && !hasException()) {
-      return canceled_.load(std::memory_order_acquire);
+      return takeCanceled();
     }
     return waitSlow();
   }

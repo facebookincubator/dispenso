@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -1052,4 +1053,95 @@ TEST(TaskSet, NestingDeeperThanParentStack) {
   // Recorded levels report their set as parent; the levels past the stack report none.
   const int recorded = dispenso::detail::ThreadTaskStack::kMaxSize;
   EXPECT_EQ(parentsSeen, recorded);
+}
+
+// wait() resets the set: after a cancel, or after rethrowing a task's exception, tasks scheduled
+// next run, and the following wait() reports no cancellation.
+template <typename Set>
+void expectWaitResetsCancel() {
+  dispenso::ThreadPool pool(4);
+  Set tasks(pool);
+  tasks.cancel();
+  tasks.schedule([]() {});
+  EXPECT_TRUE(tasks.wait());
+  EXPECT_FALSE(tasks.canceled());
+  std::atomic<int> ran{0};
+  for (int i = 0; i < 100; ++i) {
+    tasks.schedule([&ran]() { ran.fetch_add(1); });
+  }
+  EXPECT_FALSE(tasks.wait());
+  EXPECT_EQ(ran.load(), 100);
+}
+
+TEST(TaskSet, WaitResetsCancel) {
+  expectWaitResetsCancel<dispenso::TaskSet>();
+}
+
+TEST(ConcurrentTaskSet, WaitResetsCancel) {
+  expectWaitResetsCancel<dispenso::ConcurrentTaskSet>();
+}
+
+#if defined(__cpp_exceptions)
+template <typename Set>
+void expectWaitResetsAfterException() {
+  dispenso::ThreadPool pool(4);
+  Set tasks(pool);
+  for (int round = 0; round < 3; ++round) {
+    // schedule() may run a task inline under load and rethrow from there; otherwise wait() does.
+    bool threw = false;
+    for (int i = 0; i < 50; ++i) {
+      try {
+        tasks.schedule([i]() {
+          if (i == 25) {
+            throw std::runtime_error("task");
+          }
+        });
+      } catch (const std::runtime_error&) {
+        threw = true;
+      }
+    }
+    try {
+      tasks.wait();
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    EXPECT_TRUE(threw);
+    EXPECT_FALSE(tasks.canceled());
+    std::atomic<int> ran{0};
+    for (int i = 0; i < 100; ++i) {
+      tasks.schedule([&ran]() { ran.fetch_add(1); });
+    }
+    EXPECT_FALSE(tasks.wait());
+    EXPECT_EQ(ran.load(), 100);
+  }
+}
+
+TEST(TaskSet, WaitResetsAfterException) {
+  expectWaitResetsAfterException<dispenso::TaskSet>();
+}
+
+TEST(ConcurrentTaskSet, WaitResetsAfterException) {
+  expectWaitResetsAfterException<dispenso::ConcurrentTaskSet>();
+}
+#endif // __cpp_exceptions
+
+// A set made with ParentCascadeCancel::kOn inside a task of a canceled parent stays canceled across
+// its own wait(): the parent's cancellation still cascades to it.
+TEST(TaskSet, WaitKeepsCancelCascadedFromParent) {
+  dispenso::ThreadPool pool(4);
+  dispenso::TaskSet outer(pool);
+  std::atomic<int> childRan{0};
+  std::atomic<bool> stillCanceled{false};
+  outer.schedule([&]() {
+    dispenso::parentTaskSet()->cancel();
+    dispenso::TaskSet inner(pool, dispenso::ParentCascadeCancel::kOn);
+    inner.schedule([&childRan]() { childRan.fetch_add(1); });
+    inner.wait();
+    stillCanceled.store(inner.canceled());
+    inner.schedule([&childRan]() { childRan.fetch_add(1); });
+    inner.wait();
+  });
+  outer.wait();
+  EXPECT_TRUE(stillCanceled.load());
+  EXPECT_EQ(childRan.load(), 0);
 }
