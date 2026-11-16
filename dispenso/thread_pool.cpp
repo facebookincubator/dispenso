@@ -713,8 +713,18 @@ bool ThreadPool::tryForkJoin(
   // host wakes its target group as it joins, so the futex wakes happen in parallel instead of
   // one after another here. A host that is busy elsewhere delays its target group, and the
   // slots of threads that stay parked are taken by the other participants.
+  //
+  // A job in another slot opens while slot 0's job runs (a loop started from a task, a graph
+  // node or a region task), so its hosts are likely busy in other jobs and the cascade would
+  // stall: five tasks each running a 10M-element parallel_for at once used 16-19 of 112 threads
+  // when the pool was cold. Such a job wakes every group itself; it is large enough to be
+  // worth a few futex wakes on the opening thread.
   int32_t lastGroup = (wakeCount - 1) / ws->groupSize();
-  if (cascade) {
+  if (cascade && slotIndex > 0) {
+    for (int32_t g = 0; g <= lastGroup; ++g) {
+      ws->waiterFor(g * ws->groupSize()).bumpAndWakeAll();
+    }
+  } else if (cascade) {
     for (int32_t g = 1; g <= lastGroup; ++g) {
       ws->waiterFor(g * ws->groupSize()).bump();
     }
