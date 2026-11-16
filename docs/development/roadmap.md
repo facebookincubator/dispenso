@@ -33,7 +33,6 @@ mean something; a long one is a backlog again.
 | 5 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` used to wait for its first input; fixed (about 50 us against 130-147 us; one serial candidate takes 121 us). Re-measure against folly, which needs folly built here |
 | 6 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU (the wake chain cut burst CPU back by 30-50%); measure against TBB before deciding whether anything is needed |
 | 7 | Re-measure `for_each_n` and `parallel_for` locality on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md), [Core scheduling](roadmap/core_scheduling.md) | Both have changed since they were queued (fork-join jobs, the inline cutoff, page-split descriptors); drop whichever is fixed |
-| 8 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
 
 Numbers in this queue come from a two-socket 112-thread Xeon unless they say otherwise; re-measure on the
 published platforms before treating an item as done.
@@ -65,6 +64,7 @@ not dangle once done.
 | A central cache of job descriptor blocks | next | Job regions and kAdaptive take one block from a lock-free cache (a line of eight tagged words per kind) instead of a page per participant thread: a 113-slot region is about 90 KB instead of 450 KB; times level. `ConcurrentTaskSet` counts moved to a page of their own (task-set trees 11-20% faster) |
 | Task chains on a mostly idle pool | next | At 112 threads 4.6x faster than TBB (10K-link chain: 8.3 ms vs 38 ms); at 32 threads still 2x behind (8.9 ms vs 4.4 ms), the cost of not running a pool thread's own task next. See [the investigation](investigations/idle_pool_wake_latency.md) |
 | Fork-join scheduling and thread groups | 1.6.0 | Locality rings, steal rings, wake cascade, CpuSet topology. See [three_tier_scheduling.md](architecture/three_tier_scheduling.md), and `dispenso/detail/thread_pool_wake.h` for the wake cascade |
+| `ConcurrentVector` `push_back` behind TBB | Unreleased | Large buckets come from a per-NUMA-node cache; ahead of TBB on serial and concurrent `push_back` and indexing on a 112-thread Xeon. See [containers](roadmap/containers.md) |
 
 ## Investigation Items
 

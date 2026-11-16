@@ -296,12 +296,12 @@ class CompactCVecIterator : public CompactCVecIterBase<VecT, T> {
 
 template <typename T>
 inline T* alloc(size_t elts) {
-  return reinterpret_cast<T*>(detail::alignedMallocOrThrow(elts * sizeof(T), alignof(T)));
+  return reinterpret_cast<T*>(detail::bufferAlloc(elts * sizeof(T), alignof(T)));
 }
 
 template <typename T>
 inline void dealloc(T* p) {
-  detail::alignedFree(p);
+  detail::bufferFree(p);
 }
 
 template <typename T, size_t kMinBufferSize, size_t kMaxVectorSize, bool kMakeInline>
@@ -425,6 +425,20 @@ class ConVecBuffer : public ConVecBufferBase<T, kMinBufferSize, kMaxVectorSize, 
       T** cachedPtrs) {
     allocAsNecessaryImpl(
         binfo, rangeLen, bend, [cachedPtrs](size_t b, T* p) { cachedPtrs[b] = p; });
+  }
+
+  template <typename CacheUpdate>
+  void allocAsNecessaryWith(const BucketInfo& binfo, CacheUpdate&& cacheUpdate) {
+    allocAsNecessaryImpl(binfo, std::forward<CacheUpdate>(cacheUpdate));
+  }
+
+  template <typename CacheUpdate>
+  void allocAsNecessaryWith(
+      const BucketInfo& binfo,
+      ssize_t rangeLen,
+      const BucketInfo& bend,
+      CacheUpdate&& cacheUpdate) {
+    allocAsNecessaryImpl(binfo, rangeLen, bend, std::forward<CacheUpdate>(cacheUpdate));
   }
 
   bool shouldDealloc(size_t bucket) const {
