@@ -20,7 +20,7 @@ Design: [parallel_algorithms](../proposals/parallel_algorithms.md).
 - SIMD-optimized algorithms
 - **`for_each_n` on small inputs.** At 1K elements (`for_each_benchmark`, Linux EPYC), `for_each_n` takes 0.8 us on one thread and gets slower as threads are added: 6 us at 16 threads, 62 us at 32, 230 us at 166. Unlike `parallel_for`, it has no minimum number of items per chunk, so a small input is always split across every thread. Consider the same option, or a default threshold.
 - Range-based API wrappers (explicit opt-in)
-- **`parallel_for` nested in tasks (cascaded).** In `cascading_parallel_for_benchmark` at 10M elements on a 112-thread Xeon (2026-11-13), dispenso's blocking and cascaded variants take 13.8-14.2 ms at 32 threads and 7.6-8.4 ms at 112, against TBB `task_group`'s 12.0 ms and 7.1 ms. At 100K elements dispenso is ahead.
+- **`parallel_for` nested in tasks (cascaded).** In `cascading_parallel_for_benchmark` at 10M elements on a 112-thread Xeon (2026-11-16), after fork-join jobs opened alongside another started waking every sleeping group: at 112 threads every dispenso variant is ahead of TBB `task_group` (6.8-7.0 ms against 7.45 ms), including `BM_dispenso_task_group`, the same shape as TBB's (tasks each running a blocking `parallel_for`), which took 34 ms before. At 32 threads, pinned to one socket, blocking and `kAdaptive` take 12.3-12.5 ms against TBB's 11.9 ms, and the task-group shape 15.6 ms, still 32% behind. At 100K elements dispenso is ahead.
 
 ### Code TODOs
 

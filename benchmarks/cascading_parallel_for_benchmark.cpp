@@ -24,6 +24,7 @@
  */
 
 #include <dispenso/parallel_for.h>
+#include <dispenso/task_set.h>
 
 #if defined(_OPENMP)
 #include <omp.h>
@@ -248,6 +249,45 @@ void BM_dispenso_cascaded(benchmark::State& state) {
   }
 }
 
+// The shape of tbb::task_group code: each independent loop is a task running a blocking
+// parallel_for, so loops run from pool threads alongside each other (see BM_tbb_task_group).
+void BM_dispenso_task_group(benchmark::State& state) {
+  const int32_t numThreads = static_cast<int32_t>(state.range(0) - 1);
+  const int32_t totalPixels = static_cast<int32_t>(state.range(1));
+  auto& ib = getImageBuffers(totalPixels);
+  dispenso::ThreadPool pool(numThreads);
+  for (auto UNUSED_VAR : state) {
+    dispenso::ConcurrentTaskSet group(pool);
+    processAllBuffers(ib, [&group, &pool](int32_t begin, int32_t end, auto&& f) {
+      group.schedule([&pool, begin, end, f]() {
+        dispenso::TaskSet inner(pool);
+        dispenso::parallel_for(inner, begin, end, f);
+      });
+    });
+    group.wait();
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(tasks, 0, totalPixels, [&ib](int32_t i) { compositePixel(ib, i); });
+  }
+}
+
+// Blocking loops with kAdaptive chunking, which balances the loops' uneven cost per element.
+void BM_dispenso_adaptive(benchmark::State& state) {
+  const int32_t numThreads = static_cast<int32_t>(state.range(0) - 1);
+  const int32_t totalPixels = static_cast<int32_t>(state.range(1));
+  auto& ib = getImageBuffers(totalPixels);
+  dispenso::ThreadPool pool(numThreads);
+  dispenso::ParForOptions adaptive;
+  adaptive.defaultChunking = dispenso::ParForChunking::kAdaptive;
+  for (auto UNUSED_VAR : state) {
+    dispenso::TaskSet tasks(pool);
+    processAllBuffers(ib, [&tasks, &adaptive](int32_t begin, int32_t end, auto&& f) {
+      dispenso::parallel_for(tasks, begin, end, std::forward<decltype(f)>(f), adaptive);
+    });
+    dispenso::parallel_for(
+        tasks, 0, totalPixels, [&ib](int32_t i) { compositePixel(ib, i); }, adaptive);
+  }
+}
+
 #if defined(_OPENMP)
 void BM_omp(benchmark::State& state) {
   const int32_t numThreads = static_cast<int32_t>(state.range(0));
@@ -404,5 +444,7 @@ BENCHMARK(BM_tbb_task_group)->Apply(CustomArguments)->UseRealTime();
 
 BENCHMARK(BM_dispenso_blocking)->Apply(CustomArguments)->UseRealTime();
 BENCHMARK(BM_dispenso_cascaded)->Apply(CustomArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_task_group)->Apply(CustomArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_adaptive)->Apply(CustomArguments)->UseRealTime();
 
 BENCHMARK_MAIN();
