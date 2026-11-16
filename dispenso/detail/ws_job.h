@@ -214,13 +214,17 @@ struct WsJob {
     return records[ring].deque.try_pop(t) ? t : nullptr;
   }
 
-  // Takes the oldest task of some other deque, starting the scan at `from` (spread by the caller).
-  // Sets moreLeft if the victim still had work after the steal.
-  WsTask* steal(size_t from, bool& moreLeft) {
+  // Takes the oldest task of some other deque, starting the scan at `from` (spread by the caller),
+  // skipping deques that hold fewer than minSize tasks. Sets moreLeft if the victim still had work
+  // after the steal.
+  WsTask* steal(size_t from, bool& moreLeft, size_t minSize = 1) {
     for (size_t i = 0; i < numRecords; ++i) {
       size_t v = from + i;
       v = v >= numRecords ? v - numRecords : v;
       WsTask* t;
+      if (minSize > 1 && records[v].deque.size() < minSize) {
+        continue;
+      }
       if (records[v].deque.try_steal(t)) {
         moreLeft = !records[v].deque.empty();
         return t;

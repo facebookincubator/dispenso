@@ -377,7 +377,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+          pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -385,7 +385,7 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
   }
 
  public:
@@ -405,10 +405,10 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
     if (cost_ == TaskCost::kHeavy) {
-      pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), fq);
+      pool_.schedulePlaced(packageQueued(std::forward<F>(f)), fq);
       return;
     }
-    pool_.schedule(packageTask<false>(std::forward<F>(f)), fq);
+    pool_.schedule(packageQueued(std::forward<F>(f)), fq);
   }
 
   /**
@@ -571,13 +571,40 @@ class ConcurrentTaskSet : public TaskSetBase {
     // queued and arm one, or a queued token's scan sees our push.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     // One token whenever none is queued; more only while this thread's deque has a backlog (a burst
-    // of spawns), so a chain of single tasks does not wake threads it cannot use.
+    // of spawns), so a chain of single tasks does not wake threads it cannot use. None in a pool of
+    // one thread: there is no other pool thread to invite, and a token taken from the queue by a
+    // waiter outside the pool only moved the chain off its thread (idle_pool's chains 3x slower).
+    // The pushes still run: their thread runs them when its task returns, and the set's waiter
+    // takes them once they stop moving (see waitSlow).
     const int32_t queued = ws->tokens.load(std::memory_order_relaxed);
-    if (queued == 0 ||
-        (queued <= detail::WsJob::kPushArmQueued && ws->record(r).deque.size() >= 2)) {
+    if (pool_.numThreads() > 1 &&
+        (queued == 0 ||
+         (queued <= detail::WsJob::kPushArmQueued && ws->record(r).deque.size() >= 2))) {
       armToken(ws);
     }
     return true;
+  }
+
+  // A task queued on the pool. Once its body returns (or throws), its thread runs what the body
+  // pushed, newest first, as a task from the deques does (see packageWs): the pushes do not wait
+  // for a steal token, and the first task of a chain keeps the chain on its thread.
+  template <typename F>
+  struct DrainAfter {
+    ConcurrentTaskSet* set;
+    F f;
+    void operator()() {
+      struct Drain {
+        ConcurrentTaskSet* set;
+        ~Drain() {
+          set->drainOwn();
+        }
+      } drain{set};
+      f();
+    }
+  };
+  template <typename F>
+  auto packageQueued(F&& f) {
+    return packageTask<false>(DrainAfter<std::decay_t<F>>{this, std::forward<F>(f)});
   }
 
   // A task in the set's deques, run as the set's tasks are (this set as the thread's parent,
@@ -622,8 +649,9 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_DLL_ACCESS void drainOwn();
   DISPENSO_DLL_ACCESS void armToken(detail::WsJob* ws);
   DISPENSO_DLL_ACCESS void runToken(detail::WsJob* ws);
-  // Runs tasks from the deques (own first) until none is found; for waiters.
-  DISPENSO_DLL_ACCESS bool helpFromDeques();
+  // Runs tasks from the deques (own first) until none is found; for waiters. Other threads' deques
+  // holding fewer than minSize tasks are left to their owners.
+  DISPENSO_DLL_ACCESS bool helpFromDeques(size_t minSize = 1);
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
@@ -645,7 +673,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+          pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -653,13 +681,13 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
   }
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedulePlaced(F&& f, ForceQueuingTag) {
-    pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
   }
 
   template <typename Result>

@@ -196,9 +196,13 @@ void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
   const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
   // Spread thieves: start each scan past this thread's own deque.
   const size_t from = ring >= 0 ? (static_cast<size_t>(ring) + 1) % ws->numRecords : size_t{0};
+  // Off the pool (a waiter took this token from the queue), leave a deque's last task to its owner,
+  // which runs it next: stealing it moved a chain off its thread one task at a time. The set's
+  // waiter takes it once it stops moving (see waitSlow).
+  const size_t minSize = ring >= 0 ? size_t{1} : size_t{2};
   for (;;) {
     bool moreLeft = false;
-    detail::WsTask* t = ws->steal(from, moreLeft);
+    detail::WsTask* t = ws->steal(from, moreLeft, minSize);
     if (t == nullptr) {
       break;
     }
@@ -212,7 +216,7 @@ void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
   }
 }
 
-bool ConcurrentTaskSet::helpFromDeques() {
+bool ConcurrentTaskSet::helpFromDeques(size_t minSize) {
   detail::WsJob* ws = ws_.load(std::memory_order_acquire);
   if (ws == nullptr) {
     return false;
@@ -226,7 +230,7 @@ bool ConcurrentTaskSet::helpFromDeques() {
     }
   }
   bool moreLeft;
-  while (detail::WsTask* t = ws->steal(0, moreLeft)) {
+  while (detail::WsTask* t = ws->steal(0, moreLeft, minSize)) {
     t->runAndFree(t);
     ran = true;
   }
@@ -245,17 +249,38 @@ bool ConcurrentTaskSet::waitSlow() {
   // Work may be in the central queue or in per-thread rings (via proactive
   // wake). Drain each source fully before switching to avoid oscillation.
   size_t startRing = 0;
+  // Rounds with nothing to run back off (up to 4 << 6 pauses before each yield), so a waiter
+  // polling the counts and deques does not pull their lines from the threads writing them.
+  constexpr int kBackoff = 4;
+  int idle = 0;
+  int64_t lastPushed = -1;
   while (outstandingAll()) {
-    // Tasks pushed onto the set's deques
-    helpFromDeques();
+    // Tasks pushed onto the set's deques. Off the pool, leave a deque's last task to its owner (it
+    // runs it next) while its thread keeps pushing; take it once nothing was pushed since our last
+    // look (the owner is busy or blocked).
+    size_t minSize = 1;
+    if (detail::PerPoolPerThreadInfo::ringIndex(&pool_) < 0) {
+      if (detail::WsJob* ws = ws_.load(std::memory_order_acquire)) {
+        const int64_t pushedNow = ws->sumPushed();
+        minSize = pushedNow != lastPushed ? 2 : 1;
+        lastPushed = pushedNow;
+      }
+    }
+    bool ran = helpFromDeques(minSize);
     // Drain central queue
     while (pool_.tryExecuteNext()) {
+      ran = true;
     }
     // Drain rings — work may have been pushed via proactive wake
     while (pool_.tryExecuteNextFromRings(startRing)) {
+      ran = true;
     }
+    idle = ran ? 0 : idle + 1;
     // If neither had work, yield and retry
     if (outstandingAll()) {
+      for (int i = 0, n = kBackoff << std::min(idle, 6); i < n; ++i) {
+        cpuRelax();
+      }
       std::this_thread::yield();
     }
   }
