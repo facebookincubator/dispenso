@@ -16,6 +16,7 @@
 #include <limits>
 
 #include <dispenso/detail/pipeline_impl.h>
+#include <dispenso/detail/pipeline_job.h>
 
 namespace dispenso {
 
@@ -40,15 +41,34 @@ constexpr ssize_t kStageNoLimit = std::numeric_limits<ssize_t>::max();
  *
  * @param f A function-like object that can accept the result of the previous stage (if any), and
  * which produces the output for the next stage (if any).
- * @param limit How many threads may concurrently run work for this stage.  Values larger than the
- * number of threads in the associated thread pool of the used ConcurrentTaskSet will be capped to
- * the size of the pool.
+ * @param limit The most calls of this stage that may run at once, whichever threads run them, so a
+ * stage can use a resource it has <code>limit</code> of without a lock or semaphore of its own.  A
+ * pipeline runs on at most the pool's threads plus the calling thread, so a larger limit (or
+ * <code>kStageNoLimit</code>) places no restriction.
  * @return A stage object suitable for pipelining.
  **/
 template <typename F>
 auto stage(F&& f, ssize_t limit) {
   return detail::Stage<F>(std::forward<F>(f), limit);
 }
+
+namespace detail {
+// A pipeline with stages after its generator runs as one job (see pipeline_job.h); a generator on
+// its own keeps the task-per-item implementation.
+template <typename Stage0, typename Stage1, typename... Stages>
+void runPipeline(ConcurrentTaskSet& tasks, Stage0&& s0, Stage1&& s1, Stages&&... rest) {
+  PipelineJob<Stage0, Stage1, Stages...> job(
+      tasks, std::forward<Stage0>(s0), std::forward<Stage1>(s1), std::forward<Stages>(rest)...);
+  job.execute();
+  job.wait();
+}
+template <typename Stage0>
+void runPipeline(ConcurrentTaskSet& tasks, Stage0&& s0) {
+  auto pipes = makePipes(tasks, std::forward<Stage0>(s0));
+  pipes.execute();
+  pipes.wait();
+}
+} // namespace detail
 
 /**
  * Pipeline work in stages.  Pipelines allow stages to specify parallelism limits by using the
@@ -88,9 +108,7 @@ auto stage(F&& f, ssize_t limit) {
 template <typename... Stages>
 void pipeline(ThreadPool& pool, Stages&&... sIn) {
   ConcurrentTaskSet tasks(pool);
-  auto pipes = detail::makePipes(tasks, std::forward<Stages>(sIn)...);
-  pipes.execute();
-  pipes.wait();
+  detail::runPipeline(tasks, std::forward<Stages>(sIn)...);
 }
 
 /**

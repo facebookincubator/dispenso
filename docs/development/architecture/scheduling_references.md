@@ -138,6 +138,28 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 
 - **Competitive spinning (ski rental).** A. R. Karlin, K. Li, M. S. Manasse, S. Owicki. *Empirical Studies of Competitive Spinning for a Shared-Memory Multiprocessor.* SOSP 1991. Took: spin about as long as giving up and coming back would cost; a job region participant waits a learned number of idle rounds before leaving the region, doubled each time it is brought back into the region it left. Status: **adopted** (job regions).
 
+## Pipelines
+
+- **Token-carrying pipelines (TBB `parallel_pipeline`).** A thread that takes an item carries it
+  through the following stages while each can take it, so the item's data stays in one cache.
+  Took: the pipeline job's participants carry items the same way, and a serial stage's holder
+  keeps its permit while items wait. Status: **adopted** (`detail/pipeline_job.h`).
+- **PIPER.** I-T. A. Lee, C. E. Leiserson, T. B. Schardl, J. Sukha, Z. Zhang. *On-the-Fly
+  Pipeline Parallelism.* SPAA 2013. Took: the same carrying, in a work-stealing runtime.
+  Status: **adopted** in spirit (pipeline job).
+- **Downstream first.** D. Sanchez, D. Lo, R. M. Yoo, J. Sugerman, C. Kozyrakis. *Dynamic
+  Fine-Grain Scheduling of Pipeline Parallelism.* PACT 2011. Took: idle participants look at later
+  stages before the generator, which bounds the items in flight. Status: **adopted** (pipeline job).
+- **Bounded MPMC ring.** D. Vyukov, the bounded MPMC queue (1024cores.net). Took: a stage's lanes
+  are `MpmcRingBuffer`s, which implement it; full lanes push back on the stage before.
+  Status: **adopted** (pipeline job lanes).
+- **Competitive spinning (ski rental) for a serial stage's permit.** See Karlin et al. under Wakes.
+  Tried 2026-11-16: spin for as long as giving the permit up was measured to cost (the next
+  stage's pickup wait plus a locality penalty), learned per call and then per call site and
+  thread-count bucket. It learned spins of about 2.5 us and lost 17-41% on `mixed_workload`'s
+  frames to a fixed 100 us spin, which also stops the permit from changing hands. Status: **tried
+  / rejected** (fixed spin kept).
+
 ## Fork-join completion
 
 - **citor.** Vitalii Shutov, <https://github.com/Lallapallooza/citor>.
