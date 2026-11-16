@@ -51,6 +51,9 @@ enum class TaskCost { kLightweight, kHeavy };
 #include <dispenso/detail/ws_job.h>
 
 namespace dispenso {
+namespace detail {
+class ExecutorBase;
+} // namespace detail
 
 constexpr ssize_t kDefaultStealingMultiplier = 4;
 
@@ -658,6 +661,19 @@ class ConcurrentTaskSet : public TaskSetBase {
   friend class detail::FutureImplBase;
 
   friend class detail::LimitGatedScheduler;
+  friend class detail::ExecutorBase;
+
+  // Whether the calling pool thread's deque holds tasks of this set that other threads could
+  // steal. For lazy splitting (see ExecutorBase::evaluateStartRange): split off work only when
+  // thieves would otherwise find none here. True off the pool (nothing to split into).
+  bool hasLocalBacklog() const {
+    const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    if (ring < 0 || ws == nullptr || static_cast<size_t>(ring) >= ws->numRecords) {
+      return ring < 0;
+    }
+    return ws->record(static_cast<size_t>(ring)).deque.size() > 0;
+  }
 
   TaskCost cost_{TaskCost::kHeavy};
   std::atomic<detail::WsJob*> ws_{nullptr};

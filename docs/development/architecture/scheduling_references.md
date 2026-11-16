@@ -73,8 +73,11 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   `ConcurrentTaskSet`'s work-stealing job runs a new spawn inline once 16 of its thread's pushes
   are still waiting: a bound rather than the strict rule (inline as soon as the last spawn is
   untaken), which made `mixed_workload`'s whole frame 2x slower at 112 threads, since work run
-  inline cannot be taken by threads that free up later. Status: **adopted** in spirit (kAdaptive,
-  `ConcurrentTaskSet`).
+  inline cannot be taken by threads that free up later. `ConcurrentTaskSetExecutor` applies the
+  rule as published to a graph's start nodes: a range of them splits off its upper half before
+  each node only while its thread's deque is empty, so runs of expensive start nodes keep dividing
+  while cheap ones stay together. Status: **adopted** in spirit (kAdaptive, `ConcurrentTaskSet`),
+  and as published for `ConcurrentTaskSetExecutor`'s start nodes.
 
 - **Guided self-scheduling.** C. D. Polychronopoulos, D. J. Kuck. *Guided Self-Scheduling: A Practical
   Scheduling Scheme for Parallel Supercomputers.* IEEE Transactions on Computers, 1987.

@@ -96,6 +96,46 @@ class ExecutorBase {
     }
   }
 
+  // Start nodes [lo, hi) of nodes: schedules the upper half of the range until at most grain
+  // remain, then runs those. From a pool thread the halves go to its work-stealing deque, so a
+  // graph with many start nodes spreads out in logarithmically many steals instead of one task
+  // per node through the pool's queue. While running the last grain, it splits again whenever its
+  // deque is empty (lazy binary splitting, Tzannes et al., PPoPP 2010): with cheap nodes thieves
+  // still find work and nothing more is split, and a run of expensive nodes keeps being divided
+  // while other threads are idle instead of running serially on one.
+  template <class N>
+  static void evaluateStartRange(
+      dispenso::ConcurrentTaskSet& tasks,
+      const Node* const* nodes,
+      size_t lo,
+      size_t hi,
+      size_t grain,
+      float poolRecursiveLoadFactor) {
+    while (hi - lo > grain) {
+      const size_t mid = lo + (hi - lo) / 2;
+      tasks.schedule(
+          [&tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor]() {
+            evaluateStartRange<N>(tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor);
+          },
+          false,
+          poolRecursiveLoadFactor);
+      hi = mid;
+    }
+    for (size_t i = lo; i < hi; ++i) {
+      if (hi - i >= 2 && !tasks.hasLocalBacklog()) {
+        const size_t mid = i + 1 + (hi - i - 1) / 2;
+        tasks.schedule(
+            [&tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor]() {
+              evaluateStartRange<N>(tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor);
+            },
+            false,
+            poolRecursiveLoadFactor);
+        hi = mid;
+      }
+      evaluateNodeConcurrently(tasks, static_cast<const N*>(nodes[i]), poolRecursiveLoadFactor);
+    }
+  }
+
   // Graph evaluation inside a job region. A thread runs a node, then continues with one newly
   // ready dependent and spawns the others onto its deque, where idle participants steal them. Wide
   // fan-outs are split in halves first (the upper half spawned as one task), so a node with many

@@ -5,8 +5,10 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <numeric>
 #include <random>
+#include <vector>
 
 #include <dispenso/graph.h>
 #include <dispenso/graph_executor.h>
@@ -1186,6 +1188,75 @@ TEST(GraphJobRegionExecutor, ExceptionPropagates) {
   setAllNodesIncomplete(g);
   executor(dispenso::globalThreadPool(), g);
   EXPECT_EQ(result, 77);
+}
+#endif // __cpp_exceptions
+
+// A graph with many start nodes (a tree evaluated from its leaves, as graph_benchmark's big tree):
+// every node runs exactly once, and a dependent of them all runs after them, whether the executor
+// waits or the caller does.
+TEST(GraphConcurrentTaskSetExecutor, ManyStartNodes) {
+  static constexpr size_t kLeaves = 20000;
+  dispenso::Graph g;
+  std::vector<std::atomic<int>> runs(kLeaves);
+  std::atomic<int> sinkSawAll{0};
+  dispenso::Node& sink = g.addNode([&]() {
+    int all = 1;
+    for (auto& r : runs) {
+      all &= r.load(std::memory_order_relaxed) > 0;
+    }
+    sinkSawAll.fetch_add(all);
+  });
+  for (size_t i = 0; i < kLeaves; ++i) {
+    dispenso::Node& leaf = g.addNode([&runs, i]() { runs[i].fetch_add(1); });
+    sink.dependsOn(leaf);
+  }
+  dispenso::ConcurrentTaskSet tasks(dispenso::globalThreadPool());
+  dispenso::ConcurrentTaskSetExecutor executor;
+  for (int round = 0; round < 10; ++round) {
+    for (auto& r : runs) {
+      r.store(0);
+    }
+    sinkSawAll.store(0);
+    setAllNodesIncomplete(g);
+    const bool executorWaits = round % 2 == 0;
+    executor(tasks, g, executorWaits);
+    if (!executorWaits) {
+      tasks.wait();
+    }
+    for (auto& r : runs) {
+      ASSERT_EQ(r.load(), 1);
+    }
+    EXPECT_EQ(sinkSawAll.load(), 1);
+  }
+}
+
+#if defined(__cpp_exceptions)
+TEST(GraphExceptionSafety, ConcurrentTaskSetExecutor_ManyStartNodes) {
+  static constexpr size_t kLeaves = 20000;
+  dispenso::Graph g;
+  std::atomic<int> count{0};
+  for (size_t i = 0; i < kLeaves; ++i) {
+    g.addNode([&count, i]() {
+      if (i == kLeaves / 3) {
+        throw GraphTestException();
+      }
+      count.fetch_add(1);
+    });
+  }
+  dispenso::ConcurrentTaskSetExecutor executor;
+  for (int round = 0; round < 5; ++round) {
+    dispenso::ConcurrentTaskSet tasks(dispenso::globalThreadPool());
+    setAllNodesIncomplete(g);
+    EXPECT_THROW(executor(tasks, g), GraphTestException);
+  }
+  // The executor and pool are still usable.
+  dispenso::Graph ok;
+  int result = 0;
+  ok.addNode([&]() { result = 5; });
+  dispenso::ConcurrentTaskSet tasks(dispenso::globalThreadPool());
+  setAllNodesIncomplete(ok);
+  executor(tasks, ok);
+  EXPECT_EQ(result, 5);
 }
 #endif // __cpp_exceptions
 
