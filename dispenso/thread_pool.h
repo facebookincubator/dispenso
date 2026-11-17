@@ -426,6 +426,9 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // must be reduced accordingly for accurate load-shedding in schedule().
   static constexpr int kWorkBatchSize = 8;
 
+  // Checks of shouldRunInline per read of workRemaining_ while the pool is overloaded.
+  static constexpr uint32_t kInlineRecheck = 8;
+
   // Minimum searching threads (see searchingThreads) before a placed schedule or the wake chain
   // skips waking a sleeper. Higher = more aggressive waking; lower = trust searchers more.
   static constexpr int32_t kSpinnerWakeThreshold = 2;
@@ -695,10 +698,33 @@ DISPENSO_DLL_ACCESS void resizeGlobalThreadPool(size_t numThreads);
 // ----------------------------- Implementation details -------------------------------------
 
 DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
-  ssize_t curWork = workRemaining_.load(std::memory_order_relaxed);
+  // Run inline while the pool holds more queued work than its load factor. The work count is
+  // written by every enqueue and every finished task, so reading it on every schedule pulled its
+  // line from the threads updating it: half of all cycles with 111 threads scheduling tiny tasks
+  // (nested_pool). A check reads it once per kInlineRecheck checks on this thread; in between it
+  // uses the count this thread last read or got back from its own enqueue (forceEnqueue). The
+  // decision is a load proxy, not a correctness condition, so a count a few schedules old will do
+  // to queue a task; running one inline always rests on the latest count this thread has seen.
+  detail::PerThreadInfo& t = detail::PerPoolPerThreadInfo::current();
+  ssize_t curWork;
+  if (t.inlineAge > 0 && t.inlinePool == this) {
+    --t.inlineAge;
+    curWork = static_cast<ssize_t>(t.inlineSeen);
+  } else {
+    curWork = workRemaining_.load(std::memory_order_relaxed);
+    t.inlinePool = this;
+    t.inlineSeen = curWork;
+    t.inlineAge = kInlineRecheck - 1;
+  }
   ssize_t quickLoadFactor = 3 * numThreads_.load(std::memory_order_relaxed);
-  return (detail::PerPoolPerThreadInfo::isPoolRecursive(this) && curWork > quickLoadFactor) ||
+  bool overloaded = (t.pool == this && curWork > quickLoadFactor) ||
       (curWork > poolLoadFactor_.load(std::memory_order_relaxed));
+  if (overloaded) {
+    // The task now runs inline, for however long it takes, and the queue may drain meanwhile:
+    // read the count again next time instead of running more tasks inline on an old count.
+    t.inlineAge = 0;
+  }
+  return overloaded;
 }
 
 template <bool kPlaced, typename F>
@@ -707,7 +733,12 @@ inline void ThreadPool::forceEnqueue(F&& f, moodycamel::ProducerToken* token) {
     f();
     return;
   }
-  workRemaining_.fetch_add(1, std::memory_order_release);
+  const ssize_t queued = workRemaining_.fetch_add(1, std::memory_order_release) + 1;
+  // The count is fresh here: let this thread's next shouldRunInline check use it.
+  detail::PerThreadInfo& t = detail::PerPoolPerThreadInfo::current();
+  if (t.inlinePool == this) {
+    t.inlineSeen = queued;
+  }
   if (kPlaced) {
     scheduleImplPlaced({std::forward<F>(f)}, token);
   } else {

@@ -24,6 +24,12 @@ struct DISPENSO_CACHELINE_ALIGNED PerThreadInfo {
   int inlineDepth = 0;
   // Index into ThreadPool's per-thread ring array, or -1 if not a pool thread.
   int32_t ringIndex = -1;
+  // ThreadPool::shouldRunInline's view of inlinePool's queued work: the count this thread last
+  // read or got back from its own enqueue, reused for inlineAge more checks before reading the
+  // pool's shared count again.
+  int64_t inlineSeen = 0;
+  uint32_t inlineAge = 0;
+  const void* inlinePool = nullptr;
 };
 
 class ParForRecursion {
@@ -85,6 +91,11 @@ class PerPoolPerThreadInfo {
 
   static bool isPoolRecursive(void* pool) {
     return info().pool == pool;
+  }
+
+  // The calling thread's record, for callers that read several of its fields at once.
+  static PerThreadInfo& current() {
+    return info();
   }
 
   static ParForRecursion parForRecurse() {
