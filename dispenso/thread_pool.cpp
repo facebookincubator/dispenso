@@ -5,17 +5,93 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/thread_pool.h>
 
 #include <chrono>
+#include <memory>
 #include <new>
+#include <vector>
+
+#if defined(__linux__)
+#include <sched.h>
+#include <unistd.h>
+#endif // __linux__
 
 #if defined DISPENSO_DEBUG
 #include <iostream>
 #endif // DISPENSO_DEBUG
+
+// Pool threads are spread over the NUMA nodes the process may run on, each thread bound to the
+// CPUs of one node (free to move within it). Left alone, Linux starts new threads near their
+// creator and spreads them to other nodes only over most of a second; until then threads pile up
+// on shared CPUs, and a job's caller waits up to a scheduler tick for a participant that is
+// runnable but not running. Define DISPENSO_POOL_NUMA_SPREAD=0 to leave placement to the OS.
+#if !defined(DISPENSO_POOL_NUMA_SPREAD)
+#define DISPENSO_POOL_NUMA_SPREAD 1
+#endif // DISPENSO_POOL_NUMA_SPREAD
+
+namespace {
+using NodeSets = std::vector<dispenso::CpuSet>;
+
+// The CPUs of each NUMA node the process may run on (its affinity mask, so taskset and cgroup
+// limits hold), one set per node that has any. Empty when that is one node or fewer, or where
+// binding is not supported, so threads stay where the OS puts them. Read from the process, not the
+// creating thread, so a pool created from another pool's (bound) thread still spans every node.
+std::shared_ptr<const NodeSets> processNodeSets() {
+  auto sets = std::make_shared<NodeSets>();
+#if DISPENSO_POOL_NUMA_SPREAD && defined(__linux__)
+  const int32_t nodes = dispenso::CpuSet::totalNumaNodes();
+  if (nodes < 2) {
+    return sets;
+  }
+  cpu_set_t allowed;
+  CPU_ZERO(&allowed);
+  if (sched_getaffinity(getpid(), sizeof(allowed), &allowed) != 0) {
+    return sets;
+  }
+  for (int32_t node = 0; node < nodes; ++node) {
+    const dispenso::CpuSet& nodeSet = dispenso::CpuSet::node(node);
+    dispenso::CpuSet set;
+    for (int32_t c = 0; c < CPU_SETSIZE; ++c) {
+      if (CPU_ISSET(c, &allowed) && nodeSet.contains(c)) {
+        set.add(c);
+      }
+    }
+    if (set.count() > 0) {
+      sets->push_back(set);
+    }
+  }
+  if (sets->size() < 2) {
+    sets->clear();
+  }
+#endif // DISPENSO_POOL_NUMA_SPREAD && __linux__
+  return sets;
+}
+
+// Binds pool thread `ring` of `n` to its node: contiguous blocks of threads, sized by each node's
+// CPUs, so a wake group (consecutive threads) shares a node.
+void bindToNode(const NodeSets& sets, size_t ring, size_t n) {
+  if (sets.empty() || n == 0) {
+    return;
+  }
+  size_t total = 0;
+  for (const auto& set : sets) {
+    total += static_cast<size_t>(set.count());
+  }
+  size_t cumulative = 0;
+  for (const auto& set : sets) {
+    cumulative += static_cast<size_t>(set.count());
+    if (ring < n * cumulative / total || &set == &sets.back()) {
+      set.bindCurrentThread();
+      return;
+    }
+  }
+}
+} // namespace
 
 namespace dispenso {
 
@@ -164,17 +240,22 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
   // All threads start as "not working" — they haven't entered their work loops yet.
   numNotWorking_.store(static_cast<int32_t>(adjustedN), std::memory_order_relaxed);
 
+  const std::shared_ptr<const NodeSets> nodeSets = processNodeSets();
   for (size_t i = 0; i < adjustedN; ++i) {
     threads_.emplace_back();
     int32_t ringIdx = static_cast<int32_t>(i);
     if (enableEpochWaiter_) {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopWake(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopWake(back, ringIdx);
+          }));
     } else {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopPoll(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopPoll(back, ringIdx);
+          }));
     }
   }
 }
@@ -846,17 +927,22 @@ void ThreadPool::resizeLocked(ssize_t sn) {
 
   // Start new threads (after counter setup so a thread that immediately finds
   // work can safely decrement numNotWorking_ without being overwritten).
+  const std::shared_ptr<const NodeSets> nodeSets = processNodeSets();
   for (size_t i = 0; i < n; ++i) {
     threads_.emplace_back();
     int32_t ringIdx = static_cast<int32_t>(i);
     if (enableEpochWaiter_.load(std::memory_order_acquire)) {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopWake(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopWake(back, ringIdx);
+          }));
     } else {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopPoll(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopPoll(back, ringIdx);
+          }));
     }
   }
 
