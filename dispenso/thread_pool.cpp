@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/thread_pool.h>
@@ -142,6 +143,9 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       fj_(new(fjPages_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
+  // The machine's topology, read once per process (from sysfs on Linux, thousands of reads on a
+  // large machine): here rather than in the first job that needs it.
+  (void)detail::adaptTopology();
 #if defined DISPENSO_DEBUG
   assert(poolLoadMultiplier > 0);
 #endif // DISPENSO_DEBUG
