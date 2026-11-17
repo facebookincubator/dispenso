@@ -252,3 +252,40 @@ TEST(JobRegion, ShortRegionsFromManyThreadsWithLateTokens) {
   }
   EXPECT_EQ(wrong.load(), 0);
 }
+
+#if defined(__cpp_exceptions)
+TEST(JobRegion, OversubscribedShortRegionsWithExceptions) {
+  // More launching threads than cores, so threads that joined a region are often descheduled on
+  // their way out while its caller returns and starts the next one; some regions throw.
+  dispenso::ThreadPool pool(16);
+  const int numLaunchers = static_cast<int>(std::thread::hardware_concurrency()) + 8;
+  std::vector<std::thread> threads;
+  std::atomic<int> wrong(0);
+  for (int t = 0; t < numLaunchers; ++t) {
+    threads.emplace_back([&, t]() {
+      for (int rep = 0; rep < 100; ++rep) {
+        const bool fail = (rep + t) % 7 == 0;
+        std::atomic<int64_t> nodes(0);
+        bool caught = false;
+        try {
+          dispenso::detail::jobRegion(pool, [&]() {
+            spawnTree(nodes, 6);
+            if (fail) {
+              dispenso::detail::jobSpawn([]() { throw std::runtime_error("spawned"); });
+            }
+          });
+        } catch (const std::runtime_error&) {
+          caught = true;
+        }
+        if (caught != fail || nodes.load() != (int64_t{1} << 7) - 1) {
+          wrong.fetch_add(1);
+        }
+      }
+    });
+  }
+  for (auto& th : threads) {
+    th.join();
+  }
+  EXPECT_EQ(wrong.load(), 0);
+}
+#endif // __cpp_exceptions
