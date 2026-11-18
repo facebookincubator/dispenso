@@ -24,6 +24,13 @@
 // line other threads write; the set's waiter sums them (see ConcurrentTaskSet::outstandingAll).
 // See docs/development/proposals/work_stealing_jobs.md.
 //
+// TaskSet uses one job per pool instead (ThreadPool::sharedWsJob), shared by every TaskSet on it:
+// a TaskSet is cheap to make and has one owner thread, so it gets no job of its own. Its tasks
+// count in the set (pushed by the owner, finished with a plain store on the owner's thread and an
+// atomic add elsewhere); a set's wait pops its owner's deque only down to the set's first push, so
+// it never runs work of the sets enclosing it, and a task's drain runs only what that task pushed.
+// Idle pool threads find the work through the job's hint rather than tokens (see WsJob::hint).
+//
 // Memory: one block from the job descriptor cache (jd_cache.h): the header on a page of its own,
 // then from a page boundary the records, kDestructiveInterferenceSize apart.
 
@@ -43,7 +50,36 @@
 #include <dispenso/small_buffer_allocator.h>
 
 namespace dispenso {
+class ThreadPool;
 namespace detail {
+
+struct WsJob;
+// TaskSet's pool-wide work-stealing job (ThreadPool::sharedWsJob): helpers in task_set.cpp.
+// The calling thread's deque position in the shared job (INT64_MAX off the pool: nothing to pop).
+DISPENSO_DLL_ACCESS int64_t wsBottom(ThreadPool& pool, WsJob* ws);
+// Runs what this thread pushed onto its deque since position `mark` (wsBottom when a task
+// started), newest first: exactly that task's pushes, never older work below them.
+DISPENSO_DLL_ACCESS void wsDrainShared(ThreadPool& pool, WsJob* ws, int64_t mark);
+// For waiters: runs this thread's deque down to its pop floor, then steals from other threads'
+// deques (never its own: its oldest entries belong to the sets enclosing the wait) with a few
+// probes per try, until nothing is found. Deques holding fewer than minSize tasks are left to
+// their owners. Returns whether it ran anything.
+DISPENSO_DLL_ACCESS bool wsHelpShared(ThreadPool& pool, WsJob* ws, size_t minSize);
+// For idle pool threads and fork-join waiters: while the job's hint is set, runs work found as
+// wsHelpShared does; when none is found, clears the hint exactly (see WsJob::hint). Returns
+// whether it ran anything.
+// atTopLevel: the caller runs no task (a pool thread back in its loop), so it may pop its own
+// deque too, which a waiter inside a task must not (its oldest entries enclose the wait).
+DISPENSO_DLL_ACCESS bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel = false);
+// Steals and runs every task left in the job's deques; for a pool stopping or resizing, once its
+// threads have stopped.
+DISPENSO_DLL_ACCESS void wsMopUp(WsJob* ws);
+// After a push onto the shared job: sets its hint if clear and wakes one sleeping pool thread.
+DISPENSO_DLL_ACCESS void wsNoteSharedPush(ThreadPool& pool, WsJob* ws);
+// This thread's pop floor in the shared job: pops of its own deque (waits, drains) stop at this
+// deque position. A waiting TaskSet raises it to the position its first push wrote, so a nested
+// wait never runs tasks of the sets enclosing it. INT64_MIN: no floor.
+DISPENSO_DLL_ACCESS int64_t& wsPopFloor();
 
 // A task in a deque: a packaged task of the set, allocated from the small-buffer caches.
 struct WsTask {
@@ -166,6 +202,12 @@ struct WsJob {
   // Steal tokens queued and not yet started (not those running: a thief busy with a long task must
   // not stop pushes from inviting idle threads). Written once per token, not per task.
   alignas(kDestructiveInterferenceSize) std::atomic<int32_t> tokens{0};
+  // TaskSet's pool-wide job (ThreadPool::sharedWsJob) is found by idle pool threads directly, not
+  // by tokens. A push sets this when it is clear (a plain store, so pushes rarely write it); an
+  // idle thread whose probes find nothing clears it. Only a hint: every deque is drained by its
+  // owner (after the task that pushed, or in its wait), so a lost hint delays work but strands
+  // none.
+  alignas(kDestructiveInterferenceSize) std::atomic<bool> hint{false};
 
   void notePushed(size_t ring) {
     std::atomic<int64_t>& c = records[ring].pushed;
@@ -214,13 +256,30 @@ struct WsJob {
     return records[ring].deque.try_pop(t) ? t : nullptr;
   }
 
+  // popOwn, only while the deque holds tasks pushed at or above position floor.
+  WsTask* popOwnAbove(size_t ring, int64_t floor) {
+    if (records[ring].deque.bottomIndex() <= floor) {
+      return nullptr;
+    }
+    return popOwn(ring);
+  }
+
   // Takes the oldest task of some other deque, starting the scan at `from` (spread by the caller),
   // skipping deques that hold fewer than minSize tasks. Sets moreLeft if the victim still had work
   // after the steal.
-  WsTask* steal(size_t from, bool& moreLeft, size_t minSize = 1) {
-    for (size_t i = 0; i < numRecords; ++i) {
+  WsTask* steal(
+      size_t from,
+      bool& moreLeft,
+      size_t minSize = 1,
+      size_t maxProbes = ~size_t{0},
+      size_t skip = ~size_t{0}) {
+    const size_t probes = maxProbes < numRecords ? maxProbes : numRecords;
+    for (size_t i = 0; i < probes; ++i) {
       size_t v = from + i;
       v = v >= numRecords ? v - numRecords : v;
+      if (v == skip) {
+        continue;
+      }
       WsTask* t;
       if (minSize > 1 && records[v].deque.size() < minSize) {
         continue;

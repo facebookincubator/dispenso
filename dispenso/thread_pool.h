@@ -23,6 +23,7 @@
 #include <iterator>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <moodycamel/concurrentqueue.h>
 
@@ -59,6 +60,7 @@ T* consumeLoad(std::atomic<T*>& ptr) {
 
 namespace detail {
 struct ForkJoinAccess;
+struct WsJob;
 template <typename Result>
 class FutureBase;
 template <typename Result>
@@ -474,6 +476,20 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 
   alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> workRemaining_{0};
 
+  // The work-stealing job task sets share, made on first use and
+  // destroyed with the pool (steal tokens queued on the pool hold it until the queue drains).
+  detail::WsJob* sharedWsJob() {
+    detail::WsJob* job = sharedWs_.load(std::memory_order_acquire);
+    return DISPENSO_EXPECT(job != nullptr, true) ? job : makeSharedWsJob();
+  }
+  DISPENSO_DLL_ACCESS detail::WsJob* makeSharedWsJob();
+  // Read on every TaskSet schedule from a pool thread: on a line of its own, not beside
+  // workRemaining_, which every enqueue and finished task writes.
+  alignas(kDestructiveInterferenceSize) std::atomic<detail::WsJob*> sharedWs_{nullptr};
+  char sharedWsPad_[kDestructiveInterferenceSize - sizeof(std::atomic<detail::WsJob*>)];
+  // Shared jobs replaced by a resize, freed with the pool (under threadsMutex_).
+  std::vector<detail::WsJob*> retiredWs_;
+
   // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
   static constexpr size_t kForkJoinPoolWorkInterval = 256;
 
@@ -632,6 +648,31 @@ namespace detail {
 // Internal, not public API: dispenso's algorithms (and tests) reach the pool's fork-join job
 // primitive through here. See ThreadPool::tryForkJoin.
 struct ForkJoinAccess {
+  // Queues f on the pool's placed path (proactive wake), never inline.
+  template <typename F>
+  static void scheduleQueuedPlaced(ThreadPool& pool, F&& f) {
+    pool.schedulePlaced(std::forward<F>(f), ForceQueuingTag());
+  }
+  // Whether every pool thread is running a task (none searching or
+  // asleep), so work pushed for thieves would wait for its owner anyway. numNotWorking_ changes
+  // only when a thread starts or stops working, rarely while all of them work, so this read is
+  // cheap.
+  static bool allThreadsWorking(const ThreadPool& pool) {
+    return pool.numNotWorking_.load(std::memory_order_relaxed) <= 0;
+  }
+  // Wakes one sleeping pool thread when few are left searching for work,
+  // as a placed schedule does (searching threads will find the work themselves; waking one per
+  // push made threads wake, find nothing, and park again: 230x the context switches).
+  static void wakeOneSleeper(ThreadPool& pool) {
+    auto* ws = consumeLoad(pool.wakeState_);
+    if (ws == nullptr || !pool.enableEpochWaiter_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const int32_t sleeping = ws->totalSleeping();
+    if (sleeping > 0 && pool.searchingThreads(*ws, sleeping) < ThreadPool::kSpinnerWakeThreshold) {
+      ws->claimAndWakeOne();
+    }
+  }
   // How many fork-join jobs a pool can have open at once.
   static constexpr size_t kJobSlots = ThreadPool::kForkJoinSlots;
   // Runs job as a fork-join job on pool (see ThreadPool::tryForkJoin).

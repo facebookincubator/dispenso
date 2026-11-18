@@ -101,6 +101,9 @@ class ParentTaskSetScope {
 struct alignas(kDestructiveInterferenceSize) TaskSetCounters {
   std::atomic<ssize_t> pushed{0};
   mutable std::atomic<ssize_t> doneSeen{0};
+  // A TaskSet's tasks finished on its owner's thread, counted by the owner
+  // alone with plain stores; only tasks other threads finish take a read-modify-write (completed).
+  std::atomic<ssize_t> ownDone{0};
   alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> completed{0};
 };
 
@@ -240,14 +243,23 @@ class TaskSetBase {
   // task pushed so far has finished, even with concurrent producers; the acquire makes the
   // finished tasks' effects visible. Waiters poll this, so it writes nothing.
   ssize_t outstanding() const {
-    ssize_t done = counters_->completed.load(std::memory_order_acquire);
+    ssize_t done = counters_->completed.load(std::memory_order_acquire) +
+        counters_->ownDone.load(std::memory_order_acquire);
     return counters_->pushed.load(std::memory_order_acquire) - done;
+  }
+
+  // Counts one of this set's tasks as finished on its owner's thread (see
+  // TaskSetCounters::ownDone).
+  void noteOwnCompleted() {
+    counters_->ownDone.store(
+        counters_->ownDone.load(std::memory_order_relaxed) + 1, std::memory_order_release);
   }
 
   // outstanding() for producers deciding whether to run inline: also remembers the completions
   // read in doneSeen (when they moved) for outstandingAtMost().
   ssize_t refreshOutstanding() const {
-    ssize_t done = counters_->completed.load(std::memory_order_acquire);
+    ssize_t done = counters_->completed.load(std::memory_order_acquire) +
+        counters_->ownDone.load(std::memory_order_acquire);
     // Completions only grow, so a stale (smaller) value stored by a racing producer is still a
     // lower bound.
     if (counters_->doneSeen.load(std::memory_order_relaxed) != done) {

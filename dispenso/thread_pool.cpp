@@ -9,6 +9,7 @@
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/detail/timestamp.h>
+#include <dispenso/detail/ws_job.h>
 #include <dispenso/thread_pool.h>
 
 #include <chrono>
@@ -409,6 +410,16 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       continue;
     }
 
+    // Steal from the task sets' shared job while its hint says it may
+    // hold work; clear the hint when a round of probes finds none.
+    if (detail::WsJob* sws = sharedWs_.load(std::memory_order_acquire)) {
+      if (detail::wsIdleShared(*this, sws, /*atTopLevel=*/true)) {
+        markWorkDone(isWorking);
+        failCount = 0;
+        continue;
+      }
+    }
+
     ++failCount;
 
     if (failCount < kSpinCheckInterval) {
@@ -569,6 +580,12 @@ struct ThreadPool::ForkJoinPolicy {
       if (pool.workRemaining_.load(std::memory_order_relaxed) > 0 &&
           (pool.tryExecuteNext() || pool.tryExecuteNextFromRings(startRing))) {
         return;
+      }
+      // Task sets' work on the shared job's deques.
+      if (detail::WsJob* sws = pool.sharedWs_.load(std::memory_order_acquire)) {
+        if (detail::wsIdleShared(pool, sws)) {
+          return;
+        }
       }
       // Take unclaimed slots of other open shared jobs: a nested job our own job's slots wait on
       // may have no free pool thread to run it otherwise.
@@ -900,6 +917,14 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     }
   }
 
+  // Run what the stopped threads' deques still hold (a set handed to a
+  // thread outside the pool for its wait, say), and retire the task sets' shared job rather than
+  // free it, since a wait in flight may hold it; the next push makes one for the new size.
+  if (detail::WsJob* job = sharedWs_.exchange(nullptr, std::memory_order_acq_rel)) {
+    detail::wsMopUp(job);
+    retiredWs_.push_back(job);
+  }
+
   // Rebuild infrastructure for new size — no lock needed.
   // Pool threads are stopped. External schedule() calls use atomic loads
   // and ConcurrentObjectArena (stable pointers) — safe to race.
@@ -954,6 +979,19 @@ void ThreadPool::resizeLocked(ssize_t sn) {
   }
 }
 
+detail::WsJob* ThreadPool::makeSharedWsJob() {
+  detail::WsJob* job = sharedWs_.load(std::memory_order_acquire);
+  if (job == nullptr) {
+    detail::WsJob* made = detail::WsJob::create(static_cast<size_t>(numThreads()));
+    if (sharedWs_.compare_exchange_strong(job, made, std::memory_order_acq_rel)) {
+      job = made;
+    } else {
+      detail::WsJob::destroy(made);
+    }
+  }
+  return job;
+}
+
 ThreadPool::~ThreadPool() {
 #if defined DISPENSO_DEBUG
   assert(outstandingTaskSets_.load(std::memory_order_acquire) == 0);
@@ -988,6 +1026,18 @@ ThreadPool::~ThreadPool() {
 
   // Drain central queue
   while (tryExecuteNext()) {
+  }
+
+  // Task sets must not outlive their pool, and each waits for its tasks before it goes, so the
+  // shared job's deques are empty here; tasks left in them belong to a set still alive, which is
+  // undefined behavior (they would never run).
+  if (detail::WsJob* job = sharedWs_.load(std::memory_order_acquire)) {
+    assert(!job->anyWork() && "a TaskSet outlived its ThreadPool");
+    detail::WsJob::destroy(job);
+  }
+  for (detail::WsJob* job : retiredWs_) {
+    assert(!job->anyWork() && "a TaskSet outlived its ThreadPool");
+    detail::WsJob::destroy(job);
   }
 
   // Drain all rings in the arena (including shadow entries)

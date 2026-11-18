@@ -115,7 +115,7 @@ class TaskSet : public TaskSetBase {
     }
     if (outstandingOver(taskSetLoadFactor_)) {
       f();
-    } else {
+    } else if (!spawnShared(f)) {
       pool_.schedule(token(), packageTask<true>(std::forward<F>(f)));
     }
   }
@@ -188,6 +188,7 @@ class TaskSet : public TaskSetBase {
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
     if (outstanding() == 0 && !hasException()) {
+      wsMark_ = kNoMark;
       return takeCanceled();
     }
     return waitSlow();
@@ -243,6 +244,88 @@ class TaskSet : public TaskSetBase {
       moodycamel::ConcurrentQueue<OnceFunction>& pool);
 
   DISPENSO_DLL_ACCESS bool waitSlow();
+
+  // On a pool thread, pushes f onto the thread's deque in the pool's shared work-stealing job (or
+  // runs it inline once 16 of the thread's pushes are still waiting there), instead of the pool's
+  // queue. Returns false (f untouched) elsewhere.
+  template <typename F>
+  bool spawnShared(F& f) {
+    const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+    if (ring < 0 || (wsMark_ != kNoMark && wsMarkRing_ != ring)) {
+      return false;
+    }
+    detail::WsJob* ws = pool_.sharedWsJob();
+    const size_t r = static_cast<size_t>(ring);
+    if (r >= ws->numRecords) {
+      return false;
+    }
+    // Inline when this thread's earlier pushes still wait (nobody needed them): 16 of them, or 2
+    // while work is already advertised to idle threads (the job's hint is set) and none has taken
+    // it, so no thread is hungry. Local signals only: the pool's shared count stays unread.
+    // Also inline while every pool thread is busy: nobody could take the task before we do.
+    const size_t waiting = ws->record(r).deque.size();
+    if ((waiting >= detail::WsJob::kSpawnLimit ||
+         (waiting >= 2 && ws->hint.load(std::memory_order_relaxed)) ||
+         detail::ForkJoinAccess::allThreadsWorking(pool_)) &&
+        detail::PerPoolPerThreadInfo::canInlineSchedule()) {
+      detail::InlineDepthGuard depthGuard;
+      f();
+      return true;
+    }
+    // A full deque: the task goes to the pool's queue instead (the caller's queue path).
+    auto& deque = ws->record(r).deque;
+    if (deque.size() >= detail::WsRecord::kDequeCapacity) {
+      return false;
+    }
+    // The set's tasks start at this position of its owner's deque: its wait pops no lower.
+    // Run as the set's tasks are (this set as the thread's parent, skipped once canceled,
+    // exceptions captured for wait()); counted finished with a plain store on the owner's thread
+    // and an atomic add elsewhere; then its thread runs what the task pushed meanwhile.
+    auto task = [this, ws, ring, f = std::move(f)]() mutable {
+      ThreadPool* pool = &pool_;
+      // Where the running thread's deque stands now: the drain below runs only what f pushes.
+      const int64_t mark = detail::wsBottom(*pool, ws);
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
+#if defined(__cpp_exceptions)
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
+#else
+          f();
+#endif // __cpp_exceptions
+        }
+      }
+      if (detail::PerPoolPerThreadInfo::ringIndex(pool) == ring) {
+        noteOwnCompleted();
+      } else {
+        noteCompleted();
+      }
+      detail::wsDrainShared(*pool, ws, mark);
+    };
+    using Task = detail::WsTaskOf<decltype(task)>;
+    detail::WsTask* t = Task::make(std::move(task));
+    if (wsMark_ == kNoMark) {
+      wsMark_ = deque.bottomIndex();
+      wsMarkRing_ = ring;
+    }
+    notePushed<true>(1);
+    // Cannot fail: only this thread pushes, and the deque had room.
+    ws->push(r, t);
+    // Idle pool threads find it through the job's hint (see WsJob::hint).
+    detail::wsNoteSharedPush(pool_, ws);
+    return true;
+  }
+
+  static constexpr int64_t kNoMark = INT64_MIN;
+  // The owner deque position of this set's first push since its last
+  // wait (kNoMark: none).
+  int64_t wsMark_ = kNoMark;
+  // Before the next wait, only this deque can use the single-writer completion count.
+  int32_t wsMarkRing_ = -1;
 
   // The producer token for this set's tasks in the pool's queue, made the first time a task is
   // scheduled: making one walks the queue's producer list, and a set whose work all runs as a
