@@ -97,6 +97,12 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   while guaranteeing every slot is eventually probed; kAdaptive's last-resort steals use it.
   Status: **adopted**.
 
+- **Weyl sequence probes with multiply-shift range reduction.** Victims chosen by adding the 32-bit
+  golden ratio to a per-thread state (a Weyl sequence: one add, evenly spread high bits) and mapping
+  it onto the slot count with D. Lemire, *Fast Random Integer Generation in an Interval*, ACM
+  TOMACS 2019 (high half of a 32x32-bit product, no division). Took: `detail/weyl_probe.h`, used by
+  job regions' and the shared TaskSet job's thieves. Status: **adopted**.
+
 - **Heartbeat scheduling.** U. A. Acar, A. Charguéraud, A. Guatto, M. Rainey, F. Sieczkowski.
   *Heartbeat Scheduling: Provable Efficiency for Nested Parallelism.* PLDI 2018; follow-ups TPAL
   (PLDI 2021), POPL 2024, ASPLOS 2024. Took: nothing yet (full heartbeat needs compiler or

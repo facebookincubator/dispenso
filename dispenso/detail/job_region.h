@@ -54,6 +54,7 @@
 #include <dispenso/detail/epoch_waiter.h>
 #include <dispenso/detail/jd_cache.h>
 #include <dispenso/detail/mapped_pages.h>
+#include <dispenso/detail/weyl_probe.h>
 #include <dispenso/platform.h>
 #include <dispenso/small_buffer_allocator.h>
 #include <dispenso/thread_pool.h>
@@ -170,7 +171,7 @@ struct RegionContext {
   RegionTask* current = nullptr;
   int32_t leaf = 0;
   int64_t lastVictim = -1;
-  uint32_t probe = 0;
+  WeylProbe probe;
 };
 inline RegionContext& regionContext() {
   static DISPENSO_THREAD_LOCAL RegionContext c;
@@ -484,9 +485,7 @@ struct RegionJob : JobDescriptor {
       }
     }
     for (int p = 0; p < kProbes; ++p) {
-      ctx.probe += 0x9E3779B9u;
-      const size_t v = static_cast<size_t>((static_cast<uint64_t>(ctx.probe) * numSlots) >> 32);
-      if (stealFrom(ctx, v)) {
+      if (stealFrom(ctx, ctx.probe.next(numSlots))) {
         return true;
       }
     }
@@ -605,7 +604,7 @@ struct RegionJob : JobDescriptor {
     ctx.me = me;
     ctx.current = nullptr;
     ctx.lastVictim = -1;
-    ctx.probe = static_cast<uint32_t>(rec) * 0x9E3779B9u;
+    ctx.probe = WeylProbe(static_cast<uint32_t>(rec));
     if (me->listedGen != job.gen) {
       me->listedGen = job.gen;
       ctx.leaf = job.registerSlot(rec);
