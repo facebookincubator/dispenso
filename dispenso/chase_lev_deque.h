@@ -136,6 +136,16 @@ class ChaseLevDeque {
   // ---------------------------------------------------------------------------
 
   /**
+   * @brief The position the next push writes (owner-only). Positions grow by one per push and
+   *        shrink by one per successful pop; steals never change it. A scheduler can record it
+   *        before pushing a group of elements and later pop only while it is above that mark, so
+   *        it never pops elements pushed before the group.
+   */
+  int64_t bottomIndex() const {
+    return bottom_.load(std::memory_order_relaxed);
+  }
+
+  /**
    * @brief Pushes an element onto the bottom of the deque (owner-only).
    *
    * @param item Element to push.

@@ -54,6 +54,33 @@ TEST(ChaseLevDeque, PushAndStealSingle) {
   EXPECT_TRUE(deque.empty());
 }
 
+// bottomIndex() grows by one per push and shrinks by one per pop; steals leave it alone. So a mark
+// taken before a group of pushes bounds the owner's pops to that group.
+TEST(ChaseLevDeque, BottomIndexMarksPushesNotSteals) {
+  dispenso::ChaseLevDeque<int> deque;
+  const int64_t start = deque.bottomIndex();
+  EXPECT_TRUE(deque.try_push(1));
+  EXPECT_TRUE(deque.try_push(2));
+  const int64_t mark = deque.bottomIndex();
+  EXPECT_EQ(mark, start + 2);
+  EXPECT_TRUE(deque.try_push(3));
+  EXPECT_TRUE(deque.try_push(4));
+  EXPECT_EQ(deque.bottomIndex(), mark + 2);
+  int v = 0;
+  EXPECT_TRUE(deque.try_steal(v));
+  EXPECT_EQ(v, 1);
+  EXPECT_EQ(deque.bottomIndex(), mark + 2);
+  // Pop while above the mark: exactly the two pushed after it, newest first.
+  std::vector<int> popped;
+  while (deque.bottomIndex() > mark && deque.try_pop(v)) {
+    popped.push_back(v);
+  }
+  EXPECT_EQ(popped, (std::vector<int>{4, 3}));
+  EXPECT_EQ(deque.bottomIndex(), mark);
+  EXPECT_TRUE(deque.try_pop(v));
+  EXPECT_EQ(v, 2);
+}
+
 TEST(ChaseLevDeque, PopFromEmpty) {
   ChaseLevDeque<int, 8> deque;
   int v = 999;
