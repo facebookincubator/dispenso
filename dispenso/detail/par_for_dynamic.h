@@ -209,7 +209,10 @@ void parallel_for_dynamicImpl(
   auto worker = [start, end, &index, f, chunkSize, numChunks, exitAction](auto& s) {
     auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
     while (true) {
-      auto cur = index.fetch_add(1, std::memory_order_relaxed);
+      // acq_rel: index doubles as the exit count, and the worker that takes lastExit may free it
+      // (see parallel_for_dynamicNoWaitDispatch), so every other worker's last add must happen
+      // before that.
+      auto cur = index.fetch_add(1, std::memory_order_acq_rel);
       if (cur >= numChunks) {
         exitAction(cur);
         break;
