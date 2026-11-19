@@ -1,6 +1,7 @@
 Unreleased
 
 ### Bug fixes
+* `ChaseLevDeque` no longer has a data race between a thief's tentative read of a slot and the owner overwriting that slot after the deque wraps around. The thief discarded what it read once its claim failed, but the overlapping plain reads and writes were undefined behavior that ThreadSanitizer suppressions hid. Slots are now read and written as relaxed atomic words, as in Lê et al., *Correct and Efficient Work-Stealing for Weak Memory Models* (PPoPP 2013), and the owner's stores of `bottom` in a pop are release stores.
 * Non-waiting `parallel_for` over explicit chunks (`wait = false`) no longer races with freeing its shared chunk index. The worker that finished last freed the index while other workers' final increments of it were not ordered before the free; ThreadSanitizer reported it when the small-buffer allocator is compiled out. The increments now synchronize with the free.
 * Future continuations no longer leak small buffers. Each `then()` allocates its chain record from the 32-byte pool (16 bytes on 32-bit targets) but returned it to the pool for pointer-sized blocks, so every continuation permanently took a block of its class.
 * `dispenso/utils/graph_dot.h` can now be included more than once and on its own: it gained an include guard and includes the standard headers it uses. Its undocumented helper `getName` moved from a global `namespace detail` to `dispenso::detail`, so it can no longer collide with a user's own `detail` namespace.
