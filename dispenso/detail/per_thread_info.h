@@ -65,6 +65,15 @@ class ParForRecursionSuspend {
   int saved_;
 };
 
+// This module's pointer to the calling thread's PerThreadInfo (see DISPENSO_MODULE_TLS): the
+// scheduler reads the record on every schedule and around every inline task.
+template <int kUnused = 0>
+struct DISPENSO_MODULE_LOCAL PerThreadInfoSlot {
+  static DISPENSO_MODULE_TLS PerThreadInfo* info;
+};
+template <int kUnused>
+DISPENSO_MODULE_TLS PerThreadInfo* PerThreadInfoSlot<kUnused>::info = nullptr;
+
 class PerPoolPerThreadInfo {
  public:
   static void registerPool(void* pool, void* producer, int32_t ringIndex = -1) {
@@ -106,14 +115,25 @@ class PerPoolPerThreadInfo {
     return info().parForRecursionLevel;
   }
 
-  DISPENSO_DLL_ACCESS static int& inlineDepth();
+  static int& inlineDepth() {
+    return info().inlineDepth;
+  }
 
   static bool canInlineSchedule() {
     return inlineDepth() < kMaxInlineDepth;
   }
 
  private:
-  DISPENSO_DLL_ACCESS static PerThreadInfo& info();
+  static PerThreadInfo& info() {
+    PerThreadInfo* i = PerThreadInfoSlot<>::info;
+    if (DISPENSO_EXPECT(i == nullptr, false)) {
+      i = &infoImpl();
+      PerThreadInfoSlot<>::info = i;
+    }
+    return *i;
+  }
+  // The calling thread's record, which the library owns (one per thread across all modules).
+  DISPENSO_DLL_ACCESS static PerThreadInfo& infoImpl();
 };
 
 struct InlineDepthGuard {

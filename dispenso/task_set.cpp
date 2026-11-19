@@ -94,7 +94,7 @@ void releaseTaskSetCounters(TaskSetCounters* counters) {
   freeCounterPage(counters);
 }
 
-ThreadTaskStack& threadTaskStack() {
+ThreadTaskStack& threadTaskStackImpl() {
   return g_taskStack;
 }
 

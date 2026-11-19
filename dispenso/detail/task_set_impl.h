@@ -68,7 +68,25 @@ struct ThreadTaskStack {
     ++size;
   }
 };
-DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStack();
+// The calling thread's stack, which the library owns.
+DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStackImpl();
+
+// This module's pointer to it (see DISPENSO_MODULE_TLS): it is read around every task.
+template <int kUnused = 0>
+struct DISPENSO_MODULE_LOCAL ThreadTaskStackSlot {
+  static DISPENSO_MODULE_TLS ThreadTaskStack* stack;
+};
+template <int kUnused>
+DISPENSO_MODULE_TLS ThreadTaskStack* ThreadTaskStackSlot<kUnused>::stack = nullptr;
+
+inline ThreadTaskStack& threadTaskStack() {
+  ThreadTaskStack* s = ThreadTaskStackSlot<>::stack;
+  if (DISPENSO_EXPECT(s == nullptr, false)) {
+    s = &threadTaskStackImpl();
+    ThreadTaskStackSlot<>::stack = s;
+  }
+  return *s;
+}
 
 // Makes a task set the thread's current parent for the scope, unless it already is (a set
 // running its own tasks recursively). One thread-local lookup for the push, the check and the

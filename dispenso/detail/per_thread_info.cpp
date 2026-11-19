@@ -13,12 +13,8 @@ namespace detail {
 namespace {
 DISPENSO_THREAD_LOCAL PerThreadInfo g_perThreadInfo;
 }
-PerThreadInfo& PerPoolPerThreadInfo::info() {
+PerThreadInfo& PerPoolPerThreadInfo::infoImpl() {
   return g_perThreadInfo;
-}
-
-int& PerPoolPerThreadInfo::inlineDepth() {
-  return g_perThreadInfo.inlineDepth;
 }
 
 } // namespace detail

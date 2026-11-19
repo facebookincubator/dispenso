@@ -230,6 +230,38 @@ constexpr size_t kDestructiveInterferenceSize = kCacheLineSize;
 #error Supply lightweight thread-locals for this compiler.  Can define to thread_local if lightweight not available
 #endif
 
+/**
+ * @def DISPENSO_MODULE_LOCAL
+ * @brief Gives a type one instance per module (executable or shared library) rather than one
+ * merged across modules at load time: hidden visibility on ELF and Mach-O; nothing on Windows,
+ * where each DLL has its own anyway.
+ *
+ * @def DISPENSO_MODULE_TLS
+ * @brief Declares a thread-local slot of the calling module (see DISPENSO_MODULE_LOCAL), for
+ * header code that keeps a pointer to a per-thread record the library owns: it fetches the
+ * pointer from the library once per thread and then reads the slot, so a hot path does not call
+ * into the library (each call is an indirect branch from a shared library, which mispredicts under
+ * indirect-branch mitigations) nor through __tls_get_addr. Where safe (see
+ * DISPENSO_HAS_INITIAL_EXEC_TLS) it uses the initial-exec model, an offset from the thread pointer;
+ * a slot is one pointer, well within the static TLS reserved for dlopen()ed libraries.
+ **/
+#if defined(_WIN32)
+// Thread-locals are never shared between DLLs, so each module has its own slot.
+#define DISPENSO_MODULE_LOCAL
+#define DISPENSO_MODULE_TLS DISPENSO_THREAD_LOCAL
+#else
+// Hidden: one slot per module (not merged across shared objects at load time), so every access is
+// to the module's own variable. Where it is known to be safe (see DISPENSO_HAS_INITIAL_EXEC_TLS),
+// initial-exec makes each access an offset from the thread pointer rather than a call; the slot
+// is one pointer, well within the static TLS reserved for dlopen()ed libraries.
+#define DISPENSO_MODULE_LOCAL __attribute__((visibility("hidden")))
+#if DISPENSO_HAS_INITIAL_EXEC_TLS
+#define DISPENSO_MODULE_TLS __thread __attribute__((tls_model("initial-exec")))
+#else
+#define DISPENSO_MODULE_TLS DISPENSO_THREAD_LOCAL
+#endif
+#endif
+
 #if (defined(__GNUC__) || defined(__clang__))
 #define DISPENSO_EXPECT(a, b) __builtin_expect(a, b)
 #else
