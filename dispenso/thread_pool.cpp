@@ -255,6 +255,21 @@ inline bool ThreadPool::PerThreadData::running() {
   return running_.load(std::memory_order_acquire);
 }
 
+namespace {
+// The machine's topology is read once per process (from sysfs on Linux: about 850 file reads and
+// 8-15 ms on a two-socket 112-thread Xeon). The first pool's first thread reads it while the
+// constructor starts the other threads, and the constructor then waits for the read, so that a
+// constructed pool is ready: a 111-thread pool constructs in 20 ms (15 ms without the read, 30 ms
+// reading it before starting the threads). Left to the first thread alone, the read delayed the
+// first task by that much when the thread was the pool's only one (12 ms on 2 CPUs,
+// TimedTaskTest.RunDetach).
+void readTopologyOnFirstThread(int32_t ringIdx) {
+  if (ringIdx == 0) {
+    (void)dispenso::detail::adaptTopology();
+  }
+}
+} // namespace
+
 ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
     : poolLoadMultiplier_(poolLoadMultiplier),
       poolLoadFactor_(static_cast<ssize_t>(getAdjustedThreadCount(n) * poolLoadMultiplier)),
@@ -263,9 +278,6 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       fj_(new(fjPages_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
-  // The machine's topology, read once per process (from sysfs on Linux, thousands of reads on a
-  // large machine): here rather than in the first job that needs it.
-  (void)detail::adaptTopology();
 #if defined DISPENSO_DEBUG
   assert(poolLoadMultiplier > 0);
 #endif // DISPENSO_DEBUG
@@ -293,15 +305,23 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       threads_.back().setThread(
           std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
             bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            readTopologyOnFirstThread(ringIdx);
             threadLoopWake(back, ringIdx);
           }));
     } else {
       threads_.back().setThread(
           std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
             bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            readTopologyOnFirstThread(ringIdx);
             threadLoopPoll(back, ringIdx);
           }));
     }
+  }
+
+  // Wait for the first thread to finish reading the topology (adaptTopology() blocks until it has),
+  // so that a constructed pool is ready; see readTopologyOnFirstThread.
+  if (adjustedN > 0) {
+    (void)detail::adaptTopology();
   }
 }
 

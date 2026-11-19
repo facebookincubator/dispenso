@@ -201,7 +201,9 @@ AdaptTopology buildAdaptTopology(std::vector<AdaptPartition> partitions) {
 }
 
 const AdaptTopology& adaptTopology() {
-  static const AdaptTopology topo = []() {
+  // Never destroyed: a pool thread may still be reading it while the process exits (see the
+  // topology tables in cpu_set.cpp).
+  static const AdaptTopology& topo = *new AdaptTopology([]() {
     std::vector<AdaptPartition> parts;
     for (int level = 1; level <= 4; ++level) {
       AdaptPartition p{level, {}};
@@ -231,7 +233,7 @@ const AdaptTopology& adaptTopology() {
       parts.push_back(std::move(p));
     }
     return buildAdaptTopology(std::move(parts));
-  }();
+  }());
   return topo;
 }
 
