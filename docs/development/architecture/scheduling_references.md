@@ -113,6 +113,9 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 - **Leapfrogging.** D. B. Wagner, B. G. Calder. *Leapfrogging: A Portable Technique for Implementing
   Efficient Futures.* PPoPP 1993; as used in Wool and Lace. Took: nothing yet (the job region has
   no blocking joins). Status: **considered** for blocking joins.
+- **A-Steal.** K. Agrawal, Y. He, C. E. Leiserson. *Adaptive Work Stealing with Parallelism
+  Feedback.* PPoPP 2007. Took: nothing yet. Status: **considered** for sizing a job region's
+  participants by demand.
 
 - **Continuation stealing in C++.** C. J. Williams et al. (author list to confirm). *Libfork:
   Portable Continuation-Stealing With Stackless Coroutines.* IEEE TPDS 2025.
@@ -175,6 +178,18 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   thread-count bucket. It learned spins of about 2.5 us and lost 17-41% on `mixed_workload`'s
   frames to a fixed 100 us spin, which also stops the permit from changing hands. Status: **tried
   / rejected** (fixed spin kept).
+- **Morsel-driven execution.** V. Leis, P. Boncz, A. Kemper, T. Neumann. *Morsel-Driven
+  Parallelism: A NUMA-Aware Query Evaluation Framework for the Many-Core Age.* SIGMOD 2014.
+  Took: nothing yet. Status: **considered** for carrying small batches through parallel stages
+  (roadmap, core scheduling: ideas for 1.8).
+
+## Graphs
+
+- **HEFT upward rank.** H. Topcuoglu, S. Hariri, M.-Y. Wu. *Performance-Effective and
+  Low-Complexity Task Scheduling for Heterogeneous Computing.* IEEE TPDS 2002. Took: nothing yet.
+  Status: **considered** for continuing with the ready dependent on the longest remaining path.
+- **OpenMP taskgraph.** *Taskgraph: A Low Contention OpenMP Tasking Framework*, arXiv:2212.04771.
+  Took: nothing yet. Status: **considered** for compiling a repeated graph into a replayable plan.
 
 ## Fork-join completion
 
