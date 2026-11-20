@@ -286,6 +286,18 @@ ThreadPool::PerThreadData::~PerThreadData() {}
 // central queue on every iteration and each failure counts once; after that
 // each failure counts twice, and the central queue is checked only every
 // kQueueCheckInterval iterations (staggered by ring), the ring every time.
+//
+// Counting twice keeps failCount odd through the full phase, and the checks
+// below mask it as it is. So in that phase only odd-numbered rings poll the
+// central queue (every fourth iteration, as (odd + odd) & 7 cycles through
+// 0, 2, 4, 6), and no thread looks for a cold fork-join job: a spinner finds
+// one as it parks (the job check before waitOnThread). Halving failCount for
+// the masks, so every ring polls every eighth iteration and fork-join jobs are
+// seen while spinning, was tried on a 112-thread Xeon (2026-11): mostly-idle
+// pools took 25-30% longer and used 18-37% more CPU, small task sets on two
+// threads ran 16-30% slower, and nothing gained consistently. Half the
+// threads polling the shared queue, half as often each, is the faster policy;
+// keep it in mind when changing any of these intervals.
 // Override via -DDISPENSO_TUNE_SPIN_CHECK_INTERVAL / -DDISPENSO_TUNE_FIXED_SPIN_ITERS.
 #if defined(DISPENSO_TUNE_SPIN_CHECK_INTERVAL)
 static constexpr int kSpinCheckInterval = DISPENSO_TUNE_SPIN_CHECK_INTERVAL;
