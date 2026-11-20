@@ -187,17 +187,19 @@ class EpochWaiter {
 
 #elif defined(_WIN32)
 
+// Up to this many sleepers, a multi-thread wake issues one WakeByAddressSingle per sleeper;
+// beyond it, one WakeByAddressAll. Waking a whole group for one claimed wake (as before) costs no
+// more in the kernel, but every thread it wakes without work spins, contending with the threads
+// that have work, before it parks again.
+constexpr int kWinSingleWakeLimit = 4;
+
 class EpochWaiter {
  public:
   EpochWaiter() : epoch_(0) {}
 
   void bumpAndWake() {
     epoch_.fetch_add(1, std::memory_order_acq_rel);
-    // Always WakeAll on Windows. WakeByAddressSingle and WakeByAddressAll
-    // have comparable per-call kernel cost, but WakeAll keeps more threads
-    // in their spin phase (kBackoffYield iterations) where they can pick up
-    // subsequent work without another kernel wake transition.
-    wakeByAddressAllWin(&epoch_);
+    wakeByAddressSingleWin(&epoch_);
   }
 
   // See Linux variant for semantics — bump epoch only, no kernel call.
@@ -210,14 +212,12 @@ class EpochWaiter {
     wakeByAddressAllWin(&epoch_);
   }
 
-  void bumpAndWakeN(int /*n*/, int totalWaiters) {
+  void bumpAndWakeN(int n, int /*totalWaiters*/) {
     epoch_.fetch_add(1, std::memory_order_acq_rel);
-    // Only use WakeByAddressSingle when there is exactly one waiter —
-    // it avoids waking threads that aren't waiting. Otherwise, WakeAll
-    // is preferred: same single kernel transition, and keeps threads
-    // spinning where they can absorb follow-up work without re-waking.
-    if (totalWaiters <= 1) {
-      wakeByAddressSingleWin(&epoch_);
+    if (n <= kWinSingleWakeLimit) {
+      for (int i = 0; i < n; ++i) {
+        wakeByAddressSingleWin(&epoch_);
+      }
     } else {
       wakeByAddressAllWin(&epoch_);
     }
