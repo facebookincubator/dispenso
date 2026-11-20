@@ -8,11 +8,12 @@
 // Asymmetric fences: a pair of fences for a store-buffering handshake where one side runs often and
 // the other rarely. The frequent side (light) costs only a compiler barrier; the rare side (heavy)
 // makes every other running thread of the process execute a full barrier, so the pair orders like
-// two sequentially consistent fences. Linux uses membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED),
-// Windows FlushProcessWriteBuffers. Elsewhere, or where the kernel refuses, both sides are full
-// fences. Precedents: folly's asymmetric_thread_fence_light/heavy, liburcu's membarrier flavour,
-// and the C++ proposal P1202 (see scheduling_references.md). Define DISPENSO_NO_ASYMMETRIC_FENCE
-// when building the library to force the symmetric fallback everywhere.
+// two sequentially consistent fences. Linux and FreeBSD (14.1+) use
+// membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED), Windows FlushProcessWriteBuffers. Elsewhere, or
+// where the kernel refuses, both sides are full fences. Precedents: folly's
+// asymmetric_thread_fence_light/heavy, liburcu's membarrier flavour, and the C++ proposal P1202
+// (see scheduling_references.md). Define DISPENSO_NO_ASYMMETRIC_FENCE when building the library to
+// force the symmetric fallback everywhere.
 
 #pragma once
 
