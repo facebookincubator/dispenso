@@ -29,6 +29,7 @@
 
 #include <dispenso/concurrent_object_arena.h>
 #include <dispenso/cpu_set.h>
+#include <dispenso/detail/asymmetric_fence.h>
 #include <dispenso/detail/fork_join_tree.h>
 #include <dispenso/detail/job_descriptor.h>
 #include <dispenso/detail/mapped_pages.h>
@@ -461,12 +462,17 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // threadLoopImpl) and sets the flag again, so such a task waits at most for
   // the searching threads to give up, never for a sleeping thread's timeout.
   alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
+  // Producers' enqueue fence (light) and the last searcher's before it looks at the queue on its
+  // way to sleep (heavy); see detail/asymmetric_fence.h.
+  const detail::AsymmetricFence enqueueFence_;
 
-  // After an enqueue. The fence pairs with the one a thread on its way to sleep
-  // issues after it counts itself asleep: either the producer's wake decision
-  // sees that thread asleep, or the thread sees the task.
+  // After an enqueue. The fence pairs with the one the last searching thread issues on its way to
+  // sleep, after it counts itself asleep: either the producer's wake decision sees that thread
+  // asleep, or the thread sees the task. The producer's side is the light one, a compiler barrier
+  // where the platform has a heavy fence (it ran on every enqueue: a full fence here cost ~100 ns
+  // per task with one worker, 2-3x on a two-thread pool).
   DISPENSO_INLINE void setQueueHint() {
-    std::atomic_thread_fence(std::memory_order_seq_cst);
+    enqueueFence_.light();
     centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
   }
   // After a try_dequeue found nothing.

@@ -479,13 +479,20 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         // searching looks at the queue once more after it stops counting as searching. A producer
         // that saw threads searching may have woken nobody, and the queue hint may have been
         // cleared over its task; it fences after its enqueue (setQueueHint) before reading the
-        // sleep counts, so either it sees us asleep or we see its task here. While others still
-        // search, the last of them looks (size_approx reads every producer's queue, too costly for
-        // every thread that parks).
+        // sleep counts, and we fence before looking, so either it sees us asleep or we see its task
+        // here. Its fence is the light side of an asymmetric pair and ours the heavy one (a
+        // membarrier where the OS has one), so only this path, once per idle spell, pays. While
+        // others still search, the last of them looks (size_approx reads every producer's queue,
+        // too costly for every thread that parks).
         bool queued = false;
-        if (searchingThreads(*ws, ws->totalSleeping()) <= 0 && work_.size_approx() != 0) {
-          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
-          queued = true;
+        if (searchingThreads(*ws, ws->totalSleeping()) <= 0) {
+          // Pairs with producers' light enqueue fence: either they see our sleep bit or we see
+          // their task.
+          enqueueFence_.heavy();
+          if (work_.size_approx() != 0) {
+            centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+            queued = true;
+          }
         }
         if (jobAppeared || queued) {
           ws->exitSleep(ringIndex);
