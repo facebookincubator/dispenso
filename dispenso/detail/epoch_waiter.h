@@ -197,7 +197,7 @@ class EpochWaiter {
     // have comparable per-call kernel cost, but WakeAll keeps more threads
     // in their spin phase (kBackoffYield iterations) where they can pick up
     // subsequent work without another kernel wake transition.
-    WakeByAddressAll(&epoch_);
+    wakeByAddressAllWin(&epoch_);
   }
 
   // See Linux variant for semantics — bump epoch only, no kernel call.
@@ -207,7 +207,7 @@ class EpochWaiter {
 
   void bumpAndWakeAll() {
     epoch_.fetch_add(1, std::memory_order_acq_rel);
-    WakeByAddressAll(&epoch_);
+    wakeByAddressAllWin(&epoch_);
   }
 
   void bumpAndWakeN(int /*n*/, int totalWaiters) {
@@ -217,9 +217,9 @@ class EpochWaiter {
     // is preferred: same single kernel transition, and keeps threads
     // spinning where they can absorb follow-up work without re-waking.
     if (totalWaiters <= 1) {
-      WakeByAddressSingle(&epoch_);
+      wakeByAddressSingleWin(&epoch_);
     } else {
-      WakeByAddressAll(&epoch_);
+      wakeByAddressAllWin(&epoch_);
     }
   }
 
@@ -227,7 +227,7 @@ class EpochWaiter {
     uint32_t current;
     // Allow spurious wake
     if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
-      WaitOnAddress(&epoch_, &current, sizeof(uint32_t), kInfiniteWin);
+      waitOnAddressWin(&epoch_, &current, sizeof(uint32_t), kInfiniteWin);
     } else {
       return current;
     }
@@ -252,7 +252,7 @@ class EpochWaiter {
                                                  : static_cast<unsigned long>(msVal);
     // Allow spurious wake
     if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
-      WaitOnAddress(&epoch_, &current, sizeof(uint32_t), msWait);
+      waitOnAddressWin(&epoch_, &current, sizeof(uint32_t), msWait);
     } else {
       return current;
     }

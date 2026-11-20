@@ -11,6 +11,8 @@
 #include <condition_variable>
 #include <mutex>
 
+#include <dispenso/platform.h>
+
 #if defined(__linux__)
 #include <errno.h>
 #include <linux/futex.h>
@@ -192,39 +194,23 @@ inline void mac_futex_wake_all(void* addr, size_t size) {
 
 #elif defined(_WIN32)
 
-// <synchapi.h> and <errhandlingapi.h> are leaf headers that, unlike
-// <windows.h>, do not define the target-architecture macro winnt.h needs.
-// Define it only when nobody has (e.g. <windows.h> was not included first),
-// and remove it again afterwards so it does not leak into user code.
-#if !defined(_ARM64_) && !defined(_ARM_) && !defined(_AMD64_) && !defined(_X86_)
-#define DISPENSO_DEFINED_WIN_ARCH_MACRO
-#if defined(_M_ARM64) || defined(__aarch64__)
-#define _ARM64_
-#elif defined(_M_ARM) || defined(__arm__)
-#define _ARM_
-#elif defined(_M_AMD64) || defined(__x86_64__) || defined(_WIN64)
-#define _AMD64_
-#else
-#define _X86_
-#endif // platform
-#endif // no architecture macro defined yet
-
-#include <errhandlingapi.h>
-#include <synchapi.h>
-
-#if defined(DISPENSO_DEFINED_WIN_ARCH_MACRO)
-#undef _ARM64_
-#undef _ARM_
-#undef _AMD64_
-#undef _X86_
-#undef DISPENSO_DEFINED_WIN_ARCH_MACRO
-#endif // DISPENSO_DEFINED_WIN_ARCH_MACRO
-
+// WaitOnAddress and WakeByAddress*, behind functions defined in notifier_common.cpp. No dispenso
+// header includes a Windows header: even the leaf headers that declare these (<synchapi.h>,
+// <errhandlingapi.h>) bring <minwindef.h>, whose macros (near, far, min, max, ...) would then
+// leak into every file that includes dispenso, and break dispenso's own code too. The calls are
+// system calls, so going through a function costs nothing measurable.
 namespace dispenso {
 namespace detail {
 
-constexpr int kErrorTimeoutWin = 0x000005B4;
 constexpr unsigned long kInfiniteWin = static_cast<unsigned long>(-1);
+
+// WaitOnAddress: block while *address equals *compare (size bytes), for at most ms milliseconds
+// (kInfiniteWin: no limit). Returns false only on a timeout; true on a wake, a spurious return,
+// or a value that already differed.
+DISPENSO_DLL_ACCESS bool
+waitOnAddressWin(volatile void* address, void* compare, size_t size, unsigned long ms);
+DISPENSO_DLL_ACCESS void wakeByAddressAllWin(void* address);
+DISPENSO_DLL_ACCESS void wakeByAddressSingleWin(void* address);
 
 } // namespace detail
 } // namespace dispenso
