@@ -8,6 +8,7 @@
 #include <dispenso/pool_allocator.h>
 
 #include <deque>
+#include <map>
 
 #include <gtest/gtest.h>
 
