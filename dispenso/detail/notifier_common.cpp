@@ -8,10 +8,10 @@
 #include <dispenso/detail/notifier_common.h>
 
 #if defined(_WIN32)
-#if !defined(WIN32_LEAN_AND_MEAN)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#if !defined(NOMINMAX)
+#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
