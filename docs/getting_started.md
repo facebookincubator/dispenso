@@ -42,8 +42,10 @@ dispenso::ThreadPool& pool = dispenso::globalThreadPool();
 dispenso::ThreadPool myPool(4);  // 4 worker threads
 ```
 
-> **Note:** `globalThreadPool()` defaults to `std::thread::hardware_concurrency() - 1`
-> worker threads, since the calling thread typically participates in computation.
+> **Note:** `globalThreadPool()` defaults to `dispenso::CpuSet::availableCount() - 1`
+> worker threads: one per hardware thread the process may run on (respecting `taskset`,
+> cpusets and Windows job objects), less one since the calling thread typically participates
+> in computation.
 > Use `dispenso::resizeGlobalThreadPool(n)` to change it.
 
 ### Task Sets

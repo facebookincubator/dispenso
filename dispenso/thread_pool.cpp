@@ -1076,9 +1076,11 @@ ThreadPool::~ThreadPool() {
 }
 ThreadPool& globalThreadPool() {
   // It should be illegal to access globalThreadPool after exiting main.
-  // We default to hardware threads minus one because the calling thread usually is involved in
-  // computation.
-  static ThreadPool pool(std::thread::hardware_concurrency() - 1);
+  // We default to the hardware threads this process may run on, minus one because the calling
+  // thread usually is involved in computation. Counting the affinity mask (taskset, cpusets, job
+  // objects) instead of hardware_concurrency() keeps a restricted process from oversubscribing, and
+  // on Windows counts every processor group, not only the calling thread's.
+  static ThreadPool pool(static_cast<size_t>(CpuSet::availableCount() - 1));
   return pool;
 }
 

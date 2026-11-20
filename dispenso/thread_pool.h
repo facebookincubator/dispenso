@@ -731,6 +731,9 @@ struct ForkJoinAccess {
 /**
  * Get access to the global thread pool.
  *
+ * The pool starts with CpuSet::availableCount() - 1 threads: one per hardware thread the process
+ * may run on, less one for the calling thread, which usually takes part in the work.
+ *
  * @return the global thread pool
  **/
 DISPENSO_DLL_ACCESS ThreadPool& globalThreadPool();
