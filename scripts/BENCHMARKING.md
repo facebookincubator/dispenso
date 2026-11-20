@@ -225,6 +225,31 @@ since folly is rarely installed off Linux.
 Pass `--baseline` (PowerShell: `-Baseline`) for another baseline and `-B REGEX`
 to run fewer benchmarks.
 
+### On Google Cloud spot VMs
+
+`scripts/gcp_compare.py` runs the same comparison unattended on a spot VM
+(Ubuntu x86-64 or Arm, Windows Server, FreeBSD) and brings the zip back through
+a Cloud Storage bucket. It takes no keys: it uses your `gcloud auth login` here,
+and the VM a service account that may write only to that bucket. Once per
+project:
+
+    scripts/gcp_compare.py setup  --project P --region us-central1 --bucket B
+    scripts/gcp_compare.py verify --project P --bucket B
+
+Then per run (`--smoke` runs every step in a few minutes, on a small VM first):
+
+    scripts/gcp_compare.py launch --project P --zone us-central1-a --bucket B \
+        --machine-type c4d-standard-384 --os ubuntu --bundle dispenso.bundle \
+        -- --candidate my-branch
+    scripts/gcp_compare.py status --project P --zone us-central1-a --bucket B --run RUN
+    scripts/gcp_compare.py finish --project P --zone us-central1-a --bucket B --run RUN
+
+The VM runs the tests, then the comparison, uploading progress as it goes, and
+powers itself off when it ends, on success or failure; `--max-hours` (default
+6) stops a hung run. A spot eviction stops it with its disk kept, and `resume`
+continues the run. A stopped VM still pays for its disk, so `finish` fetches
+the results and deletes the VM; `list` shows any dispenso VMs left.
+
 ## Which dispenso benchmarks to publish
 
 The published dashboard is read by people deciding whether to use dispenso,
@@ -256,5 +281,10 @@ or an alternative under evaluation -- ends its function name in `_reference`
 - The benchmark runner automatically collects machine info (CPU, cores, memory)
   and includes it in the JSON output
 - Platform identifiers are auto-detected from machine info when not specified
+- `run_benchmarks.py` and `compare_refs.py` build with `-falign-loops=64` (GCC
+  and Clang, when the compiler accepts it), recorded with the CMake arguments.
+  Without it, tight-loop timings move by up to 50% with code placement alone, so
+  an unrelated change can look like a speedup or a regression. Pass
+  `--no-align-loops` to build without it.
 - The dashboard embeds the result data directly; Plotly.js itself is loaded
   from a CDN, so viewing the HTML requires internet access

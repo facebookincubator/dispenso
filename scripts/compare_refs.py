@@ -190,20 +190,31 @@ def default_repo() -> str:
         return str(SCRIPT_DIR.parent)
 
 
+def resolve(repo: Path, ref: str):
+    """The commit ref names in repo, trying it as a remote-tracking branch too; None if neither."""
+    # Branch names from a source repo are remote-tracking refs in a clone of it.
+    for candidate in (ref, f"origin/{ref}"):
+        try:
+            return git(["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], cwd=repo)
+        except RuntimeError:
+            continue
+    return None
+
+
 def prepare_source(repo: str, ref: str, dest: Path) -> str:
     """Check out ref from repo into dest (a clone of its own); returns the commit."""
     if not (dest / ".git").exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
         print(f"Cloning {repo} -> {dest}")
         git(["clone", "--quiet", "--no-checkout", repo, str(dest)])
-    # Branch names from the source repo are remote-tracking refs in the clone.
-    for candidate in (ref, f"origin/{ref}"):
-        try:
-            commit = git(["rev-parse", "--verify", f"{candidate}^{{commit}}"], cwd=dest)
-            break
-        except RuntimeError:
-            continue
-    else:
+    commit = resolve(dest, ref)
+    if commit is None and Path(repo).is_dir():
+        # The source is itself a clone whose branch is only remote-tracking there (origin/main):
+        # resolve it in the source and fetch that commit.
+        commit = resolve(Path(repo), ref)
+        if commit is not None:
+            git(["fetch", "--quiet", repo, commit], cwd=dest)
+    if commit is None:
         raise RuntimeError(f"cannot resolve {ref!r} in {repo}")
     git(["checkout", "--quiet", "--detach", commit], cwd=dest)
     return commit
@@ -225,6 +236,7 @@ def build(label: str, src: Path, build_dir: Path, args) -> bool:
         jobs=args.jobs,
         benchmark_filter=args.benchmarks,
         extra_cmake_args=args.cmake_args,
+        keep_going=True,
     )
     if ok:
         stamp.write_text(key + "\n")
@@ -395,7 +407,12 @@ def main() -> int:
                     help="extra cmake argument for both builds (repeatable)")
     ap.add_argument("--summarize", type=Path, default=None, metavar="WORK_DIR",
                     help="only print the summary of an existing work dir")
+    ap.add_argument("--no-align-loops", action="store_true",
+                    help=f"do not add {rb.ALIGN_LOOPS_FLAG} to both builds (added by default for "
+                         "GCC and Clang, and recorded with the cmake arguments)")
     args = ap.parse_args()
+    if not args.no_align_loops:
+        args.cmake_args = rb.with_loop_alignment(args.cmake_args)
 
     if args.summarize:
         print(summarize(args.summarize))
@@ -444,8 +461,14 @@ def main() -> int:
         config_file.write_text(json.dumps(config, indent=1))
     for lab in LABELS:
         if not build(lab, work / "src" / lab, build_dirs[lab], args):
-            note(f"[{lab}] build FAILED")
-            return 1
+            # A benchmark that does not compile with this toolchain (an old baseline, say) costs its
+            # own suite, not the whole comparison: carry on with what built, unless nothing did.
+            # No stamp is written, so a rerun tries the build again.
+            built = rb.find_benchmarks(build_dirs[lab], args.benchmarks)
+            if not built:
+                note(f"[{lab}] build FAILED")
+                return 1
+            note(f"[{lab}] build FAILED for some targets; comparing the {len(built)} benchmarks that built")
     (work / "revisions.json").write_text(json.dumps(revisions, indent=1))
     note(f"baseline {revisions['baseline']['commit'][:12]}, candidate {revisions['candidate']['commit'][:12]}")
 
