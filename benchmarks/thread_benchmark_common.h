@@ -11,6 +11,16 @@
 #include <sys/resource.h>
 #endif // _POSIX_C_SOURCE
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif // _WIN32
+
 #include <cmath>
 #include <iostream>
 #include <thread>
@@ -62,6 +72,37 @@ inline void endRusage(benchmark::State& state) {
 
   state.counters["\t0 User"] = userTime;
   state.counters["\t1 System"] = sysTime;
+}
+#elif defined(_WIN32)
+// The process's user and kernel time, as getrusage(RUSAGE_SELF) gives them elsewhere.
+inline void processTimes(double& user, double& sys) {
+  FILETIME creation, exit, kernel, userTime;
+  GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &userTime);
+  auto seconds = [](const FILETIME& t) {
+    return 1e-7 *
+        static_cast<double>((static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime);
+  };
+  user = seconds(userTime);
+  sys = seconds(kernel);
+}
+
+double g_startUser;
+double g_startSys;
+
+inline void startRusage() {
+  std::atomic_thread_fence(std::memory_order_acquire);
+  processTimes(g_startUser, g_startSys);
+  std::atomic_thread_fence(std::memory_order_release);
+}
+
+inline void endRusage(benchmark::State& state) {
+  std::atomic_thread_fence(std::memory_order_acquire);
+  double user, sys;
+  processTimes(user, sys);
+  std::atomic_thread_fence(std::memory_order_release);
+
+  state.counters["\t0 User"] = user - g_startUser;
+  state.counters["\t1 System"] = sys - g_startSys;
 }
 #else
 inline void startRusage() {}
