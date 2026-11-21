@@ -346,10 +346,14 @@ TEST(TimedTaskTest, RunDetach) {
   std::atomic<size_t> count(0);
   dispenso::CompletionEvent fin;
 
+  // Start the global pool first: this measures the timed task's periods, not the pool's startup
+  // (when this test runs alone, its first period would otherwise include creating the pool).
+  dispenso::ThreadPool& pool = dispenso::globalThreadPool();
+
   {
     start = dispenso::getTime();
     dispenso::TimedTask task = testScheduler().schedule(
-        dispenso::globalThreadPool(),
+        pool,
         [&calledTimes, &count, &fin]() {
           auto cur = count.fetch_add(1, std::memory_order_release);
           calledTimes[cur] = dispenso::getTime();
