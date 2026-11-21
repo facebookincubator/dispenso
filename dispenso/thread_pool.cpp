@@ -40,7 +40,11 @@
 #endif // DISPENSO_POOL_NUMA_SPREAD
 
 namespace {
-using NodeSets = std::vector<dispenso::CpuSet>;
+// The node sets in binding order, and each set's NUMA node number.
+struct NodeSets {
+  std::vector<dispenso::CpuSet> sets;
+  std::vector<int32_t> nodes;
+};
 
 // The CPUs of each NUMA node the process may run on (its affinity mask, so taskset and cgroup
 // limits hold), one set per node that has any, the creating thread's node first. Empty when that is
@@ -71,11 +75,13 @@ std::shared_ptr<const NodeSets> processNodeSets() {
       }
     }
     if (set.count() > 0) {
-      sets->push_back(set);
+      sets->sets.push_back(set);
+      sets->nodes.push_back(node);
     }
   }
-  if (sets->size() < 2) {
-    sets->clear();
+  if (sets->sets.size() < 2) {
+    sets->sets.clear();
+    sets->nodes.clear();
   }
 #endif // DISPENSO_POOL_NUMA_SPREAD && __linux__
   return sets;
@@ -88,26 +94,46 @@ constexpr size_t kCompactPoolThreads = 8;
 // Binds pool thread `ring` of `n` to its node. A small pool (see kCompactPoolThreads) takes the
 // creator's node; a larger one spreads in contiguous blocks of threads sized by each node's CPUs,
 // so a wake group (consecutive threads) shares a node.
-void bindToNode(const NodeSets& sets, size_t ring, size_t n) {
-  if (sets.empty() || n == 0) {
-    return;
-  }
+// The index in `nodeSets.sets` of the node pool thread `ring` of `n` is bound to; requires a
+// non-empty set list.
+size_t nodeIndexOfRing(const NodeSets& nodeSets, size_t ring, size_t n) {
+  const auto& sets = nodeSets.sets;
   if (n <= kCompactPoolThreads && n < static_cast<size_t>(sets.front().count())) {
-    sets.front().bindCurrentThread();
-    return;
+    return 0;
   }
   size_t total = 0;
   for (const auto& set : sets) {
     total += static_cast<size_t>(set.count());
   }
   size_t cumulative = 0;
-  for (const auto& set : sets) {
-    cumulative += static_cast<size_t>(set.count());
-    if (ring < n * cumulative / total || &set == &sets.back()) {
-      set.bindCurrentThread();
-      return;
+  for (size_t i = 0; i < sets.size(); ++i) {
+    cumulative += static_cast<size_t>(sets[i].count());
+    if (ring < n * cumulative / total) {
+      return i;
     }
   }
+  return sets.size() - 1;
+}
+
+void bindToNode(const NodeSets& nodeSets, size_t ring, size_t n) {
+  if (nodeSets.sets.empty() || n == 0) {
+    return;
+  }
+  nodeSets.sets[nodeIndexOfRing(nodeSets, ring, n)].bindCurrentThread();
+}
+
+// Tells the wake state which node each wake group's threads are bound to (a group's first thread's
+// node), so wakes try the waker's node first.
+void setWakeNodes(dispenso::detail::PoolWakeState& ws, const NodeSets& nodeSets, size_t n) {
+  if (nodeSets.sets.empty() || n == 0) {
+    return;
+  }
+  std::vector<int32_t> groupNodes;
+  for (int32_t g = 0; g < ws.numGroups(); ++g) {
+    const size_t ring = static_cast<size_t>(g) * static_cast<size_t>(ws.groupSize());
+    groupNodes.push_back(nodeSets.nodes[nodeIndexOfRing(nodeSets, ring, n)]);
+  }
+  ws.setGroupNodes(groupNodes);
 }
 } // namespace
 
@@ -249,6 +275,7 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
   if (adjustedN > 0) {
     numRings_.store(adjustedN, std::memory_order_release);
     auto ws = detail::makeAligned<detail::PoolWakeState>(static_cast<int32_t>(adjustedN));
+    setWakeNodes(*ws, *processNodeSets(), adjustedN);
     auto* rawWs = ws.get();
     wakeStateGraveyard_.push_back(std::move(ws));
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&wakeState_);
@@ -971,6 +998,7 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     numRings_.store(n, std::memory_order_release);
 
     auto newWake = detail::makeAligned<detail::PoolWakeState>(static_cast<int32_t>(n));
+    setWakeNodes(*newWake, *processNodeSets(), n);
     auto* rawNewWake = newWake.get();
     // Retained for the lifetime of the pool — never freed here. Freeing a retired
     // PoolWakeState would race a concurrent lock-free schedule() that still holds
