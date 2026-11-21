@@ -5,17 +5,59 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <algorithm>
 #include <iostream>
 
+#if defined(_WIN32)
+#if !defined(WIN32_LEAN_AND_MEAN)
+#define WIN32_LEAN_AND_MEAN
+#endif
+#if !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#if !defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif // _WIN32
+
 #include <dispenso/detail/quanta.h>
+#include <dispenso/platform.h>
 #include <dispenso/timed_task.h>
 
 namespace dispenso {
 
+namespace {
+// The scheduler thread's priority: prio, but kNormal a little above the process's normal threads
+// where the OS allows it without privilege (see raiseTimerThreadPriority).
+bool applySchedulerPriority(ThreadPriority prio) {
+  if (!setCurrentThreadPriority(prio)) {
+    return false;
+  }
+  if (prio == ThreadPriority::kNormal) {
+    detail::raiseTimerThreadPriority();
+  }
+  return true;
+}
+} // namespace
+
 TimedTaskScheduler::TimedTaskScheduler(ThreadPriority prio) : priority_(prio) {
+#if defined(_WIN32)
+  // High resolution (Windows 10 1803 and later) wakes close to the deadline instead of on the next
+  // timer tick. Without it the run loop sleeps on the epoch with millisecond timeouts, as before.
+  timer_ = CreateWaitableTimerExW(
+      nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (timer_) {
+    wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!wakeEvent_) {
+      CloseHandle(timer_);
+      timer_ = nullptr;
+    }
+  }
+#endif // _WIN32
   thread_ = std::thread([this, prio]() {
     detail::registerFineSchedulerQuanta();
-    if (!setCurrentThreadPriority(prio)) {
+    if (!applySchedulerPriority(prio)) {
       std::cerr << "Couldn't set thread priority" << std::endl;
     }
     timeQueueRunLoop();
@@ -26,8 +68,45 @@ TimedTaskScheduler::~TimedTaskScheduler() {
     std::lock_guard<std::mutex> lk(queueMutex_);
     running_ = false;
   }
-  epoch_.bumpAndWake();
+  wake();
   thread_.join();
+#if defined(_WIN32)
+  if (timer_) {
+    CloseHandle(timer_);
+    CloseHandle(wakeEvent_);
+  }
+#endif // _WIN32
+}
+
+void TimedTaskScheduler::wake() {
+  epoch_.bumpAndWake();
+#if defined(_WIN32)
+  if (wakeEvent_) {
+    SetEvent(wakeEvent_);
+  }
+#endif // _WIN32
+}
+
+uint32_t TimedTaskScheduler::sleepFor(uint32_t curEpoch, double seconds) {
+#if defined(_WIN32)
+  if (timer_) {
+    uint32_t current = epoch_.current();
+    if (current != curEpoch) {
+      return current;
+    }
+    // Relative due time, in 100 ns units. wake() bumps the epoch before it sets the event, so a
+    // wake after the check above ends the wait; one before it leaves the event set, and the next
+    // sleep returns early once (the run loop rechecks its deadline).
+    LARGE_INTEGER due;
+    due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(seconds * 1e7));
+    if (SetWaitableTimerEx(timer_, &due, 0, nullptr, nullptr, nullptr, 0)) {
+      HANDLE handles[2] = {wakeEvent_, timer_};
+      WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+      return epoch_.current();
+    }
+  }
+#endif // _WIN32
+  return epoch_.waitFor(curEpoch, static_cast<uint64_t>(seconds * 1e6));
 }
 
 void TimedTaskScheduler::kickOffTask(std::shared_ptr<detail::TimedTaskImpl> next, double curTime) {
@@ -51,14 +130,26 @@ void TimedTaskScheduler::kickOffTask(std::shared_ptr<detail::TimedTaskImpl> next
 constexpr double kSmallTimeBuffer = 10e-6;
 
 void TimedTaskScheduler::timeQueueRunLoop() {
+  // The thread sleeps until kWakeMargin before the next deadline, then spins the rest of the way
+  // whenever less than kSpinWindow remains: the epoch wait on Windows takes whole milliseconds, so
+  // its sleeps end up to 1 ms early; the high-resolution timer's end near the deadline. The spin
+  // does not yield: on an idle machine a yield returns at once (it costs the same), and under load
+  // it handed the core to another thread for up to a full quantum, which made the deadline late by
+  // that much (RunPeriodicSteadyUnderLoad).
 #if defined(_WIN32)
-  constexpr double kSpinYieldBuffer = 1e-3;
-  constexpr double kSpinBuffer = 100e-6;
+  // The high-resolution timer wakes up to a few hundred microseconds late. On an 8-vCPU EPYC VM
+  // (2026-11), a 500 us margin cut mean lateness at idle from 180-390 us (200 us margin) to 50-140
+  // us and failed fewest timing tests under load, for 2-10% of a core while timers wait; 1 ms
+  // reached 10-30 us, but cost 9-35% of a core and failed more tests with the CPUs oversubscribed.
+  const double kSpinWindow = timer_ ? 700e-6 : 1e-3;
+  const double kWakeMargin = timer_ ? 500e-6 : 100e-6;
 #else
-  constexpr double kSpinYieldBuffer = 500e-6;
-  constexpr double kSpinBuffer = 50e-6;
+  // A wider margin (200 us), or the same margin without the futex wait's default 50 us of timer
+  // slack, made deadlines later with every core contended: the longer spin seemingly costs the
+  // thread its place in the scheduler.
+  constexpr double kSpinWindow = 500e-6;
+  constexpr double kWakeMargin = 50e-6;
 #endif // platform
-  constexpr double kConvertToUs = 1e6;
 
   uint32_t curEpoch = epoch_.current();
 
@@ -66,7 +157,7 @@ void TimedTaskScheduler::timeQueueRunLoop() {
     {
       std::unique_lock<std::mutex> lk(queueMutex_);
       if (priority_ != getCurrentThreadPriority()) {
-        setCurrentThreadPriority(priority_);
+        applySchedulerPriority(priority_);
       }
 
       if (!running_) {
@@ -88,16 +179,12 @@ void TimedTaskScheduler::timeQueueRunLoop() {
       lk.unlock();
 
       kickOffTask(std::move(next), curTime);
-    } else if (timeRemaining < kSpinBuffer) {
-      continue;
-    } else if (timeRemaining < kSpinYieldBuffer) {
+    } else if (timeRemaining < kSpinWindow) {
       lk.unlock();
-      std::this_thread::yield();
-      continue;
+      detail::cpuRelax();
     } else {
       lk.unlock();
-      curEpoch = epoch_.waitFor(
-          curEpoch, static_cast<uint64_t>((timeRemaining - kSpinBuffer) * kConvertToUs));
+      curEpoch = sleepFor(curEpoch, timeRemaining - kWakeMargin);
     }
   }
 }
@@ -112,7 +199,7 @@ void TimedTaskScheduler::addTimedTask(std::shared_ptr<detail::TimedTaskImpl> tas
     std::lock_guard<std::mutex> lk(queueMutex_);
     tasks_.push(std::move(task));
   }
-  epoch_.bumpAndWake();
+  wake();
 }
 
 TimedTaskScheduler& globalTimedTaskScheduler() {
