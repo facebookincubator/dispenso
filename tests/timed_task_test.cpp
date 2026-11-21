@@ -680,7 +680,7 @@ TEST(TimedTaskTest, CancelViaProvidedFunction) {
         kPeriod,
         kRunForever);
 
-    while (counter.load(std::memory_order_acquire) != kTerminateCount) {
+    while (counter.load(std::memory_order_acquire) < kTerminateCount) {
     }
 
     // Task should be terminating
@@ -712,7 +712,7 @@ TEST(TimedTaskTest, CancelViaProvidedFunctionInThreadPool) {
         kPeriod,
         kRunForever);
 
-    while (counter.load(std::memory_order_acquire) != kTerminateCount) {
+    while (counter.load(std::memory_order_acquire) < kTerminateCount) {
     }
 
     // Task should be terminating
