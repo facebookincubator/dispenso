@@ -115,8 +115,13 @@ class TaskSet : public TaskSetBase {
     }
     if (outstandingOver(taskSetLoadFactor_)) {
       f();
-    } else if (!spawnShared(f)) {
-      pool_.schedule(token(), packageTask<true>(std::forward<F>(f)));
+      return;
+    }
+    // Read the calling thread's record once for the whole schedule: each read of a thread-local
+    // costs several dependent loads on Windows.
+    detail::PerThreadInfo& self = detail::PerPoolPerThreadInfo::current();
+    if (!spawnShared(f, self)) {
+      pool_.schedule(token(), packageTask<true>(std::forward<F>(f)), self);
     }
   }
 
@@ -249,8 +254,8 @@ class TaskSet : public TaskSetBase {
   // runs it inline once 16 of the thread's pushes are still waiting there), instead of the pool's
   // queue. Returns false (f untouched) elsewhere.
   template <typename F>
-  bool spawnShared(F& f) {
-    const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  bool spawnShared(F& f, detail::PerThreadInfo& self) {
+    const int32_t ring = self.pool == &pool_ ? self.ringIndex : -1;
     if (ring < 0 || (wsMark_ != kNoMark && wsMarkRing_ != ring)) {
       return false;
     }
@@ -267,8 +272,8 @@ class TaskSet : public TaskSetBase {
     if ((waiting >= detail::WsJob::kSpawnLimit ||
          (waiting >= 2 && ws->hint.load(std::memory_order_relaxed)) ||
          detail::ForkJoinAccess::allThreadsWorking(pool_)) &&
-        detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-      detail::InlineDepthGuard depthGuard;
+        self.inlineDepth < detail::kMaxInlineDepth) {
+      detail::InlineDepthGuard depthGuard(self);
       f();
       return true;
     }

@@ -69,10 +69,25 @@ class ParForRecursionSuspend {
 // scheduler reads the record on every schedule and around every inline task.
 template <int kUnused = 0>
 struct DISPENSO_MODULE_LOCAL PerThreadInfoSlot {
+#if defined(_WIN32)
+  // MSVC checks the module's __tls_guard before every access to a thread-local static data member
+  // of a class template (it may need dynamic initialization); a function-local thread-local with
+  // a constant initializer needs no check.
+  DISPENSO_INLINE static PerThreadInfo*& get() {
+    static DISPENSO_MODULE_TLS PerThreadInfo* info = nullptr;
+    return info;
+  }
+#else
   static DISPENSO_MODULE_TLS PerThreadInfo* info;
+  DISPENSO_INLINE static PerThreadInfo*& get() {
+    return info;
+  }
+#endif // _WIN32
 };
+#if !defined(_WIN32)
 template <int kUnused>
 DISPENSO_MODULE_TLS PerThreadInfo* PerThreadInfoSlot<kUnused>::info = nullptr;
+#endif // !_WIN32
 
 class PerPoolPerThreadInfo {
  public:
@@ -83,27 +98,27 @@ class PerPoolPerThreadInfo {
     i.ringIndex = ringIndex;
   }
 
-  static void* producer(void* pool) {
+  DISPENSO_INLINE static void* producer(void* pool) {
     auto& i = info();
     return i.pool == pool ? i.producer : nullptr;
   }
 
-  static int32_t ringIndex(void* pool) {
+  DISPENSO_INLINE static int32_t ringIndex(void* pool) {
     auto& i = info();
     return i.pool == pool ? i.ringIndex : -1;
   }
 
-  static bool isParForRecursive(void* pool) {
+  DISPENSO_INLINE static bool isParForRecursive(void* pool) {
     auto& i = info();
     return (!i.pool || i.pool == pool) && i.parForRecursionLevel > 0;
   }
 
-  static bool isPoolRecursive(void* pool) {
+  DISPENSO_INLINE static bool isPoolRecursive(void* pool) {
     return info().pool == pool;
   }
 
   // The calling thread's record, for callers that read several of its fields at once.
-  static PerThreadInfo& current() {
+  DISPENSO_INLINE static PerThreadInfo& current() {
     return info();
   }
 
@@ -111,24 +126,24 @@ class PerPoolPerThreadInfo {
     return ParForRecursion(info().parForRecursionLevel);
   }
 
-  static int& parForRecursionLevel() {
+  DISPENSO_INLINE static int& parForRecursionLevel() {
     return info().parForRecursionLevel;
   }
 
-  static int& inlineDepth() {
+  DISPENSO_INLINE static int& inlineDepth() {
     return info().inlineDepth;
   }
 
-  static bool canInlineSchedule() {
+  DISPENSO_INLINE static bool canInlineSchedule() {
     return inlineDepth() < kMaxInlineDepth;
   }
 
  private:
-  static PerThreadInfo& info() {
-    PerThreadInfo* i = PerThreadInfoSlot<>::info;
+  DISPENSO_INLINE static PerThreadInfo& info() {
+    PerThreadInfo* i = PerThreadInfoSlot<>::get();
     if (DISPENSO_EXPECT(i == nullptr, false)) {
       i = &infoImpl();
-      PerThreadInfoSlot<>::info = i;
+      PerThreadInfoSlot<>::get() = i;
     }
     return *i;
   }
@@ -138,6 +153,10 @@ class PerPoolPerThreadInfo {
 
 struct InlineDepthGuard {
   InlineDepthGuard() : depth_(PerPoolPerThreadInfo::inlineDepth()) {
+    ++depth_;
+  }
+  // For a caller holding the calling thread's record.
+  explicit InlineDepthGuard(PerThreadInfo& t) : depth_(t.inlineDepth) {
     ++depth_;
   }
   ~InlineDepthGuard() noexcept {

@@ -55,16 +55,31 @@ DISPENSO_DLL_ACCESS SmallBufferThreadCaches* smallBufferThreadCachesImpl();
 // This module's pointer to the calling thread's caches.
 template <int kUnused = 0>
 struct DISPENSO_MODULE_LOCAL SmallBufferCachesSlot {
+#if defined(_WIN32)
+  // MSVC checks the module's __tls_guard before every access to a thread-local static data member
+  // of a class template (it may need dynamic initialization); a function-local thread-local with
+  // a constant initializer needs no check.
+  DISPENSO_INLINE static SmallBufferThreadCaches*& get() {
+    static DISPENSO_MODULE_TLS SmallBufferThreadCaches* caches = nullptr;
+    return caches;
+  }
+#else
   static DISPENSO_MODULE_TLS SmallBufferThreadCaches* caches;
+  DISPENSO_INLINE static SmallBufferThreadCaches*& get() {
+    return caches;
+  }
+#endif // _WIN32
 };
+#if !defined(_WIN32)
 template <int kUnused>
 DISPENSO_MODULE_TLS SmallBufferThreadCaches* SmallBufferCachesSlot<kUnused>::caches = nullptr;
+#endif // !_WIN32
 
 inline SmallBufferThreadCaches* smallBufferThreadCaches() {
-  SmallBufferThreadCaches* c = SmallBufferCachesSlot<>::caches;
+  SmallBufferThreadCaches* c = SmallBufferCachesSlot<>::get();
   if (DISPENSO_EXPECT(c == nullptr, false)) {
     c = smallBufferThreadCachesImpl();
-    SmallBufferCachesSlot<>::caches = c;
+    SmallBufferCachesSlot<>::get() = c;
   }
   return c;
 }

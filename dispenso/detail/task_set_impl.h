@@ -74,16 +74,31 @@ DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStackImpl();
 // This module's pointer to it (see DISPENSO_MODULE_TLS): it is read around every task.
 template <int kUnused = 0>
 struct DISPENSO_MODULE_LOCAL ThreadTaskStackSlot {
+#if defined(_WIN32)
+  // MSVC checks the module's __tls_guard before every access to a thread-local static data member
+  // of a class template (it may need dynamic initialization); a function-local thread-local with
+  // a constant initializer needs no check.
+  DISPENSO_INLINE static ThreadTaskStack*& get() {
+    static DISPENSO_MODULE_TLS ThreadTaskStack* stack = nullptr;
+    return stack;
+  }
+#else
   static DISPENSO_MODULE_TLS ThreadTaskStack* stack;
+  DISPENSO_INLINE static ThreadTaskStack*& get() {
+    return stack;
+  }
+#endif // _WIN32
 };
+#if !defined(_WIN32)
 template <int kUnused>
 DISPENSO_MODULE_TLS ThreadTaskStack* ThreadTaskStackSlot<kUnused>::stack = nullptr;
+#endif // !_WIN32
 
-inline ThreadTaskStack& threadTaskStack() {
-  ThreadTaskStack* s = ThreadTaskStackSlot<>::stack;
+DISPENSO_INLINE ThreadTaskStack& threadTaskStack() {
+  ThreadTaskStack* s = ThreadTaskStackSlot<>::get();
   if (DISPENSO_EXPECT(s == nullptr, false)) {
     s = &threadTaskStackImpl();
-    ThreadTaskStackSlot<>::stack = s;
+    ThreadTaskStackSlot<>::get() = s;
   }
   return *s;
 }
