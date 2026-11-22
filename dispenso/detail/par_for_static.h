@@ -85,12 +85,19 @@ void parallel_for_staticImpl(
     StateContainer& states,
     const StateGen& defaultState,
     const ChunkedRange<IntegerT>& range,
-    F&& f,
+    F&& fIn,
     ssize_t maxThreads,
     bool wait,
     bool reuseExistingState,
     uint32_t granularity = 1) {
   using size_type = typename ChunkedRange<IntegerT>::size_type;
+  using Fn = typename std::decay<F>::type;
+  // The job, the tasks and the out-of-line runBody below take this copy's address (or keep a
+  // reference to it), never the caller's. Once the caller's body object escapes, the compiler can
+  // no longer see through its captures where parallel_for runs it inline (the single-chunk and
+  // no-pool paths), so a loop over a captured container with a bounds-checked operator[] stays
+  // scalar there: 4x slower with Clang and hardened libc++ (FreeBSD's default).
+  const Fn f(fIn);
 
   size_type numThreads = std::min<size_type>(taskSet.numPoolThreads() + 1, maxThreads);
   numThreads = std::min(numThreads, range.size());
@@ -138,7 +145,6 @@ void parallel_for_staticImpl(
   // instead of packaging and pushing one task per thread. Falls back to per-thread tasks when
   // every fork-join job slot of the pool is busy (e.g. loops already running on the pool from
   // other tasks).
-  using Fn = typename std::decay<F>::type;
   if (wait && numThreads >= 2) {
     // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),
     // with its own copy of f, as each per-task functor below has (a body may keep mutable
