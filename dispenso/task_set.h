@@ -734,7 +734,27 @@ class ConcurrentTaskSet : public TaskSetBase {
     return pushed - done + (ws != nullptr ? static_cast<ssize_t>(ws->sumPushed() - wsDone) : 0);
   }
 
-  DISPENSO_DLL_ACCESS void drainOwn();
+  // Runs what this thread pushed to the set's deque, newest first. Inline, so the per-task indirect
+  // call is made from the module the tasks are compiled in: from inside a shared library each one
+  // mispredicted (twice the branch misses of a static build).
+  DISPENSO_INLINE void drainOwn() {
+    detail::PerThreadInfo& info = detail::PerPoolPerThreadInfo::current();
+    // A task run from the drain drains nothing more of the same set; the outer loop does.
+    if (info.drainingSet == this) {
+      return;
+    }
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    const int32_t ring = info.pool == &pool_ ? info.ringIndex : -1;
+    if (ws == nullptr || ring < 0 || static_cast<size_t>(ring) >= ws->numRecords) {
+      return;
+    }
+    const void* saved = info.drainingSet;
+    info.drainingSet = this;
+    while (detail::WsTask* t = ws->popOwn(static_cast<size_t>(ring))) {
+      t->runAndFree(t);
+    }
+    info.drainingSet = saved;
+  }
   DISPENSO_DLL_ACCESS void armToken(detail::WsJob* ws);
   DISPENSO_DLL_ACCESS void runToken(detail::WsJob* ws);
   // Runs tasks from the deques (own first) until none is found; for waiters. Other threads' deques

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <dispenso/detail/module_slot.h>
 #include <dispenso/platform.h>
 
 namespace dispenso {
@@ -30,7 +31,11 @@ struct DISPENSO_CACHELINE_ALIGNED PerThreadInfo {
   int64_t inlineSeen = 0;
   uint32_t inlineAge = 0;
   const void* inlinePool = nullptr;
+  // The concurrent task set whose own deque this thread is draining (see
+  // ConcurrentTaskSet::drainOwn).
+  const void* drainingSet = nullptr;
 };
+static_assert(sizeof(PerThreadInfo) <= kCacheLineSize, "one line");
 
 class ParForRecursion {
  public:
@@ -64,30 +69,6 @@ class ParForRecursionSuspend {
   int& level_;
   int saved_;
 };
-
-// This module's pointer to the calling thread's PerThreadInfo (see DISPENSO_MODULE_TLS): the
-// scheduler reads the record on every schedule and around every inline task.
-template <int kUnused = 0>
-struct DISPENSO_MODULE_LOCAL PerThreadInfoSlot {
-#if defined(_WIN32)
-  // MSVC checks the module's __tls_guard before every access to a thread-local static data member
-  // of a class template (it may need dynamic initialization); a function-local thread-local with
-  // a constant initializer needs no check.
-  DISPENSO_INLINE static PerThreadInfo*& get() {
-    static DISPENSO_MODULE_TLS PerThreadInfo* info = nullptr;
-    return info;
-  }
-#else
-  static DISPENSO_MODULE_TLS PerThreadInfo* info;
-  DISPENSO_INLINE static PerThreadInfo*& get() {
-    return info;
-  }
-#endif // _WIN32
-};
-#if !defined(_WIN32)
-template <int kUnused>
-DISPENSO_MODULE_TLS PerThreadInfo* PerThreadInfoSlot<kUnused>::info = nullptr;
-#endif // !_WIN32
 
 class PerPoolPerThreadInfo {
  public:
@@ -139,11 +120,13 @@ class PerPoolPerThreadInfo {
   }
 
  private:
+  // Through this module's slot (see ModuleSlot): the scheduler reads the record on every schedule
+  // and around every inline task.
   DISPENSO_INLINE static PerThreadInfo& info() {
-    PerThreadInfo* i = PerThreadInfoSlot<>::get();
+    PerThreadInfo* i = ModuleSlot<PerThreadInfo>::get();
     if (DISPENSO_EXPECT(i == nullptr, false)) {
       i = &infoImpl();
-      PerThreadInfoSlot<>::get() = i;
+      ModuleSlot<PerThreadInfo>::get() = i;
     }
     return *i;
   }

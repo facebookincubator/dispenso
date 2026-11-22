@@ -8,10 +8,12 @@
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/quanta.h>
+#include <dispenso/detail/thread_state.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/detail/ws_job.h>
 #include <dispenso/thread_pool.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <new>
@@ -716,20 +718,20 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
   // The shared jobs this thread found nothing to take in: their slots only go from unclaimed to
   // claimed, so a later look at the same job finds nothing either. Each job's scan reads a line
   // per slot, and every idle participant of a region scans, so this keeps them off those lines.
-  struct Seen {
-    const ThreadPool* pool = nullptr;
-    uint64_t gen[kForkJoinSlots] = {};
-  };
-  static DISPENSO_THREAD_LOCAL Seen seen;
-  if (seen.pool != this) {
-    seen = Seen{};
-    seen.pool = this;
+  detail::ThreadState& state = detail::threadState();
+  static_assert(
+      sizeof(state.openJobsSeen) / sizeof(state.openJobsSeen[0]) == kForkJoinSlots,
+      "one generation per fork-join slot");
+  uint64_t* seenGen = state.openJobsSeen;
+  if (state.openJobsPool != this) {
+    std::fill(seenGen, seenGen + kForkJoinSlots, uint64_t{0});
+    state.openJobsPool = this;
   }
   size_t ran = 0;
   for (size_t k = 0; k < kForkJoinSlots; ++k) {
     ForkJoinSlot& o = fj().jobs[k];
     uint64_t gen = o.gen.load(std::memory_order_acquire);
-    if (!(gen & 1) || seen.gen[k] == gen) {
+    if (!(gen & 1) || seenGen[k] == gen) {
       continue;
     }
     detail::JobDescriptor* job = o.job.load(std::memory_order_acquire);
@@ -750,7 +752,7 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
         view, policy, hint * detail::ForkJoinTree::kFanout, detail::ForkJoinTree::kFanout);
     if (took == 0 && ownership != detail::JobOwnership::kOwned) {
       // (In an owned job, slots refused before the owners were late may be taken later.)
-      seen.gen[k] = gen;
+      seenGen[k] = gen;
     }
     ran += took;
   }
