@@ -246,7 +246,9 @@ class LimitGatedScheduler {
 
 template <typename F>
 struct Stage {
-  Stage(F&& fIn, ssize_t limitIn) : f(std::move(fIn)), limit(limitIn) {}
+  // F is an lvalue reference for a stage passed by name: the stage then calls the caller's object
+  // (pipeline() returns only once every stage is done), as a stage passed without stage() does.
+  Stage(F&& fIn, ssize_t limitIn) : f(std::forward<F>(fIn)), limit(limitIn) {}
 
   template <typename T>
   auto operator()(T&& t) {
