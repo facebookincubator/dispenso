@@ -8,7 +8,9 @@
 #include <dispenso/detail/asymmetric_fence.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
+#include <thread>
 
 #if defined(__linux__)
 #include <linux/membarrier.h>
@@ -97,7 +99,10 @@ struct RegisterAtLoad {
 } // namespace
 #endif // DISPENSO_ASYM_MEMBARRIER
 
-void asymmetricFenceHeavyImpl() {
+#if DISPENSO_ASYM_MEMBARRIER || DISPENSO_ASYM_FLUSH
+namespace {
+// One process-wide fence: every running thread of the process executes a full barrier.
+void processWideFence() {
 #if DISPENSO_ASYM_MEMBARRIER
   if (sysMembarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) != 0) {
     // EPERM means this process is not registered, as in a child forked after registration if the
@@ -108,8 +113,74 @@ void asymmetricFenceHeavyImpl() {
       std::abort();
     }
   }
-#elif DISPENSO_ASYM_FLUSH
+#else
   FlushProcessWriteBuffers();
+#endif
+}
+
+// Heavy fences from many threads at once (many small pools going idle together) share fences: a
+// process-wide fence that starts after the caller's own operations orders them as well as one the
+// caller issues. Linux serializes these system calls across the machine and each one interrupts
+// every CPU running a thread of the process, so issuing one per caller queued the callers behind
+// each other while the pool they were the last searching thread of woke nobody.
+//
+// Tickets: started counts fences begun (a ticket is taken before its fence starts) and finished is
+// the highest ticket whose fence returned. A caller fences, reads started, and needs any ticket
+// above what it read: such a fence began after the read, so after the caller's operations. A new
+// fence starts only when none is in flight (the kernel would serialize them anyway), so everyone
+// who arrives during one fence shares the next: a caller waits for at most about two fences.
+struct alignas(kDestructiveInterferenceSize) FenceTickets {
+  std::atomic<uint64_t> started{0};
+  std::atomic<uint64_t> finished{0};
+};
+FenceTickets g_tickets;
+// Spins (about 50 us) before yielding: longer than a fence and the queue for it on a 112-thread
+// Xeon, so waiting normally spins (yielding sooner doubled the system time of 28-64 pools going
+// idle together, for nothing: their CPUs had nothing else to run). Past it the fencing thread was
+// probably preempted, and the CPU is better given away.
+constexpr int kSpinsBeforeYield = 1024;
+
+void noteFinished(uint64_t ticket) {
+  uint64_t f = g_tickets.finished.load(std::memory_order_relaxed);
+  while (f < ticket &&
+         !g_tickets.finished.compare_exchange_weak(
+             f, ticket, std::memory_order_release, std::memory_order_relaxed)) {
+  }
+}
+} // namespace
+#endif // DISPENSO_ASYM_MEMBARRIER || DISPENSO_ASYM_FLUSH
+
+void asymmetricFenceHeavyImpl() {
+#if DISPENSO_ASYM_MEMBARRIER || DISPENSO_ASYM_FLUSH
+  // Orders the caller's earlier operations before its read of started.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  const uint64_t target = g_tickets.started.load(std::memory_order_seq_cst) + 1;
+  for (int spins = 0;; ++spins) {
+    if (g_tickets.finished.load(std::memory_order_acquire) >= target) {
+      break;
+    }
+    uint64_t started = g_tickets.started.load(std::memory_order_relaxed);
+    if (started >= target || started > g_tickets.finished.load(std::memory_order_relaxed)) {
+      // A fence is in flight: one that began after our read (it orders us), or an earlier one
+      // (wait for it, then share the next with everyone else who arrived meanwhile). Waiting does
+      // not finish it sooner: after the spin, give the CPU away (to the fencing thread if it was
+      // preempted; a waiter off its CPU also takes no interrupt from the fence).
+      if (spins < kSpinsBeforeYield) {
+        cpuRelax();
+      } else {
+        std::this_thread::yield();
+      }
+      continue;
+    }
+    if (g_tickets.started.compare_exchange_weak(
+            started, started + 1, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+      processWideFence();
+      noteFinished(started + 1);
+      break;
+    }
+  }
+  // Orders the caller's later operations after the fence.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
 #else
   std::atomic_thread_fence(std::memory_order_seq_cst);
 #endif
