@@ -21,29 +21,44 @@
 #include <windows.h>
 #endif // _WIN32
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <thread>
+#include <vector>
+
+#include <dispenso/cpu_set.h>
 
 #include "benchmark_common.h"
 
-// Standard set of thread counts for thread-count-varying benchmarks:
-// powers of 2 from 1 up to the number of hardware threads, plus the
-// hardware-thread count itself if it isn't already a power of 2 (so a
-// 166-thread SMT machine ends up measuring ..., 128, 166).
-//
-// The earlier half-step schedule (3, 6, 12, 24, 48, 96, ...) doubled
-// sweep wall time without yielding meaningfully different signal —
-// adjacent measurements were almost always within noise of each other.
+// Hardware threads this process may run on: its affinity mask (taskset, cgroups, Windows job
+// objects), which is also what sizes dispenso's default pool. hardware_concurrency() counts every
+// CPU in the machine, so a pinned run measured oversubscribed pools at its top thread counts.
+inline int benchmarkMaxThreads() {
+  return std::max(1, static_cast<int>(dispenso::CpuSet::availableCount()));
+}
+
+// Standard set of thread counts for thread-count-varying benchmarks: every power of 2 up to 8,
+// where pools are small and spin/wake behavior changes most; then every 4x step; half the
+// threads from 64 up (one socket of a two-socket machine); and the maximum. 56 threads give
+// 1, 2, 4, 8, 32, 56; 384 give 1, 2, 4, 8, 32, 128, 192, 384. Doubling all the way (and the
+// half-step schedule before it) spent most of a sweep's time on large counts whose neighbors
+// were within noise of each other, and grew every suite on many-core machines.
 inline std::vector<int> benchmarkThreadCounts() {
-  const int kRunningThreads = std::thread::hardware_concurrency();
+  const int kMax = benchmarkMaxThreads();
   std::vector<int> result;
-  for (int n = 1; n <= kRunningThreads; n *= 2) {
+  for (int n = 1; n <= kMax && n <= 8; n *= 2) {
     result.push_back(n);
   }
-  if (!result.empty() && result.back() != kRunningThreads) {
-    result.push_back(kRunningThreads);
+  for (int n = 32; n < kMax; n *= 4) {
+    result.push_back(n);
   }
+  if (kMax >= 64) {
+    result.push_back(kMax / 2);
+  }
+  result.push_back(kMax);
+  std::sort(result.begin(), result.end());
+  result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
 }
 
