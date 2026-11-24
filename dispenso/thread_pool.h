@@ -608,13 +608,15 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // owned ones). Returns how many slots it ran.
   DISPENSO_DLL_ACCESS size_t helpOpenJobs(size_t hint);
   // ws and rings are the worker's own copies of wakeState_ and numRings_, which change only while
-  // every worker is stopped (resizeLocked), so a job does not read those shared lines again.
+  // every worker is stopped (resizeLocked), so a job does not read those shared lines again. The
+  // worker counts as working (isWorking, see startWork) from its first slot on.
   bool forkJoinParticipate(
       ForkJoinSlot& js,
       int32_t ringIndex,
       uint64_t& seenGen,
       detail::PoolWakeState* ws,
-      size_t rings);
+      size_t rings,
+      bool& isWorking);
 
   alignas(kDestructiveInterferenceSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
   std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};

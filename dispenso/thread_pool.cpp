@@ -459,7 +459,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       for (size_t k = 0; k < kForkJoinSlots; ++k) {
         ForkJoinSlot& js = fjs.jobs[k];
         if (js.gen.load(std::memory_order_relaxed) != fjSeen[k] &&
-            forkJoinParticipate(js, ringIndex, fjSeen[k], ws, myRings)) {
+            forkJoinParticipate(js, ringIndex, fjSeen[k], ws, myRings, isWorking)) {
           ranJob = true;
         }
       }
@@ -617,6 +617,12 @@ struct ThreadPool::ForkJoinPolicy {
   size_t startRing = 0;
   // Whether the job is old enough that an owner that has not claimed its slot yet is late.
   bool late = false;
+  // A pool worker's working flag (see startWork), for a worker taking part from its thread loop:
+  // it counts as working from its first slot on, not once the job is over. Wake decisions count
+  // the threads not working as searching for work, and a worker inside a job is not, so pushes
+  // made meanwhile (from the job's slots, a region's tasks, or other threads) woke no sleeper
+  // while every awake thread was in the job (the tasks waited for a thread to leave it).
+  bool* isWorking = nullptr;
 
   // wakeState and numRings are the participant's own copies of the pool's (see
   // forkJoinParticipate and tryForkJoin), so a job does not read those lines again.
@@ -665,6 +671,9 @@ struct ThreadPool::ForkJoinPolicy {
     return owner >= rings || ws->isSleeping(static_cast<int32_t>(owner));
   }
   void run(size_t slot) {
+    if (isWorking != nullptr && !*isWorking) {
+      pool.markWorkDone(*isWorking);
+    }
     pool.forkJoinRun(js, *job, slot, numSlots);
   }
   // A slot we wait on may be blocked on other pool work (e.g. a task that releases a latch), so
@@ -789,7 +798,8 @@ bool ThreadPool::forkJoinParticipate(
     int32_t ringIndex,
     uint64_t& seenGen,
     detail::PoolWakeState* ws,
-    size_t rings) {
+    size_t rings,
+    bool& isWorking) {
   uint64_t gen = js.gen.load(std::memory_order_acquire);
   seenGen = gen;
   if (!(gen & 1)) {
@@ -820,6 +830,7 @@ bool ThreadPool::forkJoinParticipate(
   }
   auto view = js.tree.view(gen, numSlots, js.gen);
   ForkJoinPolicy policy(*this, js, job, ownership, view, owners, ws, rings, nullptr);
+  policy.isWorking = &isWorking;
   size_t ran =
       js.tree.participate(view, owner * numSlots / owners, (owner + 1) * numSlots / owners, policy);
   return ran > 0;
