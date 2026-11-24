@@ -35,6 +35,7 @@ step-by-step tutorials and working examples.
 
 - @ref building "Building and Installing" - CMake options, platforms, testing
 - @ref faq "FAQ" - Common questions, chunking, platform support
+- @ref blocking_and_deadlock "Blocking, Waiting, and Deadlock" - What tasks may wait on, and what to avoid
 - [Migrating from TBB](migrating_from_tbb.md)
 - [Migrating from OpenMP](migrating_from_openmp.md)
 - [GitHub Repository](https://github.com/facebookincubator/dispenso)

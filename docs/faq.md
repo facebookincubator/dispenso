@@ -92,6 +92,13 @@ target_link_libraries(my_target Dispenso::dispenso)
 through `find_package(Dispenso)`, so the consuming CMake does not change if
 you later switch between a vendored and an installed copy.
 
+## Can my tasks block or wait on each other?
+
+Waiting through dispenso (`TaskSet::wait`, `Future::get`, a nested `parallel_for`) is always safe
+from thread starvation. Blocking a task on other pool work by other means (a spin on a flag, a
+latch, a condition variable) is not, and neither are the classic cyclic waits. See
+@ref blocking_and_deadlock "Blocking, Waiting, and Deadlock" for the cases and how to avoid them.
+
 ## How do I migrate from OpenMP / TBB?
 
 - **[Migrating from TBB](migrating_from_tbb.md)** — API mappings, thread pool differences, common porting patterns
