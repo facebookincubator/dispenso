@@ -155,11 +155,14 @@ struct ForkJoinClock {
   // Workers stay warm only for jobs that average at most this long and this far apart.
   int64_t maxWarmGap;
   int64_t maxWarmLen;
+  // How long a region's caller spins on the region's last slots before it starts yielding its CPU
+  // (see ForkJoinPolicy::idle).
+  int64_t regionYieldAfter;
 };
 
 const ForkJoinClock& forkJoinClock() {
   static const ForkJoinClock clock = [] {
-    ForkJoinClock c{false, 1.0, 0, 0, 0};
+    ForkJoinClock c{false, 1.0, 0, 0, 0, 0};
 #if defined(DISPENSO_HAS_TIMESTAMP)
     double ticksPerNs = detail::timestampTicksPerNs();
     if (ticksPerNs > 0) {
@@ -170,6 +173,7 @@ const ForkJoinClock& forkJoinClock() {
     c.stealGrace = static_cast<int64_t>(4000 * c.ticksPerNs);
     c.maxWarmGap = static_cast<int64_t>(300000 * c.ticksPerNs);
     c.maxWarmLen = static_cast<int64_t>(300000 * c.ticksPerNs);
+    c.regionYieldAfter = static_cast<int64_t>(8000 * c.ticksPerNs);
     return c;
   }();
   return clock;
@@ -580,11 +584,24 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
   markIdle(isWorking);
 }
 
+namespace {
+// The fork-join job whose slot this thread is running, innermost (null and 0 outside any): its
+// job slot and generation. A job opened meanwhile records it as its parent (ForkJoinSlot::parent).
+struct RunningJob {
+  const void* slot;
+  uint64_t gen;
+};
+DISPENSO_THREAD_LOCAL RunningJob g_runningJob = {nullptr, 0};
+} // namespace
+
 void ThreadPool::forkJoinRun(
     ForkJoinSlot& js,
     detail::JobDescriptor& job,
     size_t slot,
     size_t numSlots) {
+  // The job cannot close while one of its slots runs, so js.gen is the job's generation.
+  const RunningJob outer = g_runningJob;
+  g_runningJob = {&js, js.gen.load(std::memory_order_relaxed)};
 #if defined(__cpp_exceptions)
   try {
     job.run(job, slot, numSlots);
@@ -594,9 +611,9 @@ void ThreadPool::forkJoinRun(
     }
   }
 #else
-  (void)js;
   job.run(job, slot, numSlots);
 #endif // __cpp_exceptions
+  g_runningJob = outer;
 }
 
 struct ThreadPool::ForkJoinPolicy {
@@ -604,17 +621,19 @@ struct ThreadPool::ForkJoinPolicy {
   ForkJoinSlot& js;
   detail::JobDescriptor* job;
   bool shared;
-  // A region (kSharedNoHelpers): its caller must not take on other work while it waits for the
-  // region's slots, since a task it took on could keep it from returning (one that waits for
-  // something the caller does after the region never returns at all). It runs the job's own work
-  // instead, through waitHelp.
-  bool isolated;
+  // A region's (kSharedNoHelpers job's) own work beyond its slots, which its caller runs while it
+  // waits for them (see idle).
   void (*waitHelp)(detail::JobDescriptor&);
+  // Whether the job is a region, whose caller yields its CPU once it has waited a while (see idle).
+  bool region;
+  // When the caller started waiting for slots other threads run (0: not yet).
+  int64_t waitStart = 0;
+  // The job's generation.
+  uint64_t gen;
   size_t numSlots;
   size_t owners;
   detail::PoolWakeState* ws;
   size_t rings;
-  size_t startRing = 0;
   // Whether the job is old enough that an owner that has not claimed its slot yet is late.
   bool late = false;
   // A pool worker's working flag (see startWork), for a worker taking part from its thread loop:
@@ -640,8 +659,9 @@ struct ThreadPool::ForkJoinPolicy {
         js(slot),
         job(jobDesc),
         shared(ownership != detail::JobOwnership::kOwned),
-        isolated(ownership == detail::JobOwnership::kSharedNoHelpers),
-        waitHelp(isolated ? help : nullptr),
+        waitHelp(ownership == detail::JobOwnership::kSharedNoHelpers ? help : nullptr),
+        region(ownership == detail::JobOwnership::kSharedNoHelpers),
+        gen(view.gen),
         numSlots(view.shape.numSlots),
         owners(numOwners),
         ws(wakeState),
@@ -676,38 +696,41 @@ struct ThreadPool::ForkJoinPolicy {
     }
     pool.forkJoinRun(js, *job, slot, numSlots);
   }
-  // A slot we wait on may be blocked on other pool work (e.g. a task that releases a latch), so
-  // look for some now and then, as TaskSet::wait does. The workRemaining_ check keeps the ring
-  // scan off the path when the pool has no tasks.
+  // The caller waits for slots running on other threads. Meanwhile it runs only work its job
+  // already depends on: work the caller's job does not wait for could keep it from returning for
+  // as long as that work runs, and work that waits for something the caller does after this job
+  // never returns at all (a background loop that a region's caller stopped after the region hung
+  // in it, 2026-11). Work the job does depend on adds no wait the caller did not already have, so
+  // it can deadlock only where waiting alone would (docs/blocking_and_deadlock.md). That is the
+  // unclaimed slots of jobs opened from inside the job's own slots (a parallel_for nested in it:
+  // its caller holds one of the job's slots until it is done), which a plain job's caller helps
+  // with every kForkJoinHelpInterval spins, and a kSharedNoHelpers job's (a region's) own work
+  // beyond its slots, which its caller runs through waitHelp. Every job can be finished by its
+  // caller alone (it takes unclaimed slots in waitSlot), so no other work is needed for progress.
   void idle(size_t spins) {
-    if (!isolated && (spins & (kForkJoinPoolWorkInterval - 1)) == kForkJoinPoolWorkInterval - 1) {
-      if (pool.workRemaining_.load(std::memory_order_relaxed) > 0 &&
-          (pool.tryExecuteNext() || pool.tryExecuteNextFromRings(startRing))) {
-        return;
-      }
-      // Task sets' work on the shared job's deques.
-      if (detail::WsJob* sws = pool.sharedWs_.load(std::memory_order_acquire)) {
-        if (detail::wsIdleShared(pool, sws)) {
-          return;
-        }
-      }
-      // Take unclaimed slots of other open shared jobs: a nested job our own job's slots wait on
-      // may have no free pool thread to run it otherwise.
-      if (pool.helpOtherJobs(js, ws, rings)) {
-        return;
-      }
+    if (waitHelp) {
+      // Work on the job itself (a region's tasks) until it has none left; once only, since what is
+      // left then is slots finishing.
+      auto* help = waitHelp;
+      waitHelp = nullptr;
+      help(*job);
+      return;
     }
-    if (isolated) {
-      if (waitHelp) {
-        // Work on the job itself (a region's tasks) until it has none left; once only, since what
-        // is left then is slots finishing.
-        auto* help = waitHelp;
-        waitHelp = nullptr;
-        help(*job);
-        return;
-      }
-      if ((spins & (kForkJoinPoolWorkInterval - 1)) == kForkJoinPoolWorkInterval - 1) {
-        // A slot may run on another thread for a long time: share the CPU.
+    if (!region && (spins & (kForkJoinHelpInterval - 1)) == kForkJoinHelpInterval - 1 &&
+        pool.helpDependentJobs(js, gen, ws, rings)) {
+      return;
+    }
+    // A region's last slots belong to participants leaving it, which may be preempted when the
+    // machine is oversubscribed (callers outside the pool); spinning on, the caller would hold the
+    // CPU one of them needs. So after spinning regionYieldAfter (8 us), timed rather than counted
+    // since a cpuRelax() takes ~50 ns on a Xeon and ~1 ns on Apple silicon, it yields on every
+    // check. Other jobs' callers only spin: yielding there, even after 28 us, made parallel_for
+    // from 8 threads at once 1.85x slower on a 10-core Mac (the caller lost its CPU for long).
+    if (region && (spins & (kForkJoinYieldCheckInterval - 1)) == kForkJoinYieldCheckInterval - 1) {
+      int64_t now = forkJoinNow();
+      if (waitStart == 0) {
+        waitStart = now;
+      } else if (now - waitStart >= forkJoinClock().regionYieldAfter) {
         std::this_thread::yield();
         return;
       }
@@ -716,26 +739,60 @@ struct ThreadPool::ForkJoinPolicy {
   }
 };
 
-bool ThreadPool::helpOtherJobs(ForkJoinSlot& self, detail::PoolWakeState* ws, size_t rings) {
+namespace {
+// Whether the job open in slot `job` at generation `gen` was opened, directly or through other
+// open jobs, from inside a slot of the job open in `self` at `selfGen`. Each step reads a slot's
+// parent fields between two reads of its generation, so fields of a later job in that slot are
+// not taken for the open job's. Open jobs nest strictly (a job's parent stays open while it is),
+// so the chain has no cycles; the bound only guards against reading a chain that is changing.
+template <typename Slot>
+bool opensUnder(const Slot& job, uint64_t gen, const Slot& self, uint64_t selfGen) {
+  const Slot* s = &job;
+  uint64_t sGen = gen;
+  for (size_t depth = 0; depth < 64; ++depth) {
+    const Slot* p = s->parent.load(std::memory_order_acquire);
+    uint64_t pGen = s->parentGen.load(std::memory_order_acquire);
+    if (s->gen.load(std::memory_order_acquire) != sGen || p == nullptr) {
+      return false;
+    }
+    if (p == &self) {
+      return pGen == selfGen;
+    }
+    if (p->gen.load(std::memory_order_acquire) != pGen) {
+      return false;
+    }
+    s = p;
+    sGen = pGen;
+  }
+  return false;
+}
+} // namespace
+
+bool ThreadPool::helpDependentJobs(
+    ForkJoinSlot& self,
+    uint64_t gen,
+    detail::PoolWakeState* ws,
+    size_t rings) {
   bool helped = false;
   for (size_t k = 0; k < kForkJoinSlots; ++k) {
     ForkJoinSlot& o = fj().jobs[k];
     if (&o == &self) {
       continue;
     }
-    uint64_t gen = o.gen.load(std::memory_order_acquire);
-    if (!(gen & 1)) {
+    uint64_t oGen = o.gen.load(std::memory_order_acquire);
+    if (!(oGen & 1) || !opensUnder(o, oGen, self, gen)) {
       continue;
     }
     detail::JobDescriptor* job = o.job.load(std::memory_order_acquire);
     size_t numSlots = o.numSlots.load(std::memory_order_acquire);
     size_t owners = o.numOwners.load(std::memory_order_acquire);
     detail::JobOwnership ownership = o.ownership.load(std::memory_order_acquire);
-    if (o.gen.load(std::memory_order_relaxed) != gen ||
-        ownership != detail::JobOwnership::kShared) {
+    // A region takes no helpers (its slots are its participants' entries).
+    if (o.gen.load(std::memory_order_relaxed) != oGen ||
+        ownership == detail::JobOwnership::kSharedNoHelpers) {
       continue;
     }
-    auto view = o.tree.view(gen, numSlots, o.gen);
+    auto view = o.tree.view(oGen, numSlots, o.gen);
     ForkJoinPolicy policy(*this, o, job, ownership, view, owners, ws, rings, nullptr);
     o.tree.helpAll(view, policy);
     helped = true;
@@ -927,6 +984,14 @@ bool ThreadPool::tryForkJoin(
   bool cascade = enableEpochWaiter_.load(std::memory_order_acquire) && ws->totalSleeping() > 0;
   if (js.cascade.load(std::memory_order_relaxed) != cascade) {
     js.cascade.store(cascade, std::memory_order_release);
+  }
+  // The job whose slot this thread is running, if any: this job is part of that slot's work.
+  const auto* parent = static_cast<const ForkJoinSlot*>(g_runningJob.slot);
+  if (js.parent.load(std::memory_order_relaxed) != parent) {
+    js.parent.store(parent, std::memory_order_release);
+  }
+  if (js.parentGen.load(std::memory_order_relaxed) != g_runningJob.gen) {
+    js.parentGen.store(g_runningJob.gen, std::memory_order_release);
   }
   js.startTicks.store(start, std::memory_order_relaxed);
   // Release: a reader that sees the job sees its description and the tree storage.

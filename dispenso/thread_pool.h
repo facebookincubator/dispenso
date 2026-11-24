@@ -514,8 +514,12 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Shared jobs replaced by a resize, freed with the pool (under threadsMutex_).
   std::vector<detail::WsJob*> retiredWs_;
 
-  // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
-  static constexpr size_t kForkJoinPoolWorkInterval = 256;
+  // Idle spins of a region's caller between looks at how long it has waited (see
+  // ForkJoinPolicy::idle). A power of 2.
+  static constexpr size_t kForkJoinYieldCheckInterval = 16;
+  // Idle spins of a fork-join job's caller between passes over the jobs its job depends on (see
+  // ForkJoinPolicy::idle). A power of 2.
+  static constexpr size_t kForkJoinHelpInterval = 256;
 
   // A fork-join job slot: one open job at a time (see tryForkJoin). gen is the job's 64-bit
   // generation, odd while it is open; workers poll it. The description is read between two
@@ -534,6 +538,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
     std::atomic<detail::JobOwnership> ownership{detail::JobOwnership::kOwned};
     // Set when the job's wake goes through the cascade tree (see tryForkJoin).
     std::atomic<bool> cascade{false};
+    // The job slot, and that job's generation, whose slot the opening thread was running when it
+    // opened this job (null if none): this job is then part of that slot's work, so that job's
+    // caller may help with it (see helpDependentJobs).
+    std::atomic<const ForkJoinSlot*> parent{nullptr};
+    std::atomic<uint64_t> parentGen{0};
     alignas(kDestructiveInterferenceSize) detail::ForkJoinTree tree;
     // Producers only: busy holds the slot, and under it, when the slot's last job ended and
     // moving averages of the gap between its jobs and of their length. Workers never read this
@@ -581,9 +590,9 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // owners are parked or late, so the job completes even if some owners never wake. With
   // JobOwnership::kShared any participant takes any unclaimed slot at once. Pool threads at or
   // beyond numOwners do not take part. While every remaining slot is running elsewhere, the
-  // caller runs other pool work, as TaskSet::wait does, except for a kSharedNoHelpers job: its
-  // caller runs only waitHelp(job), once, if given (the job's own work beyond its slots, such as a
-  // region's tasks). The first exception a slot throws is
+  // caller runs only work the job depends on: unclaimed slots of jobs opened from inside the
+  // job's slots and, for a kSharedNoHelpers job, waitHelp(job), once, if given (the job's own
+  // work beyond its slots, such as a region's tasks). The first exception a slot throws is
   // rethrown here once every slot has finished. Returns false without running anything when
   // every job slot is busy or the arguments are outside what a job slot supports; the caller
   // then dispatches another way.
@@ -600,13 +609,15 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // The fork-join tree's policy (see ForkJoinTree): when to take over another owner's slot,
   // how to run one, and what to do while waiting.
   struct ForkJoinPolicy;
-  // One pass over the other open shared jobs, taking their unclaimed slots; for a waiter whose
-  // own job's remaining slots run elsewhere. Returns whether any other job was open.
-  bool helpOtherJobs(ForkJoinSlot& self, detail::PoolWakeState* ws, size_t rings);
   // For an idle job region participant: one pass over the open fork-join jobs other than
   // regions, taking the unclaimed slots it may (at once in shared jobs, once owners are late in
   // owned ones). Returns how many slots it ran.
   DISPENSO_DLL_ACCESS size_t helpOpenJobs(size_t hint);
+  // For the caller of the job open in self at generation gen while it waits: one pass over the
+  // open jobs opened, directly or through other open jobs, from inside that job's slots, taking
+  // the unclaimed slots it may. Its job cannot finish before they do, so running them adds no
+  // wait the caller did not already have. Returns whether any such job was open.
+  bool helpDependentJobs(ForkJoinSlot& self, uint64_t gen, detail::PoolWakeState* ws, size_t rings);
   // ws and rings are the worker's own copies of wakeState_ and numRings_, which change only while
   // every worker is stopped (resizeLocked), so a job does not read those shared lines again. The
   // worker counts as working (isWorking, see startWork) from its first slot on.

@@ -16,9 +16,13 @@ few less so, and how to avoid them.
    releases all count as blocking: the scheduler cannot tell what the blocked thread waits for, so
    it cannot help.
 2. **Don't count on a waiting thread running unrelated work.** A thread waiting on a
-   `parallel_for`, a `parallel_invoke`, a graph or a `Future` works only on that primitive's own
-   work. Some waits (currently `TaskSet::wait`) may also run other queued pool work while they
-   wait; that is an optimization, not something to rely on, and may change.
+   `parallel_for`, a `parallel_invoke`, a graph or a `Future` runs only work that its wait
+   already depends on: the primitive's own work, including the work of loops nested inside it.
+   It would have to wait for that work anyway, so running it never causes a deadlock that simply
+   blocking would not. Work the wait does not depend on (another loop's chunks, a queued task)
+   could, so it is left to other threads. Some waits (currently `TaskSet::wait`) may also run
+   other queued pool work while they wait; that is an optimization, not something to rely on,
+   and may change.
 
 ## Obvious ways to deadlock
 
