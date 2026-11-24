@@ -581,7 +581,9 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // owners are parked or late, so the job completes even if some owners never wake. With
   // JobOwnership::kShared any participant takes any unclaimed slot at once. Pool threads at or
   // beyond numOwners do not take part. While every remaining slot is running elsewhere, the
-  // caller runs other pool work, as TaskSet::wait does. The first exception a slot throws is
+  // caller runs other pool work, as TaskSet::wait does, except for a kSharedNoHelpers job: its
+  // caller runs only waitHelp(job), once, if given (the job's own work beyond its slots, such as a
+  // region's tasks). The first exception a slot throws is
   // rethrown here once every slot has finished. Returns false without running anything when
   // every job slot is busy or the arguments are outside what a job slot supports; the caller
   // then dispatches another way.
@@ -590,7 +592,8 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
       size_t numSlots,
       size_t numOwners,
       size_t callerOwner,
-      detail::JobOwnership ownership);
+      detail::JobOwnership ownership,
+      void (*waitHelp)(detail::JobDescriptor&) = nullptr);
 
   // Runs slot `slot` of the open job, recording the first exception.
   void forkJoinRun(ForkJoinSlot& js, detail::JobDescriptor& job, size_t slot, size_t numSlots);
@@ -706,8 +709,9 @@ struct ForkJoinAccess {
       size_t numSlots,
       size_t numOwners,
       size_t callerOwner,
-      JobOwnership ownership = JobOwnership::kOwned) {
-    return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, ownership);
+      JobOwnership ownership = JobOwnership::kOwned,
+      void (*waitHelp)(JobDescriptor&) = nullptr) {
+    return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, ownership, waitHelp);
   }
   // Tasks in the pool's queues (a hint: read without ordering).
   static ssize_t queuedWork(ThreadPool& pool) {

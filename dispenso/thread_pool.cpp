@@ -17,6 +17,7 @@
 #include <chrono>
 #include <memory>
 #include <new>
+#include <thread>
 #include <vector>
 
 #if defined(__linux__)
@@ -603,6 +604,12 @@ struct ThreadPool::ForkJoinPolicy {
   ForkJoinSlot& js;
   detail::JobDescriptor* job;
   bool shared;
+  // A region (kSharedNoHelpers): its caller must not take on other work while it waits for the
+  // region's slots, since a task it took on could keep it from returning (one that waits for
+  // something the caller does after the region never returns at all). It runs the job's own work
+  // instead, through waitHelp.
+  bool isolated;
+  void (*waitHelp)(detail::JobDescriptor&);
   size_t numSlots;
   size_t owners;
   detail::PoolWakeState* ws;
@@ -621,11 +628,14 @@ struct ThreadPool::ForkJoinPolicy {
       const detail::ForkJoinTree::View& view,
       size_t numOwners,
       detail::PoolWakeState* wakeState,
-      size_t numRings)
+      size_t numRings,
+      void (*help)(detail::JobDescriptor&))
       : pool(p),
         js(slot),
         job(jobDesc),
         shared(ownership != detail::JobOwnership::kOwned),
+        isolated(ownership == detail::JobOwnership::kSharedNoHelpers),
+        waitHelp(isolated ? help : nullptr),
         numSlots(view.shape.numSlots),
         owners(numOwners),
         ws(wakeState),
@@ -661,7 +671,7 @@ struct ThreadPool::ForkJoinPolicy {
   // look for some now and then, as TaskSet::wait does. The workRemaining_ check keeps the ring
   // scan off the path when the pool has no tasks.
   void idle(size_t spins) {
-    if ((spins & (kForkJoinPoolWorkInterval - 1)) == kForkJoinPoolWorkInterval - 1) {
+    if (!isolated && (spins & (kForkJoinPoolWorkInterval - 1)) == kForkJoinPoolWorkInterval - 1) {
       if (pool.workRemaining_.load(std::memory_order_relaxed) > 0 &&
           (pool.tryExecuteNext() || pool.tryExecuteNextFromRings(startRing))) {
         return;
@@ -675,6 +685,21 @@ struct ThreadPool::ForkJoinPolicy {
       // Take unclaimed slots of other open shared jobs: a nested job our own job's slots wait on
       // may have no free pool thread to run it otherwise.
       if (pool.helpOtherJobs(js, ws, rings)) {
+        return;
+      }
+    }
+    if (isolated) {
+      if (waitHelp) {
+        // Work on the job itself (a region's tasks) until it has none left; once only, since what
+        // is left then is slots finishing.
+        auto* help = waitHelp;
+        waitHelp = nullptr;
+        help(*job);
+        return;
+      }
+      if ((spins & (kForkJoinPoolWorkInterval - 1)) == kForkJoinPoolWorkInterval - 1) {
+        // A slot may run on another thread for a long time: share the CPU.
+        std::this_thread::yield();
         return;
       }
     }
@@ -702,7 +727,7 @@ bool ThreadPool::helpOtherJobs(ForkJoinSlot& self, detail::PoolWakeState* ws, si
       continue;
     }
     auto view = o.tree.view(gen, numSlots, o.gen);
-    ForkJoinPolicy policy(*this, o, job, ownership, view, owners, ws, rings);
+    ForkJoinPolicy policy(*this, o, job, ownership, view, owners, ws, rings, nullptr);
     o.tree.helpAll(view, policy);
     helped = true;
   }
@@ -745,7 +770,7 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
       continue;
     }
     auto view = o.tree.view(gen, numSlots, o.gen);
-    ForkJoinPolicy policy(*this, o, job, ownership, view, owners, ws, rings);
+    ForkJoinPolicy policy(*this, o, job, ownership, view, owners, ws, rings, nullptr);
     // One group's worth of slots, at a place that depends on the helper (hint), so that many
     // helpers spread over the job rather than all reading every slot's line.
     const size_t took = o.tree.helpSome(
@@ -794,7 +819,7 @@ bool ThreadPool::forkJoinParticipate(
     }
   }
   auto view = js.tree.view(gen, numSlots, js.gen);
-  ForkJoinPolicy policy(*this, js, job, ownership, view, owners, ws, rings);
+  ForkJoinPolicy policy(*this, js, job, ownership, view, owners, ws, rings, nullptr);
   size_t ran =
       js.tree.participate(view, owner * numSlots / owners, (owner + 1) * numSlots / owners, policy);
   return ran > 0;
@@ -805,7 +830,8 @@ bool ThreadPool::tryForkJoin(
     size_t numSlots,
     size_t numOwners,
     size_t callerOwner,
-    detail::JobOwnership ownership) {
+    detail::JobOwnership ownership,
+    void (*waitHelp)(detail::JobDescriptor&)) {
   if (numSlots < 2 || numSlots > detail::ForkJoinTree::kMaxSlots || numOwners == 0 ||
       numOwners > numSlots || callerOwner >= numOwners) {
     return false;
@@ -931,7 +957,7 @@ bool ThreadPool::tryForkJoin(
   }
 
   auto view = js.tree.view(closed + 1, numSlots, js.gen);
-  ForkJoinPolicy policy(*this, js, &jobDesc, ownership, view, numOwners, ws, rings);
+  ForkJoinPolicy policy(*this, js, &jobDesc, ownership, view, numOwners, ws, rings, waitHelp);
   js.tree.runOwned(
       view, callerOwner * numSlots / numOwners, (callerOwner + 1) * numSlots / numOwners, policy);
   js.tree.joinAll(view, policy);
