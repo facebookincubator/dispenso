@@ -44,7 +44,12 @@
 
 namespace {
 
-constexpr int kPoolThreads = 112;
+// The pool spans the CPUs this process may run on, as dispenso's default pool and TBB's do.
+int poolThreads() {
+  static const int n = benchmarkMaxThreads();
+  return n;
+}
+
 constexpr uint32_t kItemWork = 32; // LCG steps per item, ~40-50 ns
 constexpr size_t kShortItems = 1024;
 constexpr size_t kLongItems = 65536;
@@ -253,7 +258,7 @@ void dispensoRegionSplit(Job& job, size_t b, size_t e) {
 
 void BM_dispenso(benchmark::State& state) {
   g_grain = 16;
-  dispenso::resizeGlobalThreadPool(kPoolThreads - 1);
+  dispenso::resizeGlobalThreadPool(poolThreads() - 1);
   auto& pool = dispenso::globalThreadPool();
   const size_t n = itemsFor(state.range(2));
   if (state.range(1) == kPfor) {
@@ -280,7 +285,7 @@ void tbbRegionSplit(Job& job, size_t b, size_t e) {
 
 void BM_tbb(benchmark::State& state) {
   g_grain = 16;
-  tbb_compat::task_scheduler_init init(kPoolThreads);
+  tbb_compat::task_scheduler_init init(poolThreads());
   const size_t n = itemsFor(state.range(2));
   if (state.range(1) == kPfor) {
     runCase(state, [n](Job& job) {
@@ -297,7 +302,7 @@ void BM_tbb(benchmark::State& state) {
 void BM_dispenso_cold(benchmark::State& state) {
   g_grain = static_cast<size_t>(state.range(1));
   const int idleMs = static_cast<int>(state.range(2));
-  dispenso::resizeGlobalThreadPool(kPoolThreads - 1);
+  dispenso::resizeGlobalThreadPool(poolThreads() - 1);
   auto& pool = dispenso::globalThreadPool();
   const size_t n = static_cast<size_t>(state.range(0));
   uint32_t thr = 0;
@@ -320,7 +325,7 @@ void BM_dispenso_cold(benchmark::State& state) {
 void BM_tbb_cold(benchmark::State& state) {
   g_grain = static_cast<size_t>(state.range(1));
   const int idleMs = static_cast<int>(state.range(2));
-  tbb_compat::task_scheduler_init init(kPoolThreads);
+  tbb_compat::task_scheduler_init init(poolThreads());
   const size_t n = static_cast<size_t>(state.range(0));
   uint32_t thr = 0;
   int64_t jobs = 0;

@@ -216,7 +216,7 @@ void BM_omp_guided(benchmark::State& state) {
 //      mandelbrot measured repeatedly.
 // hw is always included so the fully-parallel point is never dropped.
 inline std::vector<int> mandelbrotThreadCounts() {
-  const int hw = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+  const int hw = benchmarkMaxThreads();
   std::set<int> counts;
   for (int n : {2, 8, 16, 32, 64, 128}) {
     if (n <= hw) {

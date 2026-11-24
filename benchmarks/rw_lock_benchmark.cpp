@@ -103,10 +103,7 @@ void BM_parallel(benchmark::State& state) {
 // above ~16 threads. Default benchmark caps at 16; enable DISPENSO_BENCH_ALL_RWLOCK
 // to test up to hw threads (very slow on high-core machines).
 static void CustomArgumentsRWLock(benchmark::internal::Benchmark* b) {
-  int hw = static_cast<int>(std::thread::hardware_concurrency());
-  if (hw == 0) {
-    hw = 4;
-  }
+  const int hw = benchmarkMaxThreads();
 #if defined(DISPENSO_BENCH_ALL_RWLOCK)
   std::set<int> threads = {2, 8, std::min(hw, 64), hw};
 #else
@@ -131,10 +128,7 @@ static void CustomArgumentsRWLock(benchmark::internal::Benchmark* b) {
 // same trajectory (the blow-up is unmistakable across 100x) for ~1/15th the time,
 // and the full sweep is preserved for the read-heavy periods these locks target.
 static void CustomArgumentsScalable(benchmark::internal::Benchmark* b) {
-  int hw = static_cast<int>(std::thread::hardware_concurrency());
-  if (hw == 0) {
-    hw = 4;
-  }
+  const int hw = benchmarkMaxThreads();
   const std::set<int> readHeavyThreads = {2, 8, hw, 2 * hw};
   const std::set<int> writeHeavyThreads = {2, 8, std::min(hw, 32), std::min(hw, 64)};
   for (int j : {2, 8, 128, 512}) {

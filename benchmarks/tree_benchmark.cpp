@@ -115,9 +115,9 @@ class Allocator {
   std::vector<Node> nodes_;
   std::atomic<uint64_t> epoch_{0};
   // Claimed by every thread, so kept off the lines every alloc reads (128 bytes: lines are
-  // prefetched in pairs).
+  // prefetched in pairs). As the last member, alignas also pads the class to 128 bytes, so
+  // nothing after an Allocator shares the pair either.
   alignas(128) std::atomic<size_t> next_{0};
-  char pad_[128 - sizeof(std::atomic<size_t>)];
 };
 
 const std::vector<uint32_t>& getModulos() {
@@ -277,7 +277,7 @@ folly::SemiFuture<folly::Unit> follyTree(
 
 template <size_t depth>
 void BM_folly_tree(benchmark::State& state) {
-  folly::CPUThreadPoolExecutor follyExec{std::thread::hardware_concurrency()};
+  folly::CPUThreadPoolExecutor follyExec{static_cast<size_t>(benchmarkMaxThreads())};
   Allocator alloc;
   alloc.reset(depth);
 
