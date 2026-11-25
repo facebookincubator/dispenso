@@ -276,8 +276,9 @@ def _strip_dirs(arg: str) -> str:
 
     Results are published, and directories reveal user names and machine
     layout. A value counts as a path when it is absolute or exists, so
-    benchmark filters such as BM_foo/1 are kept. "--opt=value" and
-    ";"-separated lists (CMAKE_PREFIX_PATH) are handled piecewise.
+    benchmark filters such as BM_foo/1 are kept. "--opt=value" (also nested,
+    as in "--cmake-args=-DVAR=value") and ";"-separated lists
+    (CMAKE_PREFIX_PATH) are handled piecewise.
     """
 
     def name(value: str) -> str:
@@ -294,7 +295,8 @@ def _strip_dirs(arg: str) -> str:
     prefix, sep, value = arg.partition("=")
     if not sep:
         return name(arg)
-    return prefix + sep + ";".join(name(part) for part in value.split(";"))
+    # The value may itself be "-DVAR=value" (--cmake-args=-DDISPENSO_DEPS_DIR=/home/...).
+    return prefix + sep + ";".join(_strip_dirs(part) for part in value.split(";"))
 
 
 # Cap on dirty paths listed, so a tree with many stray files cannot bloat
@@ -688,6 +690,11 @@ def run_benchmark(
         # google benchmark outputs JSON to stdout
         try:
             data = json.loads(result.stdout)
+            # google benchmark records the executable's full path, which names the build
+            # directory (and with it the user); keep the file name only, as for argv.
+            context = data.get("context") if isinstance(data, dict) else None
+            if isinstance(context, dict) and isinstance(context.get("executable"), str):
+                context["executable"] = _strip_dirs(context["executable"])
             return {
                 "name": benchmark_path.name,
                 "success": True,
