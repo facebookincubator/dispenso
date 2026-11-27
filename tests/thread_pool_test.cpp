@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -1093,3 +1094,36 @@ TEST(ThreadPool, ThreadsStayWithinTheProcessAffinity) {
   EXPECT_EQ(outside.load(), 0);
 }
 #endif // __linux__
+
+#if defined(__cpp_exceptions)
+// A generator that throws in the middle of a chunk of the pool's queue (chunks of 24 on 16
+// threads): the tasks made before the throw run, none leaks, and the pool keeps working.
+TEST(ThreadPool, BulkGeneratorThrowsMidChunk) {
+  auto alive = std::make_shared<int>(0);
+  std::atomic<size_t> made(0);
+  std::atomic<size_t> ran(0);
+  {
+    dispenso::ThreadPool pool(16);
+    for (size_t throwAt = 1; throwAt < 24; ++throwAt) {
+      EXPECT_THROW(
+          pool.scheduleBulk(
+              24,
+              [&](size_t i) {
+                if (i == throwAt) {
+                  throw std::runtime_error("generator");
+                }
+                made.fetch_add(1);
+                return [&ran, alive]() { ran.fetch_add(1); };
+              }),
+          std::runtime_error);
+      std::atomic<size_t> after(0);
+      pool.scheduleBulk(50, [&](size_t) { return [&after]() { after.fetch_add(1); }; });
+      while (after.load() < 50) {
+        std::this_thread::yield();
+      }
+    }
+  }
+  EXPECT_EQ(ran.load(), made.load());
+  EXPECT_EQ(alive.use_count(), 1);
+}
+#endif // __cpp_exceptions

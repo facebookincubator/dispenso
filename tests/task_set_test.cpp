@@ -1240,3 +1240,117 @@ TEST(TaskSet, HandedOffSetFinishesAcrossResize) {
     handed.reset();
   }
 }
+
+#if defined(__cpp_exceptions)
+namespace {
+// scheduleBulk whose generator throws at index throwAt: the exception reaches the caller (from
+// scheduleBulk, or from wait() when the set ran that index inline), the tasks made before it run
+// or are dropped, and wait() still returns (it must not wait for tasks that were never queued).
+// The set then works as before.
+template <typename SetT, typename... Tag>
+void bulkGeneratorThrows(size_t count, size_t throwAt, Tag... tag) {
+  dispenso::ThreadPool pool(4);
+  SetT tasks(pool);
+  std::atomic<size_t> ran(0);
+  bool caught = false;
+  try {
+    tasks.scheduleBulk(
+        count,
+        [&](size_t i) {
+          if (i == throwAt) {
+            throw std::runtime_error("generator");
+          }
+          return [&ran]() { ran.fetch_add(1); };
+        },
+        tag...);
+  } catch (const std::runtime_error&) {
+    caught = true;
+  }
+  try {
+    tasks.wait();
+  } catch (const std::runtime_error&) {
+    EXPECT_FALSE(caught);
+    caught = true;
+  }
+  EXPECT_TRUE(caught);
+  EXPECT_LE(ran.load(), throwAt);
+  const size_t before = ran.load();
+  tasks.scheduleBulk(10, [&](size_t) { return [&ran]() { ran.fetch_add(1); }; });
+  tasks.wait();
+  EXPECT_EQ(ran.load(), before + 10);
+}
+// A throw in the middle of a chunk that goes to the pool's queue (a pool big enough for chunks of
+// 24): every task the generator made is run or destroyed, and the set and pool keep working. A
+// task's functor may be destroyed just after wait() sees it done, so the copies are counted once
+// the pool is gone.
+template <typename SetT, typename... Tag>
+void bulkGeneratorThrowsMidChunk(Tag... tag) {
+  auto pool = std::make_unique<dispenso::ThreadPool>(16);
+  auto alive = std::make_shared<int>(0);
+  std::atomic<size_t> made(0);
+  std::atomic<size_t> ran(0);
+  for (size_t throwAt = 1; throwAt < 24; ++throwAt) {
+    SetT tasks(*pool);
+    bool caught = false;
+    try {
+      tasks.scheduleBulk(
+          24,
+          [&](size_t i) {
+            if (i == throwAt) {
+              throw std::runtime_error("generator");
+            }
+            made.fetch_add(1);
+            return [&ran, alive]() { ran.fetch_add(1); };
+          },
+          tag...);
+    } catch (const std::runtime_error&) {
+      caught = true;
+    }
+    try {
+      tasks.wait();
+    } catch (const std::runtime_error&) {
+      EXPECT_FALSE(caught);
+      caught = true;
+    }
+    EXPECT_TRUE(caught);
+    EXPECT_EQ(ran.load(), made.load());
+    std::atomic<size_t> after(0);
+    tasks.scheduleBulk(50, [&](size_t) { return [&after]() { after.fetch_add(1); }; }, tag...);
+    tasks.wait();
+    EXPECT_EQ(after.load(), 50u);
+  }
+  pool.reset();
+  EXPECT_EQ(alive.use_count(), 1);
+}
+} // namespace
+
+TEST(TaskSet, BulkGeneratorThrowsMidChunk) {
+  bulkGeneratorThrowsMidChunk<dispenso::TaskSet>();
+  bulkGeneratorThrowsMidChunk<dispenso::TaskSet>(dispenso::ForceQueuingTag());
+}
+TEST(ConcurrentTaskSet, BulkGeneratorThrowsMidChunk) {
+  bulkGeneratorThrowsMidChunk<dispenso::ConcurrentTaskSet>();
+  bulkGeneratorThrowsMidChunk<dispenso::ConcurrentTaskSet>(dispenso::ForceQueuingTag());
+}
+
+TEST(TaskSet, BulkGeneratorThrowsSmall) {
+  bulkGeneratorThrows<dispenso::TaskSet>(3, 1);
+}
+TEST(TaskSet, BulkGeneratorThrowsLarge) {
+  bulkGeneratorThrows<dispenso::TaskSet>(200, 150);
+}
+TEST(TaskSet, BulkGeneratorThrowsForceQueue) {
+  bulkGeneratorThrows<dispenso::TaskSet>(2, 1, dispenso::ForceQueuingTag());
+  bulkGeneratorThrows<dispenso::TaskSet>(200, 150, dispenso::ForceQueuingTag());
+}
+TEST(ConcurrentTaskSet, BulkGeneratorThrowsSmall) {
+  bulkGeneratorThrows<dispenso::ConcurrentTaskSet>(3, 1);
+}
+TEST(ConcurrentTaskSet, BulkGeneratorThrowsLarge) {
+  bulkGeneratorThrows<dispenso::ConcurrentTaskSet>(200, 150);
+}
+TEST(ConcurrentTaskSet, BulkGeneratorThrowsForceQueue) {
+  bulkGeneratorThrows<dispenso::ConcurrentTaskSet>(2, 1, dispenso::ForceQueuingTag());
+  bulkGeneratorThrows<dispenso::ConcurrentTaskSet>(200, 150, dispenso::ForceQueuingTag());
+}
+#endif // __cpp_exceptions

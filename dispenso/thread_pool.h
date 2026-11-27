@@ -337,8 +337,10 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 
   // Shared body for scheduleBulk/scheduleBulkPlaced. kPlaced selects
   // placed path (scheduleImplPlaced per-task) vs central queue (scheduleBulkEnqueue).
+  // If gen (or making a task) throws, the tasks not yet queued or run are uncounted from the
+  // pool's work and the exception propagates; published, if given, says how many were.
   template <bool kPlaced, typename Generator>
-  void scheduleBulkImpl(size_t count, Generator&& gen);
+  void scheduleBulkImpl(size_t count, Generator&& gen, size_t* published = nullptr);
 
   // Bulk placed scheduling: chunked submit through scheduleImplPlaced. Internal only —
   // exposed via ConcurrentTaskSet's scheduleBulk under TaskCost::kHeavy routing.
@@ -348,9 +350,15 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Core bulk enqueue: unconditionally stage, enqueue, and wake for a chunk of tasks.
   // Caller is responsible for load factor checks. Count should be small (e.g. <= 2*numThreads).
   // When a producer token is provided, uses token-based enqueue for better throughput.
+  // If gen throws, the tasks it made before the throw are queued and run, the rest of the chunk is
+  // queued as no-ops (gen is not called again), and the exception propagates once they are queued.
+  // published, if given, is increased by how many of gen's tasks were queued.
   template <typename Generator>
-  void
-  scheduleBulkEnqueue(size_t count, Generator&& gen, moodycamel::ProducerToken* token = nullptr);
+  void scheduleBulkEnqueue(
+      size_t count,
+      Generator&& gen,
+      moodycamel::ProducerToken* token = nullptr,
+      size_t* published = nullptr);
 
   // Threads looking for work: awake but not working, plus wakes on their way (a woken thread
   // takes ~10 us to arrive). The placed path and the wake chain wake another thread only while
@@ -413,16 +421,24 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Push task i to ring i (linear layout) for fork-join scheduling.
   // Tasks that don't fit in their ring go to central queue via fallbackToken.
   // Handles workRemaining_ accounting and waking (one batch wake at the end).
-  // The TaskSet's task counts must be managed by the caller.
+  // The TaskSet's task counts must be managed by the caller. If gen (or making a task) throws,
+  // the tasks already pushed stay queued (and are woken for), the rest are uncounted from the
+  // pool's work, and the exception propagates; published, if given, says how many were pushed.
   template <typename Generator>
-  void scheduleBulkToRings(size_t count, Generator&& gen, moodycamel::ProducerToken* fallbackToken);
+  void scheduleBulkToRings(
+      size_t count,
+      Generator&& gen,
+      moodycamel::ProducerToken* fallbackToken,
+      size_t* published = nullptr);
 
+  // Both count the tasks they push in done.
   template <typename Generator>
   DISPENSO_INLINE void scheduleBulkToRingsFastPath(
       size_t count,
       size_t ringCount,
       Generator&& gen,
-      moodycamel::ProducerToken* fallbackToken);
+      moodycamel::ProducerToken* fallbackToken,
+      size_t& done);
 
   template <typename Generator>
   DISPENSO_INLINE void scheduleBulkToRingsBatched(
@@ -430,7 +446,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
       size_t ringCount,
       size_t tasksPerRing,
       Generator&& gen,
-      moodycamel::ProducerToken* fallbackToken);
+      moodycamel::ProducerToken* fallbackToken,
+      size_t& done);
+
+  // Wakes threads for count tasks just pushed to the rings.
+  void wakeForRingBulk(size_t count);
 
   // Shared work-finding logic for both loop variants. Checks the thread's own ring and the
   // central queue. Returns true if work was found and executed.
@@ -1079,7 +1099,8 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsFastPath(
     size_t count,
     size_t ringCount,
     Generator&& gen,
-    moodycamel::ProducerToken* fallbackToken) {
+    moodycamel::ProducerToken* fallbackToken,
+    size_t& done) {
 #if !defined(DISPENSO_DISABLE_CASCADE_WAKERANGE)
   // Pattern C cascade: wrap each cascade-host thread's task in a lambda
   // that wakes its target group BEFORE running user work. Producer issues
@@ -1106,6 +1127,7 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsFastPath(
         enqueueToCentralQueue(std::move(task), fallbackToken);
       }
     }
+    ++done;
   }
 #else
   for (size_t ring = 0; ring < count && ring < ringCount; ++ring) {
@@ -1113,6 +1135,7 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsFastPath(
     if (!rings_[ring].try_push(std::move(task))) {
       enqueueToCentralQueue(std::move(task), fallbackToken);
     }
+    ++done;
   }
 #endif
 }
@@ -1123,7 +1146,8 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsBatched(
     size_t ringCount,
     size_t tasksPerRing,
     Generator&& gen,
-    moodycamel::ProducerToken* fallbackToken) {
+    moodycamel::ProducerToken* fallbackToken,
+    size_t& done) {
   constexpr size_t kMaxStage = Ring::capacity();
   size_t taskIdx = 0;
   for (size_t ring = 0; ring < ringCount && taskIdx < count; ++ring) {
@@ -1137,13 +1161,16 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsBatched(
     }
 
     size_t pushed = rings_[ring].try_push_batch(staged, toStage);
+    done += pushed;
 
     for (size_t j = pushed; j < toStage; ++j) {
       enqueueToCentralQueue(std::move(staged[j]), fallbackToken);
+      ++done;
     }
 
     for (size_t j = taskIdx + toStage; j < blockEnd; ++j) {
       enqueueToCentralQueue(gen(j), fallbackToken);
+      ++done;
     }
     taskIdx += blockSize;
   }
@@ -1153,7 +1180,8 @@ template <typename Generator>
 void ThreadPool::scheduleBulkToRings(
     size_t count,
     Generator&& gen,
-    moodycamel::ProducerToken* fallbackToken) {
+    moodycamel::ProducerToken* fallbackToken,
+    size_t* published) {
   if (count == 0) {
     return;
   }
@@ -1167,13 +1195,37 @@ void ThreadPool::scheduleBulkToRings(
   size_t ringCount = numRings_.load(std::memory_order_acquire);
   size_t tasksPerRing = (count + ringCount - 1) / ringCount;
 
-  if (tasksPerRing <= 1) {
-    scheduleBulkToRingsFastPath(count, ringCount, std::forward<Generator>(gen), fallbackToken);
-  } else {
-    scheduleBulkToRingsBatched(
-        count, ringCount, tasksPerRing, std::forward<Generator>(gen), fallbackToken);
+  size_t done = 0;
+#if defined(__cpp_exceptions)
+  try {
+#endif // __cpp_exceptions
+    if (tasksPerRing <= 1) {
+      scheduleBulkToRingsFastPath(
+          count, ringCount, std::forward<Generator>(gen), fallbackToken, done);
+    } else {
+      scheduleBulkToRingsBatched(
+          count, ringCount, tasksPerRing, std::forward<Generator>(gen), fallbackToken, done);
+    }
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    workRemaining_.fetch_sub(static_cast<ssize_t>(count - done), std::memory_order_relaxed);
+    if (published != nullptr) {
+      *published = done;
+    }
+    wakeForRingBulk(done);
+    throw;
   }
+#endif // __cpp_exceptions
+  if (published != nullptr) {
+    *published = done;
+  }
+  wakeForRingBulk(count);
+}
 
+inline void ThreadPool::wakeForRingBulk(size_t count) {
+  if (count == 0) {
+    return;
+  }
   auto* ws = detail::consumeLoad(wakeState_);
   if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
 #if !defined(DISPENSO_DISABLE_CASCADE_WAKERANGE)
@@ -1185,9 +1237,24 @@ void ThreadPool::scheduleBulkToRings(
 }
 
 namespace detail {
+// Where a BulkGenIter records that the generator threw.
+struct BulkGenState {
+#if defined(__cpp_exceptions)
+  std::exception_ptr error;
+  size_t failedAt = 0;
+  bool failed = false;
+#endif // __cpp_exceptions
+};
+
 // Generating iterator for scheduleBulkEnqueue. Produces OnceFunction objects
 // on-the-fly during enqueue_bulk, avoiding the need for a staging buffer.
 // moodycamel's enqueue_bulk uses single-pass input iterator semantics.
+//
+// Dereferencing never throws: moodycamel takes its no-rollback path for an element type that is
+// nothrow movable (OnceFunction), so a throw from inside enqueue_bulk would leave the queue with
+// elements reserved but not made, which consumers then wait on forever, and leak the tasks already
+// made. Instead the first throw is recorded and that element and the rest become no-ops, which run
+// like any task (so the pool's work count stays exact); scheduleBulkEnqueue rethrows afterwards.
 template <typename Generator>
 struct BulkGenIter {
   using difference_type = std::ptrdiff_t;
@@ -1198,8 +1265,23 @@ struct BulkGenIter {
 
   Generator* gen;
   size_t index;
+  BulkGenState* state;
   OnceFunction operator*() {
+#if defined(__cpp_exceptions)
+    if (DISPENSO_EXPECT(!state->failed, true)) {
+      try {
+        return (*gen)(index);
+      } catch (...) {
+        state->error = std::current_exception();
+        state->failedAt = index;
+        state->failed = true;
+      }
+    }
+    // Stored inline (an empty lambda), so making it allocates nothing and cannot throw.
+    return OnceFunction([]() {});
+#else
     return (*gen)(index);
+#endif // __cpp_exceptions
   }
   BulkGenIter& operator++() {
     ++index;
@@ -1217,22 +1299,36 @@ template <typename Generator>
 void ThreadPool::scheduleBulkEnqueue(
     size_t count,
     Generator&& gen,
-    moodycamel::ProducerToken* token) {
-  detail::BulkGenIter<typename std::remove_reference<Generator>::type> it{&gen, 0};
+    moodycamel::ProducerToken* token,
+    size_t* published) {
+  detail::BulkGenState genState;
+  detail::BulkGenIter<typename std::remove_reference<Generator>::type> it{&gen, 0, &genState};
 
   // Single atomic update + bulk enqueue
   workRemaining_.fetch_add(static_cast<ssize_t>(count), std::memory_order_release);
 
   DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();
   bool enqueued;
-  // A token whose producer could not be allocated is invalid; enqueueing through it would
-  // dereference a null producer.  Checking also tells GCC the producer is non-null, which
-  // otherwise reports -Wstringop-overflow on that path inside moodycamel.
-  if (token && DISPENSO_EXPECT(token->valid(), true)) {
-    enqueued = work_.enqueue_bulk(*token, it, count);
-  } else {
-    enqueued = work_.enqueue_bulk(it, count);
+#if defined(__cpp_exceptions)
+  try {
+#endif // __cpp_exceptions
+    // A token whose producer could not be allocated is invalid; enqueueing through it would
+    // dereference a null producer.  Checking also tells GCC the producer is non-null, which
+    // otherwise reports -Wstringop-overflow on that path inside moodycamel.
+    if (token && DISPENSO_EXPECT(token->valid(), true)) {
+      enqueued = work_.enqueue_bulk(*token, it, count);
+    } else {
+      enqueued = work_.enqueue_bulk(it, count);
+    }
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    // The queue threw before making any element (BulkGenIter itself never throws), so none of the
+    // batch is queued.
+    DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
+    workRemaining_.fetch_sub(static_cast<ssize_t>(count), std::memory_order_relaxed);
+    throw;
   }
+#endif // __cpp_exceptions
   DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
   if (DISPENSO_EXPECT(!enqueued, false)) {
     workRemaining_.fetch_sub(static_cast<ssize_t>(count), std::memory_order_relaxed);
@@ -1275,10 +1371,24 @@ void ThreadPool::scheduleBulkEnqueue(
       }
     }
   }
+#if defined(__cpp_exceptions)
+  if (DISPENSO_EXPECT(genState.failed, false)) {
+    if (published != nullptr) {
+      *published += genState.failedAt;
+    }
+    std::rethrow_exception(genState.error);
+  }
+#endif // __cpp_exceptions
+  if (published != nullptr) {
+    *published += count;
+  }
 }
 
 template <bool kPlaced, typename Generator>
-void ThreadPool::scheduleBulkImpl(size_t count, Generator&& gen) {
+void ThreadPool::scheduleBulkImpl(size_t count, Generator&& gen, size_t* published) {
+  if (published != nullptr) {
+    *published = 0;
+  }
   if (count == 0) {
     return;
   }
@@ -1287,6 +1397,9 @@ void ThreadPool::scheduleBulkImpl(size_t count, Generator&& gen) {
   if (!numPool) {
     for (size_t i = 0; i < count; ++i) {
       gen(i)();
+      if (published != nullptr) {
+        ++*published;
+      }
     }
     return;
   }
@@ -1300,6 +1413,9 @@ void ThreadPool::scheduleBulkImpl(size_t count, Generator&& gen) {
     if (curWork > loadFactor) {
       gen(i)();
       ++i;
+      if (published != nullptr) {
+        ++*published;
+      }
     } else {
       ssize_t room = loadFactor - curWork;
       size_t toEnqueue = std::min({count - i, chunkSize, static_cast<size_t>(room)});
@@ -1309,11 +1425,28 @@ void ThreadPool::scheduleBulkImpl(size_t count, Generator&& gen) {
       size_t base = i;
       if (kPlaced) {
         workRemaining_.fetch_add(static_cast<ssize_t>(toEnqueue), std::memory_order_release);
-        for (size_t j = 0; j < toEnqueue; ++j) {
-          scheduleImplPlaced({gen(base + j)}, nullptr);
+        size_t j = 0;
+#if defined(__cpp_exceptions)
+        try {
+#endif // __cpp_exceptions
+          for (; j < toEnqueue; ++j) {
+            scheduleImplPlaced({gen(base + j)}, nullptr);
+          }
+#if defined(__cpp_exceptions)
+        } catch (...) {
+          workRemaining_.fetch_sub(static_cast<ssize_t>(toEnqueue - j), std::memory_order_relaxed);
+          if (published != nullptr) {
+            *published += j;
+          }
+          throw;
+        }
+#endif // __cpp_exceptions
+        if (published != nullptr) {
+          *published += toEnqueue;
         }
       } else {
-        scheduleBulkEnqueue(toEnqueue, [&gen, base](size_t j) { return gen(base + j); });
+        scheduleBulkEnqueue(
+            toEnqueue, [&gen, base](size_t j) { return gen(base + j); }, nullptr, published);
       }
       i += toEnqueue;
     }
