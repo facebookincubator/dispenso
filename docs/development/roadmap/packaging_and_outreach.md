@@ -10,6 +10,8 @@ Per-release steps live in [process/release_checklist.md](../process/release_chec
 | Feature | Description | Priority |
 |---------|-------------|----------|
 | Benchmark automation | Script to run benchmarks and generate charts | High |
+| Release benchmarks without hand assembly (1.8) | For 1.7 the published data was assembled by hand: one Linux run plus a suite rerun merged in, a macOS run likewise, and Windows as the interquartile mean of five comparison rounds because processor-group placement makes single runs bimodal. Make one command per platform produce the dashboard file from several rounds (the comparison method on `bench/robust-compare`: trimmed means over shuffled rounds, recorded placement), with the machine setup recorded alongside | High |
+| Android runner (1.8) | Cross-build with the NDK's CMake toolchain, push the binaries with `adb`, run them with `adb shell` and pull the JSON back, so `run_benchmarks.py` covers Android (the published Android data came from Meta's internal build system) | High |
 | Compiler Explorer examples | Godbolt links in README for try-it-now experience | High |
 
 ## External submissions
@@ -66,7 +68,8 @@ header:
   splitting the largest test files, and trimming header includes.
 - Discord/Slack community channel
 - Benchmark dashboard follow-ups:
-  - In every rw_lock chart, on all four platforms, each lock is missing results at some thread counts, and `std::shared_mutex` and `dispenso::RWLock` are missing different ones. Find out why the benchmark's thread sweeps differ.
+  - In every rw_lock chart, on all four platforms, each lock is missing results at some thread counts, and `std::shared_mutex` and `dispenso::RWLock` are missing different ones. The sweeps differ on purpose (the `RWLock` spin lock stops at the small-pool counts; the read-heavy periods of the scalable locks also run the machine's thread count), so the chart should say so or plot each lock's own counts.
+  - Windows builds with Ninja instead of the Visual Studio generator, which builds projects in parallel but not the files within one: `chunked_for_test` needs `/bigobj`, and benchmark builds `-DDISPENSO_WERROR=OFF`.
   - On macOS (M4 Pro) the plain binary tree builds fastest serially, about 2.4x ahead of every parallel version, TBB included. The tree sizes may be too small for that machine to be a useful comparison.
 
 ### Code TODOs
