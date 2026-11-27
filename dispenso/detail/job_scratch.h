@@ -32,6 +32,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <new>
 #include <type_traits>
@@ -120,6 +121,68 @@ class JobScratch {
   std::vector<PageSpan> blocks_;
   size_t block_ = 0;
   size_t off_ = 0;
+};
+
+// A fork-join job's copy of a loop body, made by the worker that runs a chunk from the caller's
+// body. Copies made before fork-join jobs were all made on the submitting thread, one at a time; a
+// copy constructor that updates state in its source (a count of copies, say) relies on that. So a
+// body that is not trivially copyable is copied under a lock, one per body type, held only for the
+// copy. Trivially copyable bodies (most lambdas) are copied without one.
+template <typename Fn, bool kTrivial = std::is_trivially_copyable<Fn>::value>
+class JobBodyCopy {
+ public:
+  explicit JobBodyCopy(const Fn& src) : fn_(src) {}
+  const Fn& get() const {
+    return fn_;
+  }
+
+ private:
+  Fn fn_;
+};
+
+template <typename Fn>
+class JobBodyCopy<Fn, false> {
+ public:
+  explicit JobBodyCopy(const Fn& src) : guard_(), fn_(src) {
+    guard_.release();
+  }
+  const Fn& get() const {
+    return fn_;
+  }
+
+ private:
+  // Released right after the copy, or by its destructor if the copy throws.
+  class Guard {
+   public:
+    Guard() {
+      std::atomic<bool>& f = flag();
+      while (f.exchange(true, std::memory_order_acquire)) {
+        while (f.load(std::memory_order_relaxed)) {
+          cpuRelax();
+        }
+      }
+    }
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+    ~Guard() {
+      release();
+    }
+    void release() {
+      if (held_) {
+        held_ = false;
+        flag().store(false, std::memory_order_release);
+      }
+    }
+
+   private:
+    static std::atomic<bool>& flag() {
+      static std::atomic<bool> f(false);
+      return f;
+    }
+    bool held_ = true;
+  };
+  Guard guard_;
+  Fn fn_;
 };
 
 // A T constructed in a region of the calling thread's job scratch, destroyed with it.

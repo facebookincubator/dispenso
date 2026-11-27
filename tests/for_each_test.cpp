@@ -500,3 +500,45 @@ TEST(ForEach, BodyCopiesAreNotShared) {
   }
   EXPECT_EQ(total.load(), 50 * 1000);
 }
+
+namespace {
+// A body whose copy constructor counts copies through its source, as some do: correct only if no
+// two copies are made at once (copies were all made on the submitting thread before fork-join
+// jobs). Counts copies that overlap another.
+struct CopyCountingBody {
+  struct Counts {
+    std::atomic<bool> copying{false};
+    std::atomic<int> overlaps{0};
+    int copies = 0; // not atomic: copies must not race
+  };
+  explicit CopyCountingBody(Counts& c) : counts(&c) {}
+  CopyCountingBody(const CopyCountingBody& o) : counts(o.counts) {
+    if (counts->copying.exchange(true)) {
+      counts->overlaps.fetch_add(1);
+    }
+    ++counts->copies;
+    for (int i = 0; i < 200; ++i) {
+      std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+    counts->copying.store(false);
+  }
+  template <typename T>
+  void operator()(T&&) const {}
+  Counts* counts;
+};
+} // namespace
+
+TEST(ForEach, BodyCopiesDoNotOverlap) {
+  dispenso::ThreadPool pool(8);
+  std::vector<int> v(1000);
+  std::list<int> l(1000);
+  CopyCountingBody::Counts counts;
+  CopyCountingBody body(counts);
+  for (int rep = 0; rep < 50; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::for_each_n(tasks, v.begin(), v.size(), body);
+    dispenso::for_each(tasks, l.begin(), l.end(), body);
+  }
+  EXPECT_GT(counts.copies, 0);
+  EXPECT_EQ(counts.overlaps.load(), 0);
+}

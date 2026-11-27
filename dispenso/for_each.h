@@ -112,8 +112,8 @@ void for_each_n_schedule(
         auto& j = static_cast<Job&>(d);
         ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
           auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-          const Fn f(*j.f);
-          (*j.run)(f, slot);
+          const JobBodyCopy<Fn> f(*j.f);
+          (*j.run)(f.get(), slot);
         });
       }
     };
@@ -190,8 +190,8 @@ void for_each_n_schedule(
         auto& j = static_cast<Job&>(d);
         ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
           auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-          const Fn f(*j.f);
-          (*j.run)(f, slot);
+          const JobBodyCopy<Fn> f(*j.f);
+          (*j.run)(f.get(), slot);
         });
       }
     };

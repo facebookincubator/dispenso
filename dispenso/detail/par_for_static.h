@@ -166,8 +166,8 @@ void parallel_for_staticImpl(
           auto it = j.get().begin();
           std::advance(it, static_cast<ptrdiff_t>(chunk));
           auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-          const Fn f(*j.f);
-          detail::runBody(f, *it, bounds.first, bounds.second);
+          const detail::JobBodyCopy<Fn> f(*j.f);
+          detail::runBody(f.get(), *it, bounds.first, bounds.second);
         });
       }
     };
