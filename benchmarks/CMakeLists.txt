@@ -84,11 +84,10 @@ endif()
 
 find_package(folly)
 
-if (WIN32)
-  set (REQUIRED_LIBS dispenso benchmark::benchmark benchmark::benchmark_main taskflow)
-else (WIN32)
-  set (REQUIRED_LIBS dispenso benchmark::benchmark benchmark::benchmark_main pthread taskflow)
-endif (WIN32)
+# Threads::Threads is -pthread where the platform needs it and nothing where libc has threads
+# (Android has no libpthread to link).
+find_package(Threads REQUIRED)
+set (REQUIRED_LIBS dispenso benchmark::benchmark benchmark::benchmark_main Threads::Threads taskflow)
 
 if (TBB_FOUND)
   # Handle both old TBB (lowercase 'tbb' target) and new oneTBB (TBB::tbb target)
