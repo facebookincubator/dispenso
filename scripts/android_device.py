@@ -66,7 +66,11 @@ class Device:
         m = re.search(r"Thermal Status:\s*(\d+)", ts)
         if m:
             out["thermal_status"] = int(m.group(1))  # 0 none ... 6 shutdown
-        temps = re.findall(r"mValue=([0-9.]+), mType=\d+, mName=([A-Za-z0-9_\-]+)", ts)
+        # dumpsys lists cached temperatures (the last values reported, possibly stale peaks) before
+        # the current readings; use the current ones.
+        current = ts.split("Current temperatures from HAL:", 1)
+        current = current[1].split("Current cooling devices", 1)[0] if len(current) == 2 else ""
+        temps = re.findall(r"mValue=([0-9.]+), mType=\d+, mName=([A-Za-z0-9_\-]+)", current)
         if temps:
             out["temperatures_c"] = {name: float(v) for v, name in temps[:16]}
         bat = self.text("dumpsys battery")
