@@ -7,9 +7,12 @@
 
 #pragma once
 
-#ifdef _POSIX_C_SOURCE
+// Process CPU time comes from getrusage() wherever it exists. Android's C library has it but does
+// not define _POSIX_C_SOURCE, so the test is for Unix-like systems rather than for that macro.
+#if defined(_POSIX_C_SOURCE) || defined(__unix__) || defined(__APPLE__)
+#define DISPENSO_BENCH_HAS_RUSAGE 1
 #include <sys/resource.h>
-#endif // _POSIX_C_SOURCE
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -62,7 +65,7 @@ inline std::vector<int> benchmarkThreadCounts() {
   return result;
 }
 
-#if defined(_POSIX_C_SOURCE) || defined(__APPLE__)
+#if defined(DISPENSO_BENCH_HAS_RUSAGE)
 struct rusage g_rusage;
 
 inline void startRusage() {
@@ -156,8 +159,8 @@ inline void endRusage(benchmark::State& state) {
 }
 #else
 inline void startRusage() {}
-inline void endRusage(benchmark::State& state) {}
-#endif //_POSIX_C_SOURCE
+inline void endRusage(benchmark::State& /*state*/) {}
+#endif // DISPENSO_BENCH_HAS_RUSAGE
 
 inline double getMean(const std::vector<double>& data) {
   double sum = 0.0;
