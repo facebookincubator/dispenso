@@ -133,6 +133,12 @@ the command line. Since result files are published, the tree's location is
 not recorded and paths on the command line are reduced to file names. Commit
 before publishing measurements so the revision identifies what was measured.
 
+A published file may also carry `machine_info.run_notes`, a sentence or two the
+dashboard shows as a "Run Setup" card. Add it by hand whenever the published
+numbers depend on something a plain run would not reproduce: a non-default
+kernel or firmware setting, or results assembled from several runs (a suite
+rerun merged in, or a statistic over rounds), and say why.
+
 ### Run Options
 
 - `-B <regex>` — filter which benchmark executables to run

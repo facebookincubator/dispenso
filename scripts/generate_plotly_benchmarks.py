@@ -1695,6 +1695,8 @@ body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans',
 .info-card .label {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.5px; color:var(--text-muted); margin-bottom:4px; }}
 .info-card .value {{ font-size:16px; font-weight:600; }}
 .info-card .detail {{ font-size:12px; color:var(--text-secondary); margin-top:2px; }}
+.info-card.notes {{ grid-column:1 / -1; }}
+.info-card.notes .detail {{ font-size:13px; line-height:1.5; }}
 .info-card.deps {{ grid-column:span 2; }}
 @media (max-width:900px) {{ .info-card.deps {{ grid-column:span 1; }} }}
 .dep-table {{ width:100%; border-collapse:collapse; margin-top:6px; font-size:12px; }}
@@ -2079,6 +2081,15 @@ function buildDepsCard(deps) {{
          `<table class="dep-table">${{rows}}</table></div>`;
 }}
 
+// machine_info.run_notes: how the run was set up or assembled, where that differs from a plain
+// run_benchmarks.py run (a kernel option, results merged from several runs). Shown as written.
+function buildNotesCard(notes) {{
+  if (!notes) return '';
+  const esc = String(notes).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return '<div class="info-card notes"><div class="label">Run Setup</div>' +
+         `<div class="detail">${{esc}}</div></div>`;
+}}
+
 function buildInfoCards(machine) {{
   const compiler = machine.compiler || {{}};
   document.getElementById('infoCards').innerHTML = `
@@ -2087,6 +2098,7 @@ function buildInfoCards(machine) {{
     <div class="info-card"><div class="label">Compiler</div><div class="value">${{compiler.compiler_summary||'Unknown'}}</div><div class="detail">C++${{compiler.cxx_standard||'??'}} &middot; ${{compiler.build_type||''}}</div></div>
     <div class="info-card"><div class="label">Run Date</div><div class="value">${{(machine.timestamp||'').slice(0,10)}}</div><div class="detail">${{(machine.timestamp||'').slice(11,19)}}</div></div>
     ${{buildDepsCard(machine.dependencies)}}
+    ${{buildNotesCard(machine.run_notes)}}
   `;
 }}
 
