@@ -360,11 +360,25 @@ void coldCases(benchmark::internal::Benchmark* b) {
   }
 }
 
+// Launcher counts: benchmarkThreadCounts() up to half the machine, so the launchers and the pool
+// they share do not by themselves oversubscribe the CPUs (1, 2, 4, 8, 32, 56 on 112 CPUs; 1, 2, 4
+// on 10). Each launcher is a thread of its own, on top of the pool.
+std::vector<int> launcherCounts() {
+  std::vector<int> counts;
+  const int half = std::max(1, benchmarkMaxThreads() / 2);
+  for (int n : benchmarkThreadCounts()) {
+    if (n <= half) {
+      counts.push_back(n);
+    }
+  }
+  return counts;
+}
+
 void cases(benchmark::internal::Benchmark* b) {
   b->ArgNames({"launchers", "kind", "size"});
   for (int size : {0, 1}) {
     for (int kind : {kPfor, kRegion}) {
-      for (int k : {1, 2, 8, 16, 32}) {
+      for (int k : launcherCounts()) {
         b->Args({k, kind, size});
       }
     }

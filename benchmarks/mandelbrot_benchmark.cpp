@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <set>
 #include <thread>
 #include <vector>
 
@@ -205,8 +204,8 @@ void BM_omp_guided(benchmark::State& state) {
 }
 #endif // _OPENMP
 
-// A sparser low end than the shared benchmarkThreadCounts(). Two reasons, both
-// specific to this benchmark:
+// benchmarkThreadCounts() without its 1- and 4-thread points, for two reasons specific to this
+// benchmark:
 //   1. BM_serial is registered separately below, so the parallel variants do not
 //      need a 1-thread point to establish the serial reference (unlike the
 //      parallel_for suites, where 1-thread-vs-serial shows framework overhead).
@@ -214,17 +213,19 @@ void BM_omp_guided(benchmark::State& state) {
 //      so across 1,2,4,...,hw the 1- and 4-thread points alone are ~60% of the
 //      sweep, and at kLargeDim (4096^2 = 16.7M pixels) they are simply serial
 //      mandelbrot measured repeatedly.
-// hw is always included so the fully-parallel point is never dropped.
+// The rest follows the machine and any affinity mask (2, 8, 32, 56, 112 on 112 CPUs; 2, 8, 10 on
+// 10), and always includes the fully parallel point.
 inline std::vector<int> mandelbrotThreadCounts() {
-  const int hw = benchmarkMaxThreads();
-  std::set<int> counts;
-  for (int n : {2, 8, 16, 32, 64, 128}) {
-    if (n <= hw) {
-      counts.insert(n);
+  std::vector<int> counts;
+  for (int n : benchmarkThreadCounts()) {
+    if (n != 1 && n != 4) {
+      counts.push_back(n);
     }
   }
-  counts.insert(hw);
-  return std::vector<int>(counts.begin(), counts.end());
+  if (counts.empty()) {
+    counts.push_back(1); // a 1-CPU mask: keep one parallel point
+  }
+  return counts;
 }
 
 static void CustomArguments(benchmark::internal::Benchmark* b) {
