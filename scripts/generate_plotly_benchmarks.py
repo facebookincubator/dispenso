@@ -1231,9 +1231,12 @@ def build_pipeline_charts(benchmarks, suite):
 # fixed 100 ms sleep, so only its CPU is charted.
 _IDLE_SCENARIOS = [
     ("mostly_idle", "Chain of {} Tasks, One Runnable at a Time", True),
+    ("mixed_chain_kWorkThenSchedule", "Mixed-Cost Chain of {} Tasks, Work Then Schedule", True),
+    ("mixed_chain_kScheduleThenWork", "Mixed-Cost Chain of {} Tasks, Schedule Then Work", True),
     ("periodic_burst", "Burst After 5 ms Idle (1M-Element Dot Product)", True),
     ("very_idle", "CPU Used Across a 100 ms Idle Period", False),
 ]
+_MIXED_CHAIN_RE = re.compile(r"^BM_(\w+?)_mixed_chain<(k\w+)>/(\d+)/(\d+)")
 # Counters the benchmark records with getrusage(RUSAGE_SELF): the whole
 # process's user and system CPU seconds over a repetition. POSIX only.
 _RUSAGE_COUNTERS = ("\t0 User", "\t1 System")
@@ -1264,8 +1267,16 @@ def build_idle_pool_charts(benchmarks, suite):
     for bm in benchmarks:
         if bm.get("run_type") != "iteration" or bm.get("error_occurred"):
             continue
-        parsed = parse_benchmark_name(bm["name"].replace("BM_", ""))
-        threads = parsed.get("threads")
+        # mixed_chain is a template over the chain order: BM_<lib>_mixed_chain<kOrder>/<threads>/<n>,
+        # which parse_benchmark_name reads as a worksize; give each order its own scenario.
+        chain = _MIXED_CHAIN_RE.match(bm["name"])
+        if chain:
+            lib, order, threads, ws = chain.groups()
+            parsed = {"library": f"{lib}_mixed_chain_{order}", "worksize": ws}
+            threads = int(threads)
+        else:
+            parsed = parse_benchmark_name(bm["name"].replace("BM_", ""))
+            threads = parsed.get("threads")
         for scenario, _, _ in _IDLE_SCENARIOS:
             if parsed["library"].endswith("_" + scenario):
                 lib = parsed["library"][: -len(scenario) - 1]
