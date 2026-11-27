@@ -1140,6 +1140,46 @@ TEST(Future, WhenAnyDoesNotWaitForRunningInputTuple) {
       [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
 }
 
+// An input running on the waiting thread itself cannot finish while it waits: inside future a, on
+// a pool with one thread, wait for when_any(a, b) where b is queued behind a. b alone satisfies
+// the wait, so the waiting thread must get to it.
+template <typename MakeWinner>
+void whenAnyRunsQueuedInputWhileRunningOneWaits(MakeWinner makeWinner) {
+  dispenso::ThreadPool pool(1);
+  std::atomic<bool> published(false);
+  std::atomic<bool> running(false);
+  dispenso::Future<int> a;
+  a = dispenso::Future<int>(
+      [&]() {
+        while (!published.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        running.store(true, std::memory_order_release);
+        dispenso::Future<int> b([]() { return 17; }, pool);
+        return static_cast<int>(makeWinner(a, b).get());
+      },
+      pool);
+  published.store(true, std::memory_order_release);
+  // a runs on the pool's thread, not inline in get() below.
+  while (!running.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(a.get(), 1);
+}
+
+TEST(Future, WhenAnyRunsQueuedInputWhileRunningOneWaitsIters) {
+  whenAnyRunsQueuedInputWhileRunningOneWaits(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) {
+        std::vector<dispenso::Future<int>> v{a, b};
+        return dispenso::when_any(v.begin(), v.end());
+      });
+}
+
+TEST(Future, WhenAnyRunsQueuedInputWhileRunningOneWaitsTuple) {
+  whenAnyRunsQueuedInputWhileRunningOneWaits(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
+}
+
 TEST(Future, WhenAllTreeBuildIters) {
   std::atomic<uint32_t> val(0);
   auto result = makeTreeIters(6, val);
