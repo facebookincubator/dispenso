@@ -173,6 +173,10 @@ struct RegionContext {
   int32_t leaf = 0;
   int64_t lastVictim = -1;
   WeylProbe probe;
+  // Set while a region's root runs serially (see SerialRegion): where a spawn, run inline, leaves
+  // its exception so the root's other spawns still run. Declared whether or not exceptions are
+  // enabled, so every module sees the same layout.
+  std::exception_ptr* serialError = nullptr;
 };
 // The calling thread's context, which the library owns (one per thread across all modules).
 DISPENSO_DLL_ACCESS RegionContext& regionContextImpl();
@@ -621,6 +625,7 @@ struct RegionJob : JobDescriptor {
     ctx.slot = rec;
     ctx.me = me;
     ctx.current = nullptr;
+    ctx.serialError = nullptr;
     ctx.lastVictim = -1;
     ctx.probe = WeylProbe(static_cast<uint32_t>(rec));
     if (me->listedGen != job.gen) {
@@ -662,6 +667,18 @@ void jobSpawn(F&& f) {
   RegionContext& ctx = regionContext();
   RegionJob* job = ctx.job;
   if (job == nullptr || ctx.current == nullptr) {
+#if defined(__cpp_exceptions)
+    if (ctx.serialError != nullptr) {
+      try {
+        std::forward<F>(f)();
+      } catch (...) {
+        if (!*ctx.serialError) {
+          *ctx.serialError = std::current_exception();
+        }
+      }
+      return;
+    }
+#endif // __cpp_exceptions
     std::forward<F>(f)();
     return;
   }
@@ -674,6 +691,41 @@ void jobSpawn(F&& f) {
   }
   job->notePush(*ctx.me);
 }
+
+// Runs a region's root on the calling thread, outside any region: its spawns then run inline, so
+// the call returns only after they have. Without this a root run serially inside another region
+// (an outer region on another pool, or one that took every job slot) would spawn into that region,
+// and its children could run after the call returned, past the lifetime of what they reference.
+// A spawn that throws does not stop the others: finish() rethrows the first exception once the root
+// has returned, as a region does once its work has finished. Restores the caller's context
+// afterwards, also when the root throws.
+class SerialRegion {
+ public:
+  explicit SerialRegion(RegionContext& ctx) : ctx_(ctx), saved_(ctx) {
+    ctx_.job = nullptr;
+    ctx_.current = nullptr;
+    ctx_.serialError = &error_;
+  }
+  SerialRegion(const SerialRegion&) = delete;
+  SerialRegion& operator=(const SerialRegion&) = delete;
+  ~SerialRegion() {
+    ctx_ = saved_;
+  }
+  // Called once the root has returned.
+  void finish() {
+    ctx_ = saved_;
+#if defined(__cpp_exceptions)
+    if (error_) {
+      std::rethrow_exception(error_);
+    }
+#endif // __cpp_exceptions
+  }
+
+ private:
+  RegionContext& ctx_;
+  RegionContext saved_;
+  std::exception_ptr error_;
+};
 
 // Runs root() as a region on pool and returns once it and everything it spawned have finished.
 template <typename F>
@@ -714,7 +766,9 @@ void jobRegion(ThreadPool& pool, F&& root) {
   }
   const size_t numSlots = pool.numThreads() + 1;
   if (numSlots < 2) {
+    SerialRegion serial(ctx);
     std::forward<F>(root)();
+    serial.finish();
     return;
   }
   struct JobHolder {
@@ -748,7 +802,9 @@ void jobRegion(ThreadPool& pool, F&& root) {
           JobOwnership::kSharedNoHelpers,
           &RegionJob::waitAsCaller)) {
     // No job slot free: run it on this thread (spawns run inline outside a region).
+    SerialRegion serial(ctx);
     rootFn();
+    serial.finish();
     return;
   }
   // The fork-join job can end before the region does: another thread may have taken the root's
