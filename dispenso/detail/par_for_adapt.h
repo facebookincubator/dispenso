@@ -306,7 +306,8 @@ bool parallel_for_adaptForkJoin(
           ((std::max<uint64_t>(1, minItemsPerChunk) + granularity - 1) / granularity);
   const uint64_t size = static_cast<uint64_t>(static_cast<Wide>(end) - static_cast<Wide>(start));
   const uint64_t items = size / unit + (size % unit != 0);
-  if (items == 0 || items >= 0xffffffffu || numSlots < 2) {
+  if (!ForkJoinAccess::isTaskSet<TaskSetT>() || items == 0 || items >= 0xffffffffu ||
+      numSlots < 2) {
     return false;
   }
 

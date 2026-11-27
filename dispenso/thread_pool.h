@@ -59,6 +59,8 @@ T* consumeLoad(std::atomic<T*>& ptr) {
 }
 } // namespace detail
 
+class TaskSetBase;
+
 namespace detail {
 struct ForkJoinAccess;
 struct WsJob;
@@ -745,6 +747,14 @@ struct ForkJoinAccess {
     FunctionJob job(run, ctx);
     return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, JobOwnership::kOwned);
   }
+  // Whether TaskSetT is one of dispenso's task sets, whose private hooks (below) the loops'
+  // fork-join jobs use. Loops also accept other types with a task set's public interface
+  // (pool(), numPoolThreads(), scheduleBulk(), wait()); those run as scheduled tasks, without
+  // fork-join jobs.
+  template <typename TaskSetT>
+  static constexpr bool isTaskSet() {
+    return std::is_base_of<TaskSetBase, TaskSetT>::value;
+  }
   // Bulk-schedules a parallel_for's worker tasks: scheduleBulk with the given pool-recursion load
   // factor (see detail::scheduleLoopTasks).
   template <typename TaskSetT, typename Generator>
@@ -753,12 +763,42 @@ struct ForkJoinAccess {
       size_t count,
       Generator&& gen,
       float poolRecursiveLoadFactor) {
-    taskSet.scheduleBulkLoop(count, std::forward<Generator>(gen), poolRecursiveLoadFactor);
+    scheduleBulkLoop(
+        taskSet,
+        count,
+        std::forward<Generator>(gen),
+        poolRecursiveLoadFactor,
+        std::integral_constant<bool, isTaskSet<TaskSetT>()>());
   }
-  // See TaskSetBase::runAsTask.
+  // See TaskSetBase::runAsTask. Reached only from fork-join jobs, which run only for dispenso's
+  // task sets (see isTaskSet); for other types it only has to compile.
   template <typename TaskSetT, typename F>
   static void runAsTask(TaskSetT& taskSet, F&& f) {
+    runAsTask(taskSet, std::forward<F>(f), std::integral_constant<bool, isTaskSet<TaskSetT>()>());
+  }
+
+ private:
+  template <typename TaskSetT, typename Generator>
+  static void scheduleBulkLoop(
+      TaskSetT& taskSet,
+      size_t count,
+      Generator&& gen,
+      float poolRecursiveLoadFactor,
+      std::true_type) {
+    taskSet.scheduleBulkLoop(count, std::forward<Generator>(gen), poolRecursiveLoadFactor);
+  }
+  template <typename TaskSetT, typename Generator>
+  static void
+  scheduleBulkLoop(TaskSetT& taskSet, size_t count, Generator&& gen, float, std::false_type) {
+    taskSet.scheduleBulk(count, std::forward<Generator>(gen));
+  }
+  template <typename TaskSetT, typename F>
+  static void runAsTask(TaskSetT& taskSet, F&& f, std::true_type) {
     taskSet.runAsTask(std::forward<F>(f));
+  }
+  template <typename TaskSetT, typename F>
+  static void runAsTask(TaskSetT&, F&& f, std::false_type) {
+    std::forward<F>(f)();
   }
 };
 } // namespace detail

@@ -145,7 +145,7 @@ void parallel_for_staticImpl(
   // instead of packaging and pushing one task per thread. Falls back to per-thread tasks when
   // every fork-join job slot of the pool is busy (e.g. loops already running on the pool from
   // other tasks).
-  if (wait && numThreads >= 2) {
+  if (wait && numThreads >= 2 && detail::ForkJoinAccess::isTaskSet<TaskSetT>()) {
     // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),
     // with its own copy of f, as each per-task functor below has (a body may keep mutable
     // per-copy state). The

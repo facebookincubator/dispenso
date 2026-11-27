@@ -9,6 +9,7 @@
 #include <list>
 #include <vector>
 
+#include <dispenso/for_each.h>
 #include <dispenso/parallel_for.h>
 
 #include <gtest/gtest.h>
@@ -525,4 +526,51 @@ TEST(GreedyFor, StaticBodyCopiesDoNotOverlap) {
   }
   EXPECT_GT(counts.copies, 0);
   EXPECT_EQ(counts.overlaps.load(), 0);
+}
+
+namespace {
+// A type with a task set's public interface that wraps one: the loops accept these too.
+struct TaskSetAdapter {
+  dispenso::TaskSet& set;
+  dispenso::ThreadPool& pool() {
+    return set.pool();
+  }
+  dispenso::ssize_t numPoolThreads() {
+    return set.numPoolThreads();
+  }
+  template <typename... Args>
+  void scheduleBulk(Args&&... args) {
+    set.scheduleBulk(std::forward<Args>(args)...);
+  }
+  bool wait() {
+    return set.wait();
+  }
+};
+} // namespace
+
+TEST(GreedyFor, TaskSetAdapter) {
+  dispenso::ThreadPool pool(4);
+  dispenso::TaskSet set(pool);
+  TaskSetAdapter adapter{set};
+  for (auto chunking : {dispenso::ParForChunking::kStatic, dispenso::ParForChunking::kAdaptive}) {
+    std::vector<int> v(10000, 0);
+    dispenso::ParForOptions options;
+    options.defaultChunking = chunking;
+    dispenso::parallel_for(
+        adapter,
+        0,
+        static_cast<int>(v.size()),
+        [&v](int i) { ++v[static_cast<size_t>(i)]; },
+        options);
+    dispenso::parallel_for(
+        adapter, dispenso::makeChunkedRange(0, static_cast<int>(v.size()), 64), [&v](int b, int e) {
+          for (int i = b; i < e; ++i) {
+            ++v[static_cast<size_t>(i)];
+          }
+        });
+    dispenso::for_each_n(adapter, v.begin(), v.size(), [](int& x) { ++x; });
+    for (int x : v) {
+      ASSERT_EQ(x, 3);
+    }
+  }
 }
