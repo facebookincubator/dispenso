@@ -792,6 +792,9 @@ def run_benchmark(
             context = data.get("context") if isinstance(data, dict) else None
             if isinstance(context, dict) and isinstance(context.get("executable"), str):
                 context["executable"] = _strip_dirs(context["executable"])
+            if isinstance(context, dict):
+                # The machine's name says nothing about the results and may name its owner.
+                context.pop("host_name", None)
             return {
                 "name": benchmark_path.name,
                 "success": True,

@@ -151,6 +151,8 @@ def run_benchmark(
     context = data.get("context") if isinstance(data, dict) else None
     if isinstance(context, dict) and isinstance(context.get("executable"), str):
         context["executable"] = strip_dirs(context["executable"])
+    if isinstance(context, dict):
+        context.pop("host_name", None)  # as run_benchmark() does on the host
     return {"name": name, "success": True, "data": data,
             "thermal_before": before, "thermal_after": after}
 
