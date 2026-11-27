@@ -11,6 +11,7 @@ Per-release steps live in [process/release_checklist.md](../process/release_chec
 |---------|-------------|----------|
 | Benchmark automation | Script to run benchmarks and generate charts | High |
 | Release benchmarks without hand assembly (1.8) | For 1.7 the published data was assembled by hand: one Linux run plus a suite rerun merged in, a macOS run likewise, and Windows as the interquartile mean of five comparison rounds because processor-group placement makes single runs bimodal. Make one command per platform produce the dashboard file from several rounds (the comparison method on `bench/robust-compare`: trimmed means over shuffled rounds, recorded placement), with the machine setup recorded alongside | High |
+| folly on every platform (1.8) | The 1.7 dashboard has folly only on Linux and macOS: the Windows comparison builds with `-DBENCHMARK_WITHOUT_FOLLY=ON`, and the Android run skips it because the earlier Android data came from Meta's internal build. Build folly for Windows (vcpkg's `folly` port) and cross-build it for Android with the NDK, so every platform compares against the same peers | High |
 | Android runner (1.8) | Cross-build with the NDK's CMake toolchain, push the binaries with `adb`, run them with `adb shell` and pull the JSON back, so `run_benchmarks.py` covers Android (the published Android data came from Meta's internal build system) | High |
 | Compiler Explorer examples | Godbolt links in README for try-it-now experience | High |
 
