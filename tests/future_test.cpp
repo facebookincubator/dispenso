@@ -1506,3 +1506,42 @@ TEST(Future, MoveThenRefCountThreadPool) {
   }
   EXPECT_EQ(sp.use_count(), 1);
 }
+
+// A set's wait stops helping once its own work is done. On a one-thread pool, future a waits for a
+// nested set whose last task queues an unrelated task b that waits for a. The dependency is
+// one-way (b needs a, a needs only its set), but a waiter that went on running queued work after
+// its set finished would run b on a's stack, and b would wait for a forever.
+template <typename SetT>
+void setWaitStopsOnceDone() {
+  dispenso::ThreadPool pool(1);
+  std::atomic<bool> published(false);
+  std::atomic<bool> running(false);
+  dispenso::Future<int> a;
+  a = dispenso::Future<int>(
+      [&]() {
+        while (!published.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        running.store(true, std::memory_order_release);
+        SetT nested(pool);
+        nested.schedule(
+            [&]() { pool.schedule([&]() { a.wait(); }, dispenso::ForceQueuingTag()); },
+            dispenso::ForceQueuingTag());
+        nested.wait();
+        return 17;
+      },
+      pool);
+  published.store(true, std::memory_order_release);
+  while (!running.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(a.get(), 17);
+}
+
+TEST(Future, ConcurrentTaskSetWaitStopsOnceDone) {
+  setWaitStopsOnceDone<dispenso::ConcurrentTaskSet>();
+}
+
+TEST(Future, TaskSetWaitStopsOnceDone) {
+  setWaitStopsOnceDone<dispenso::TaskSet>();
+}

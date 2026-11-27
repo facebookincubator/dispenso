@@ -360,12 +360,14 @@ bool ConcurrentTaskSet::waitSlow() {
       }
     }
     bool ran = helpFromDeques(minSize);
-    // Drain central queue
-    while (pool_.tryExecuteNext()) {
+    // Drain the central queue, then the rings (work may have been pushed via proactive wake).
+    // Recheck after every task: once our set is done, stop. These hold other work too, and a task
+    // run here after our work is done can only delay us, or deadlock if it waits for whatever
+    // waits on us (see docs/blocking_and_deadlock.md).
+    while (outstandingAll() && pool_.tryExecuteNext()) {
       ran = true;
     }
-    // Drain rings — work may have been pushed via proactive wake
-    while (pool_.tryExecuteNextFromRings(startRing)) {
+    while (outstandingAll() && pool_.tryExecuteNextFromRings(startRing)) {
       ran = true;
     }
     idle = ran ? 0 : idle + 1;
@@ -445,10 +447,11 @@ bool TaskSet::waitSlow() {
     if (detail::WsJob* ws = pool_.sharedWs_.load(std::memory_order_acquire)) {
       ran = detail::wsHelpShared(pool_, ws, 1);
     }
-    while (pool_.tryExecuteNext()) {
+    // Recheck after every task, as ConcurrentTaskSet::waitSlow does.
+    while (outstanding() && pool_.tryExecuteNext()) {
       ran = true;
     }
-    while (pool_.tryExecuteNextFromRings(startRing)) {
+    while (outstanding() && pool_.tryExecuteNextFromRings(startRing)) {
       ran = true;
     }
     if (outstanding()) {

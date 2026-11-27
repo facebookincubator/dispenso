@@ -20,9 +20,13 @@ few less so, and how to avoid them.
    already depends on: the primitive's own work, including the work of loops nested inside it.
    It would have to wait for that work anyway, so running it never causes a deadlock that simply
    blocking would not. Work the wait does not depend on (another loop's chunks, a queued task)
-   could, so it is left to other threads. Some waits (currently `TaskSet::wait`) may also run
-   other queued pool work while they wait; that is an optimization, not something to rely on,
-   and may change.
+   could, so it is left to other threads. `TaskSet::wait` and `ConcurrentTaskSet::wait` (and
+   `tryWait`) are the exception today: a set's tasks can sit in the pool's shared queues, where
+   the waiter cannot tell them from other work, so while the set has tasks left these waits may
+   also run unrelated queued pool work. They stop as soon as their own set's work is done. Don't
+   rely on either behaviour; it may change. If an unrelated task they run blocks on something
+   that waits for the waiting thread's caller, the two deadlock: see the service-task case
+   below.
 
 ## Obvious ways to deadlock
 
