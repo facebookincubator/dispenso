@@ -64,8 +64,9 @@ namespace dispenso {
 namespace detail {
 
 // Platform-tunable wake parameters.
-// BranchFactor: the largest wake count ThreadPool serves with direct
-// claimAndWakeOne calls; larger wakes go through cascadeWakeSeed.
+// BranchFactor: the most wakes a central-queue bulk schedule claims directly
+// (claimAndWakeOne); the wake chain takes a deeper backlog from there. Ring
+// schedules wake the threads they placed work for (cascadeWakeSeed).
 // Override via -DDISPENSO_TUNE_WAKE_BRANCH_FACTOR=N for cross-platform tuning.
 #if defined(DISPENSO_TUNE_WAKE_BRANCH_FACTOR)
 constexpr int32_t kDefaultWakeBranchFactor = DISPENSO_TUNE_WAKE_BRANCH_FACTOR;
@@ -132,8 +133,8 @@ class PoolWakeState {
   //  - numThreads: total number of pool worker threads.
   //  - groupSize: number of threads per wake group (typically matching CpuSet
   //    topology groups).
-  //  - branchFactor: largest wake count served by direct claimAndWakeOne calls;
-  //    larger wakes go through the cascade (ThreadPool's bulk-enqueue path).
+  //  - branchFactor: most wakes a central-queue bulk schedule claims directly
+  //    (the wake chain takes a deeper backlog from there).
   DISPENSO_DLL_ACCESS PoolWakeState(
       int32_t numThreads,
 #if defined(DISPENSO_TUNE_WAKE_GROUP_SIZE)

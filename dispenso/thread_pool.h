@@ -1341,33 +1341,24 @@ void ThreadPool::scheduleBulkEnqueue(
   // Mark queue as possibly-non-empty so spinning workers will try_dequeue.
   setQueueHint();
 
-  // Wake appropriate threads. Cap by actual sleeping count to avoid over-waking.
-  // Spinning threads (numNotWorking - totalSleeping) will find enqueued work
-  // naturally, so only wake enough sleepers to cover the deficit beyond the
-  // spinner threshold.
+  // Proactive wake, as for a single task: with few threads searching, claim wakes in groups with
+  // sleepers to spare, wherever they are (central-queue work runs on any thread), at most the
+  // branch factor of them. Deeper backlogs are left to the wake chain (chainWake), which ramps up
+  // through the threads that find work and stops once a woken thread finds none. Waking a sleeper
+  // per queued task instead woke nearly every sleeper for each chunk of a large bulk: for short
+  // tasks they arrived to an empty queue and parked again, and the producer paid for the wakes
+  // (10000 short tasks on 112 threads: ~4200 context switches per call, 2.4x slower).
   auto* ws = detail::consumeLoad(wakeState_);
   if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
     int32_t sleeping = ws->totalSleeping();
-    if (sleeping > 0) {
-      int32_t notWorking = numNotWorking_.load(std::memory_order_relaxed);
-      int32_t spinning = std::max(int32_t{0}, notWorking - sleeping);
-      // Only count spinners beyond the threshold as "covering" tasks
-      int32_t effectiveSpinners = std::max(int32_t{0}, spinning - kSpinnerWakeThreshold + 1);
-      int32_t toWake = std::max(int32_t{0}, static_cast<int32_t>(count) - effectiveSpinners);
-      toWake = std::min(toWake, sleeping);
-      if (toWake <= ws->branchFactor()) {
-        // Small N: direct claim+wake, no cascade overhead.
-        for (int32_t i = 0; i < toWake; ++i) {
-          if (ws->claimAndWakeOne() < 0) {
-            break;
-          }
+    if (sleeping > 0 && searchingThreads(*ws, sleeping) < kSpinnerWakeThreshold) {
+      int32_t toWake = std::min(
+          std::min(static_cast<int32_t>(std::min<size_t>(count, INT32_MAX)), ws->branchFactor()),
+          sleeping);
+      for (int32_t i = 0; i < toWake; ++i) {
+        if (ws->claimAndWakeOne() < 0) {
+          break;
         }
-      } else {
-        // Large N: cascadeWakeSeed bumps and wakes every affected group
-        // directly. Central-queue work is found by the standard
-        // tryFindAndExecuteWork loop on each woken thread — no per-thread ring
-        // pre-staging needed.
-        ws->cascadeWakeSeed(toWake);
       }
     }
   }

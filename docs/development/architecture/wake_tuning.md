@@ -17,10 +17,20 @@ Producers wake threads via three primitives:
 | `bumpAndWakeAll()` | wake all parked waiters on this address | `futex_wake(addr, INT_MAX)` / `__ulock_wake_all` / `WakeByAddressAll` |
 | `bumpAndWakeN(n, total)` | wake N waiters | Linux/FreeBSD: one exact-K syscall. macOS: loop wake-one, or fall through to wake-all at the threshold below. Windows: `WakeByAddressSingle` if the group has one waiter, otherwise `WakeByAddressAll`. |
 
-A wake of up to `branchFactor` threads claims and wakes sleepers one at a
-time. Larger wakes bump and wake every affected group directly; on the
-fork-join ring path, the first threads to wake also run pre-staged tasks
-that wake further groups.
+Work in the central queue can run on any thread. A schedule to it, single
+or bulk, wakes only while fewer than two threads are searching for work, and
+then claims at most `branchFactor` wakes one at a time, wherever sleepers are
+(the waker's NUMA node first, `claimAndWakeOne`). A deeper backlog ramps up
+through the wake chain: a thread that finds a task wakes one or two more
+while none is left searching and the queue holds more work than awake
+threads, after the Go runtime scheduler. Waking a sleeper per queued task
+instead woke nearly every sleeper for each chunk of a large bulk schedule;
+for short tasks they arrived to an empty queue and parked again (10000
+short tasks on 112 threads: about 4200 context switches per call, 2.4x
+slower). Work placed on rings wakes the groups of the threads it was placed
+for (`cascadeWakeSeed`), bumping every affected group's epoch and waking a
+group's sleepers with one call; on the fork-join ring path, the first threads
+to wake also run pre-staged tasks that wake further groups.
 
 ## The knobs
 
@@ -29,7 +39,7 @@ All are compile-time overrides passed as `-D` flags:
 | macro | default | description |
 |---|---|---|
 | `DISPENSO_TUNE_WAKE_GROUP_SIZE` | 8 (all platforms) | Threads per wake group (max 56: the sleep mask shares a word with the pending-wake count). Larger = fewer groups to wake, more contention on each group's futex and sleep mask. |
-| `DISPENSO_TUNE_WAKE_BRANCH_FACTOR` | 4 (Linux/macOS), 8 (Windows) | Largest wake count served by claiming and waking sleepers one at a time; larger wakes wake whole groups. |
+| `DISPENSO_TUNE_WAKE_BRANCH_FACTOR` | 4 (Linux/macOS), 8 (Windows) | Most wakes a central-queue bulk schedule claims directly; the wake chain takes a deeper backlog from there. |
 | `DISPENSO_TUNE_WAKE_ALL_THRESHOLD` | INT_MAX | macOS only: K at which `bumpAndWakeN` switches from looping wake-one to a single wake-all. K wake-ones cost about the same as one wake-all there, so wake-one wins by avoiding spurious wakes. Linux/FreeBSD wake exactly K in one syscall, and Windows never loops wake-one (see Background), so no other platform reads it. |
 | `DISPENSO_TUNE_FIXED_SPIN_ITERS` | 400 (Linux/macOS), 200 (Windows) | Iterations of the work-finding loop before an idle worker parks. 0 parks immediately. |
 | `DISPENSO_TUNE_SPIN_CHECK_INTERVAL` | 64 (Linux), 32 (macOS), 256 (Windows) | Length of the lean-spin warm-up, during which an idle worker checks only its own ring. Must be a power of 2. |
