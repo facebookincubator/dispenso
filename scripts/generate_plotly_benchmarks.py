@@ -610,29 +610,37 @@ def build_future_charts(benchmarks, suite):
 # programming models (see the comment at the top of tree_benchmark.cpp). Each
 # published benchmark maps to (chart, implementation); a tree benchmark not
 # listed here stops generation, so a new one is classified deliberately.
-_TREE_PI = "dispenso::parallel_invoke"
+_TREE_INV = "dispenso::parallel_invoke"
+_TREE_PI = "dispenso::parallel_invoke (TaskSet)"
 _TREE_TS = "dispenso::TaskSet (inline)"
 _TREE_PF = "dispenso::parallel_for (frontier)"
 _TREE_SERIES = {
     "BM_serial_tree": ("build", "serial"),
     "BM_tbb_tree": ("build", "TBB"),
     "BM_folly_tree": ("build", "folly"),
+    "BM_dispenso_invoke_tree": ("build", _TREE_INV),
     "BM_dispenso_taskset_tree_parallel_invoke": ("build", _TREE_PI),
     "BM_dispenso_taskset_tree_inline": ("build", _TREE_TS),
     "BM_dispenso_parfor_tree": ("build", _TREE_PF),
     "BM_serial_tree_work": ("work", "serial"),
     "BM_tbb_tree_work": ("work", "TBB"),
+    "BM_dispenso_invoke_tree_work": ("work", _TREE_INV),
     "BM_dispenso_taskset_tree_parallel_invoke_work": ("work", _TREE_PI),
     "BM_dispenso_taskset_tree_inline_work": ("work", _TREE_TS),
     "BM_dispenso_parfor_tree_work": ("work", _TREE_PF),
     "BM_kdtree_serial": ("kdtree", "serial"),
     "BM_kdtree_tbb": ("kdtree", "TBB"),
+    "BM_kdtree_dispenso_invoke": ("kdtree", _TREE_INV),
     "BM_kdtree_dispenso_parallel_invoke": ("kdtree", _TREE_PI),
     "BM_kdtree_dispenso_taskset_inline": ("kdtree", _TREE_TS),
     "BM_4ary_serial": ("4ary", "serial"),
     "BM_4ary_tbb": ("4ary", "TBB"),
     "BM_4ary_dispenso_parallel_invoke": ("4ary", _TREE_PI),
+    "BM_4ary_dispenso_invoke": ("4ary", _TREE_INV),
     "BM_4ary_dispenso_manual_inline": ("4ary", _TREE_TS),
+    "BM_8ary_tbb": ("8ary", "TBB"),
+    "BM_8ary_dispenso_invoke": ("8ary", _TREE_INV),
+    "BM_8ary_dispenso_parallel_invoke": ("8ary", _TREE_PI),
 }
 _TREE_CHARTS = [
     # (chart, title, {template arguments: category})
@@ -648,13 +656,15 @@ _TREE_CHARTS = [
     ),
     ("kdtree", "KD-Tree Partition (1M points)", {None: "1M points"}),
     ("4ary", "4-ary Tree with Heavy Work (64K leaves)", {None: "64K leaves"}),
+    ("8ary", "8-ary Tree with Heavy Work (32K leaves)", {None: "32K leaves"}),
 ]
-_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_PI, _TREE_TS, _TREE_PF]
+_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_INV, _TREE_PI, _TREE_TS, _TREE_PF]
 _TREE_COLORS = {
     "serial": get_color("serial"),
     "TBB": get_color("tbb"),
     "folly": get_color("folly"),
-    _TREE_PI: "#2ecc71",  # green, as dispenso elsewhere
+    _TREE_INV: "#2ecc71",  # green, as dispenso elsewhere
+    _TREE_PI: "#82e0aa",  # light green
     _TREE_TS: "#1e8449",  # dark green
     _TREE_PF: "#00bcd4",  # cyan
 }
@@ -2217,6 +2227,12 @@ _UNPUBLISHED_BEFORE_RENAME = {
     "BM_dispenso_taskset_tree_hybrid_work",
     "BM_kdtree_dispenso_taskset_bulk",
     "BM_4ary_dispenso_bulk",
+    # The job-region builders (detail:: API), renamed for 1.7 after its results were recorded.
+    "BM_dispenso_rg_tree",
+    "BM_dispenso_rg_tree_work",
+    "BM_kdtree_dispenso_rg",
+    "BM_4ary_dispenso_rg",
+    "BM_8ary_dispenso_rg",
 }
 
 # Benchmark functions seen in tree results, across all inputs.
