@@ -654,7 +654,7 @@ Primitives in implementation order. Check off as completed.
 
 ### Phase 1: Core Primitives
 - [x] `Task<T>` (lazy coroutine type)
-- [ ] `Task<void>` specialization
+- [x] `Task<void>` specialization
 - [ ]  Generator<T> and Generator<void> (optional)
 - [ ] `schedule_on(ThreadPool&)`
 - [ ] `sync_wait(Task<T>)`
