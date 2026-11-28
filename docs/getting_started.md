@@ -433,6 +433,10 @@ void build(Node* n) {
 }
 ```
 
+Any functor, the last one included, may run on a pool thread rather than the
+caller, so don't rely on which thread runs which (thread-local state, a lock
+the caller holds); the task-set form always runs its last functor inline.
+
 It is fastest for long recursive builds. For short bursts (well under a
 millisecond of work) on machines with many threads, the task-set form above
 currently costs less, since the waiting form brings in every pool thread.
