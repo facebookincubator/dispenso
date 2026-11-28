@@ -1573,6 +1573,7 @@ void setWaitStopsOnceDone() {
   dispenso::ThreadPool pool(1);
   std::atomic<bool> published(false);
   std::atomic<bool> running(false);
+  std::atomic<bool> bDone(false);
   dispenso::Future<int> a;
   a = dispenso::Future<int>(
       [&]() {
@@ -1582,7 +1583,14 @@ void setWaitStopsOnceDone() {
         running.store(true, std::memory_order_release);
         SetT nested(pool);
         nested.schedule(
-            [&]() { pool.schedule([&]() { a.wait(); }, dispenso::ForceQueuingTag()); },
+            [&]() {
+              pool.schedule(
+                  [&]() {
+                    a.wait();
+                    bDone.store(true, std::memory_order_release);
+                  },
+                  dispenso::ForceQueuingTag());
+            },
             dispenso::ForceQueuingTag());
         nested.wait();
         return 17;
@@ -1593,6 +1601,10 @@ void setWaitStopsOnceDone() {
     std::this_thread::yield();
   }
   EXPECT_EQ(a.get(), 17);
+  // b uses a: let it finish before a goes away.
+  while (!bDone.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
 }
 
 TEST(Future, ConcurrentTaskSetWaitStopsOnceDone) {
