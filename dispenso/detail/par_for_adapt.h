@@ -54,6 +54,7 @@
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/jd_cache.h>
+#include <dispenso/detail/job_scratch.h>
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
@@ -254,10 +255,25 @@ struct AdaptJob {
     StateIt it = states;
     std::advance(it, static_cast<ptrdiff_t>(s));
     auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-    std::conditional_t<kCopyBody, std::decay_t<F>, const F&> body(*f);
-    drain(s, *it, body);
+    runStripes(s, g, *it, std::integral_constant<bool, kCopyBody>());
+  }
+
+ private:
+  // A per-slot copy of the body, made through JobBodyCopy (slots copy concurrently).
+  template <typename UserState>
+  void runStripes(size_t s, int32_t g, UserState& userState, std::true_type /*copy*/) {
+    const JobBodyCopy<std::decay_t<F>> body(*f);
+    runStripesWith(s, g, userState, body.get());
+  }
+  template <typename UserState>
+  void runStripes(size_t s, int32_t g, UserState& userState, std::false_type /*copy*/) {
+    runStripesWith(s, g, userState, *f);
+  }
+  template <typename UserState>
+  void runStripesWith(size_t s, int32_t g, UserState& userState, const F& body) {
+    drain(s, userState, body);
     while (steal(s, g)) {
-      drain(s, *it, body);
+      drain(s, userState, body);
     }
   }
 };

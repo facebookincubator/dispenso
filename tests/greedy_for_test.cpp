@@ -529,6 +529,26 @@ TEST(GreedyFor, StaticBodyCopiesDoNotOverlap) {
 }
 
 namespace {
+struct CopyCountingChunkBody : CopyCountingBody {
+  using CopyCountingBody::CopyCountingBody;
+  void operator()(size_t, size_t) const {}
+};
+} // namespace
+
+TEST(GreedyFor, ExplicitChunkBodyCopiesDoNotOverlap) {
+  dispenso::ThreadPool pool(8);
+  CopyCountingBody::Counts counts;
+  CopyCountingChunkBody body(counts);
+  for (int rep = 0; rep < 50; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(
+        tasks, dispenso::makeChunkedRange(size_t{0}, size_t{100000}, size_t{100}), body);
+  }
+  EXPECT_GT(counts.copies, 0);
+  EXPECT_EQ(counts.overlaps.load(), 0);
+}
+
+namespace {
 // A type with a task set's public interface that wraps one: the loops accept these too.
 struct TaskSetAdapter {
   dispenso::TaskSet& set;
