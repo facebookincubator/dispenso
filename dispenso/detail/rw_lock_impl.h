@@ -137,7 +137,7 @@ class RWLockImpl {
     // waitForReaderDrain(). (No-op unless built under TSAN.)
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&event_);
     // Wakes the writer when we were the last reader; the decrement is our last access to the lock.
-    event_.fetchSubAndWake(1, kWriteBit);
+    event_.fetchSubAndWake(1, static_cast<uint32_t>(kWriteBit));
   }
 };
 

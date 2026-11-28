@@ -131,3 +131,15 @@ TEST(Latch, DestroyedRightAfterWait) {
     counter.join();
   }
 }
+
+// The count is unsigned: counts above INT_MAX work, at the boundary included.
+TEST(Latch, CountsAboveIntMax) {
+  dispenso::Latch latch(uint32_t{1} << 31);
+  latch.count_down();
+  EXPECT_FALSE(latch.try_wait());
+  latch.count_down((uint32_t{1} << 31) - 2);
+  EXPECT_FALSE(latch.try_wait());
+  latch.count_down();
+  EXPECT_TRUE(latch.try_wait());
+  latch.wait();
+}

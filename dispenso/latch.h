@@ -38,7 +38,7 @@ class Latch {
    **/
   void count_down(uint32_t n = 1) noexcept {
     // The decrement is the last access to the latch: a waiter released by it may destroy it.
-    impl_.fetchSubAndWake(static_cast<int>(n), 0);
+    impl_.fetchSubAndWake(n, 0);
   }
 
   /**

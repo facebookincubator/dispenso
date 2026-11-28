@@ -69,18 +69,16 @@ class CompletionEventImpl {
   }
 
   // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status. The
-  // subtraction is the last access to the event, as in notify.
-  int fetchSubAndWake(int n, int wakeAt) {
-    uint64_t old = combined_.load(std::memory_order_relaxed);
-    uint64_t next;
-    do {
-      next = (old & kWaiterMask) | statusBits(statusOf(old) - n);
-    } while (!combined_.compare_exchange_weak(
-        old, next, std::memory_order_acq_rel, std::memory_order_relaxed));
-    if (statusOf(next) == wakeAt && (old & kWaiterMask)) {
+  // status is treated as unsigned, and must be at least n (a latch counted below zero is undefined
+  // behaviour, as for std::latch): the subtraction is one fetch_sub on the whole word, which must
+  // not borrow from the waiter count. It is the last access to the event, as in notify.
+  uint32_t fetchSubAndWake(uint32_t n, uint32_t wakeAt) {
+    const uint64_t old = combined_.fetch_sub(n, std::memory_order_acq_rel);
+    const uint32_t before = static_cast<uint32_t>(old);
+    if (before - n == wakeAt && (old & kWaiterMask)) {
       wake();
     }
-    return statusOf(old);
+    return before;
   }
 
   void waitUntilChanged(int currentValue) const {
@@ -226,20 +224,15 @@ class CompletionEventImpl {
     }
   }
 
-  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status. The
-  // subtraction is the last access to the event, as in notify.
-  int fetchSubAndWake(int n, int wakeAt) {
-    uint64_t old = combined_.load(std::memory_order_relaxed);
-    uint64_t next;
-    do {
-      next = (old & kWaiterMask) |
-          static_cast<uint32_t>(static_cast<int>(static_cast<uint32_t>(old)) - n);
-    } while (!combined_.compare_exchange_weak(
-        old, next, std::memory_order_acq_rel, std::memory_order_relaxed));
-    if (static_cast<int>(static_cast<uint32_t>(next)) == wakeAt && (old & kWaiterMask)) {
+  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status (see
+  // the Linux version: the status is unsigned and at least n).
+  uint32_t fetchSubAndWake(uint32_t n, uint32_t wakeAt) {
+    const uint64_t old = combined_.fetch_sub(n, std::memory_order_acq_rel);
+    const uint32_t before = static_cast<uint32_t>(old);
+    if (before - n == wakeAt && (old & kWaiterMask)) {
       mac_futex_wake_all(&combined_, sizeof(uint64_t));
     }
-    return static_cast<int>(static_cast<uint32_t>(old));
+    return before;
   }
 
   void waitUntilChanged(int currentValue) const {
@@ -345,14 +338,15 @@ class CompletionEventImpl {
     wakeByAddressAllWin(&status_);
   }
 
-  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status. The
-  // wake only names the address, so the subtraction is the last access to the event.
-  int fetchSubAndWake(int n, int wakeAt) {
-    const int old = status_.fetch_sub(n, std::memory_order_acq_rel);
-    if (old - n == wakeAt) {
+  // Subtracts n from the (unsigned) status and wakes waiters if it is now wakeAt; returns the old
+  // status. The wake only names the address, so the subtraction is the last access to the event.
+  uint32_t fetchSubAndWake(uint32_t n, uint32_t wakeAt) {
+    const uint32_t before =
+        static_cast<uint32_t>(status_.fetch_sub(static_cast<int>(n), std::memory_order_acq_rel));
+    if (before - n == wakeAt) {
       wakeByAddressAllWin(&status_);
     }
-    return old;
+    return before;
   }
 
   void waitUntilChanged(int currentValue) const {
@@ -440,14 +434,16 @@ class CompletionEventImpl {
     cv_.notify_all();
   }
 
-  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status.
-  int fetchSubAndWake(int n, int wakeAt) {
+  // Subtracts n from the (unsigned) status and wakes waiters if it is now wakeAt; returns the old
+  // status.
+  uint32_t fetchSubAndWake(uint32_t n, uint32_t wakeAt) {
     std::lock_guard<std::mutex> lk(mtx_);
-    const int old = status_.fetch_sub(n, std::memory_order_acq_rel);
-    if (old - n == wakeAt) {
+    const uint32_t before =
+        static_cast<uint32_t>(status_.fetch_sub(static_cast<int>(n), std::memory_order_acq_rel));
+    if (before - n == wakeAt) {
       cv_.notify_all();
     }
-    return old;
+    return before;
   }
 
   void waitUntilChanged(int currentValue) const {
