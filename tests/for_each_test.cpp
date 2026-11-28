@@ -542,3 +542,32 @@ TEST(ForEach, BodyCopiesDoNotOverlap) {
   EXPECT_GT(counts.copies, 0);
   EXPECT_EQ(counts.overlaps.load(), 0);
 }
+
+namespace {
+// A body whose copies made from the outer loop's body run a loop of their own, on another pool,
+// with a body of the same type.
+struct LoopInCopyBody {
+  LoopInCopyBody(dispenso::ThreadPool& p, bool n) : other(&p), nest(n) {}
+  LoopInCopyBody(const LoopInCopyBody& o) : other(o.other), nest(false) {
+    if (o.nest) {
+      std::vector<int> v(64);
+      dispenso::TaskSet tasks(*other);
+      dispenso::for_each_n(tasks, v.begin(), v.size(), LoopInCopyBody(*other, false));
+    }
+  }
+  template <typename T>
+  void operator()(T&&) const {}
+  dispenso::ThreadPool* other;
+  bool nest;
+};
+} // namespace
+
+TEST(ForEach, BodyCopyMayRunALoop) {
+  dispenso::ThreadPool pool(4);
+  dispenso::ThreadPool other(4);
+  std::vector<int> v(1000);
+  for (int rep = 0; rep < 20; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::for_each_n(tasks, v.begin(), v.size(), LoopInCopyBody(other, true));
+  }
+}

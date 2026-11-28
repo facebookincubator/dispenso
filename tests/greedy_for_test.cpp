@@ -549,6 +549,61 @@ TEST(GreedyFor, ExplicitChunkBodyCopiesDoNotOverlap) {
 }
 
 namespace {
+// A body whose copies made from the outer loop's body run a loop of their own, on another pool,
+// with a body of the same type: per index (kChunk false, a static loop) or per chunk (an
+// explicit-chunk loop).
+// The call operator: per index or per chunk.
+template <bool kChunk>
+struct LoopCall {
+  void operator()(size_t) const {}
+};
+template <>
+struct LoopCall<true> {
+  void operator()(size_t, size_t) const {}
+};
+
+template <bool kChunk>
+struct LoopInCopyBody : LoopCall<kChunk> {
+  LoopInCopyBody(dispenso::ThreadPool& p, bool n) : other(&p), nest(n) {}
+  LoopInCopyBody(const LoopInCopyBody& o) : LoopCall<kChunk>(), other(o.other), nest(false) {
+    if (o.nest) {
+      runLoop(*other, LoopInCopyBody(*other, false), 6400);
+    }
+  }
+  static void runLoop(dispenso::ThreadPool& pool, const LoopInCopyBody& body, size_t n) {
+    dispenso::TaskSet tasks(pool);
+    run(tasks, body, n, std::integral_constant<bool, kChunk>());
+  }
+  static void run(dispenso::TaskSet& tasks, const LoopInCopyBody& body, size_t n, std::true_type) {
+    dispenso::parallel_for(tasks, dispenso::makeChunkedRange(size_t{0}, n, size_t{100}), body);
+  }
+  static void run(dispenso::TaskSet& tasks, const LoopInCopyBody& body, size_t n, std::false_type) {
+    dispenso::ParForOptions options;
+    options.defaultChunking = dispenso::ParForChunking::kStatic;
+    dispenso::parallel_for(tasks, size_t{0}, n, body, options);
+  }
+  dispenso::ThreadPool* other;
+  bool nest;
+};
+
+template <bool kChunk>
+void bodyCopyMayRunALoop() {
+  dispenso::ThreadPool pool(4);
+  dispenso::ThreadPool other(4);
+  for (int rep = 0; rep < 20; ++rep) {
+    LoopInCopyBody<kChunk>::runLoop(pool, LoopInCopyBody<kChunk>(other, true), 100000);
+  }
+}
+} // namespace
+
+TEST(GreedyFor, StaticBodyCopyMayRunALoop) {
+  bodyCopyMayRunALoop<false>();
+}
+TEST(GreedyFor, ExplicitChunkBodyCopyMayRunALoop) {
+  bodyCopyMayRunALoop<true>();
+}
+
+namespace {
 // A type with a task set's public interface that wraps one: the loops accept these too.
 struct TaskSetAdapter {
   dispenso::TaskSet& set;

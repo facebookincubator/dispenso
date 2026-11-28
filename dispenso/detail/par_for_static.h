@@ -152,7 +152,9 @@ void parallel_for_staticImpl(
     // caller writes the job just before publishing it and every worker then reads it, so it is
     // one cache line: the chunk mapping by value, and no states pointer for stateless loops. It
     // lives in the calling thread's job scratch, not on its stack (see JobScratch).
-    struct alignas(kCacheLineSize) Job : JobDescriptor, JobStates<StateContainer> {
+    struct DISPENSO_EMPTY_BASES alignas(kCacheLineSize) Job : JobDescriptor,
+                                                              JobStates<StateContainer>,
+                                                              detail::JobBodyLock<Fn> {
       Job(const StaticChunkMapper<IntegerT>& c, TaskSetT* t, const Fn* fn, StateContainer& st)
           : JobDescriptor{&runChunk}, JobStates<StateContainer>(st), chunks(c), taskSet(t), f(fn) {}
       StaticChunkMapper<IntegerT> chunks;
@@ -166,7 +168,7 @@ void parallel_for_staticImpl(
           auto it = j.get().begin();
           std::advance(it, static_cast<ptrdiff_t>(chunk));
           auto recurseInfo = detail::PerPoolPerThreadInfo::parForRecurse();
-          const detail::JobBodyCopy<Fn> f(*j.f);
+          const detail::JobBodyCopy<Fn> f(*j.f, j);
           detail::runBody(f.get(), *it, bounds.first, bounds.second);
         });
       }
@@ -174,6 +176,7 @@ void parallel_for_staticImpl(
     ScratchObject<Job> job(chunkRange, &taskSet, &f, states);
     static_assert(
         !std::is_same<StateContainer, NoOpContainer>::value ||
+            !std::is_trivially_copyable<Fn>::value ||
             sizeof(StaticChunkMapper<IntegerT>) > kCacheLineSize - 3 * sizeof(void*) ||
             sizeof(Job) == kCacheLineSize,
         "a stateless static fork-join job should fit one cache line");

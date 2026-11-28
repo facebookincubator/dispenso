@@ -103,7 +103,7 @@ void for_each_n_schedule(
   // owned like a static parallel_for's. The descriptor lives in the
   // calling thread's job scratch, not on its stack (see JobScratch).
   if (options.wait && numThreads > 1 && ForkJoinAccess::isTaskSet<TaskSetT>()) {
-    struct Job : JobDescriptor {
+    struct Job : JobDescriptor, JobBodyLock<Fn> {
       Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
           : JobDescriptor{&runSlot}, taskSet(t), run(r), f(fn) {}
       TaskSetT* taskSet;
@@ -113,7 +113,7 @@ void for_each_n_schedule(
         auto& j = static_cast<Job&>(d);
         ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
           auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-          const JobBodyCopy<Fn> f(*j.f);
+          const JobBodyCopy<Fn> f(*j.f, j);
           (*j.run)(f.get(), slot);
         });
       }
@@ -181,7 +181,7 @@ void for_each_n_schedule(
   using RunChunk = decltype(runChunk);
 
   if (options.wait && numThreads > 1 && ForkJoinAccess::isTaskSet<TaskSetT>()) {
-    struct Job : JobDescriptor {
+    struct Job : JobDescriptor, JobBodyLock<Fn> {
       Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
           : JobDescriptor{&runSlot}, taskSet(t), run(r), f(fn) {}
       TaskSetT* taskSet;
@@ -191,7 +191,7 @@ void for_each_n_schedule(
         auto& j = static_cast<Job&>(d);
         ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
           auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-          const JobBodyCopy<Fn> f(*j.f);
+          const JobBodyCopy<Fn> f(*j.f, j);
           (*j.run)(f.get(), slot);
         });
       }

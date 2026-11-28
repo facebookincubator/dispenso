@@ -147,6 +147,17 @@ using ssize_t = std::make_signed<std::size_t>::type;
 #endif
 
 /**
+ * @def DISPENSO_EMPTY_BASES
+ * @brief Lets MSVC give every empty base class no space, as other compilers do (for internal use:
+ * MSVC otherwise does so only for the first, which grows a class with several).
+ **/
+#if defined(_MSC_VER)
+#define DISPENSO_EMPTY_BASES __declspec(empty_bases)
+#else
+#define DISPENSO_EMPTY_BASES
+#endif
+
+/**
  * @var constexpr size_t kCacheLineSize
  * @brief The cache line size: the unit to size and align data that should fit in one line.
  *

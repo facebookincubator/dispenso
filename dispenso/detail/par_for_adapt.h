@@ -120,6 +120,8 @@ struct AdaptJob {
   // that finds it still zero), so it keeps a line pair of its own, away from the fields above
   // that every slot reads.
   alignas(kDestructiveInterferenceSize) std::atomic<float> jobRate{0.0f};
+  // Taken by the slots' body copies (see JobBodyCopy).
+  JobBodyLock<std::decay_t<F>> bodyLock{};
 
   float rateOr(float rate) const {
     return rate > 0.0f ? rate : jobRate.load(std::memory_order_relaxed);
@@ -262,7 +264,7 @@ struct AdaptJob {
   // A per-slot copy of the body, made through JobBodyCopy (slots copy concurrently).
   template <typename UserState>
   void runStripes(size_t s, int32_t g, UserState& userState, std::true_type /*copy*/) {
-    const JobBodyCopy<std::decay_t<F>> body(*f);
+    const JobBodyCopy<std::decay_t<F>> body(*f, bodyLock);
     runStripesWith(s, g, userState, body.get());
   }
   template <typename UserState>
