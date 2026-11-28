@@ -204,27 +204,36 @@ uint64_t idleBudgetTicks() {
 // whichever comes first, it stops as soon as the pool's central queue has work, and after kMaxRun
 // tasks in any case so fork-join jobs are looked at too. The count keeps runs of tiny tasks
 // together (8 cost nested_pool 1.2-1.4x at 56 threads, 16-64 were within noise of each other);
-// the time bounds the wait of a task queued behind long ones (24 ms behind 1 ms tasks with the
-// count alone, 1 ms with both). The clock is read after the 1st, 2nd, 4th, 8th and 16th task, so
-// a queued task waits for at most 24 shared tasks, and for less when they are long: one task if it
-// alone outlasts the budget, else up to about 1.5x the budget. The hint is read only once the count
-// or the budget is reached (then before each further task): its line is written by every enqueue,
-// and reading it before every task from the first cost nested_pool 1.4-1.9x.
+// the time bounds the wait of a task queued behind long ones (24 ms behind 1 ms tasks with a
+// count of 24 alone, 1 ms with both; without a timestamp the count is 24). The clock is read after
+// the 1st, 2nd, 4th, 8th and 16th task and every 8th after that, so a queued task waits for one
+// shared task if that alone outlasts the budget, else for about the budget plus up to 8 tasks, and
+// never for more than kMinRun (ran counts attempts to take a task, so these counts can be off by
+// one or two). The hint is read only once the count or the budget is reached (then before each
+// further task): its line is written by every enqueue, and reading it before every task from the
+// first cost nested_pool 1.4-1.9x.
 struct StopForQueue {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+  static constexpr int kMinRun = 64;
+#else
+  // Without a clock only the count bounds the wait.
   static constexpr int kMinRun = 24;
+#endif // DISPENSO_HAS_TIMESTAMP
   static constexpr int kMaxRun = 256;
   explicit StopForQueue(const ThreadPool& p) : pool(p) {}
   const ThreadPool& pool;
   int ran = 0;
+  bool spent = false;
   uint64_t start = 0;
-  // Whether the run has taken kIdleBudgetNs, read after the 1st, 2nd, 4th, 8th and 16th task.
-  bool overBudget() const {
+  // Whether the run has taken kIdleBudgetNs: read after the 1st, 2nd, 4th, 8th and 16th task, then
+  // every 8th; once true it stays true.
+  bool overBudget() {
 #if defined(DISPENSO_HAS_TIMESTAMP)
-    if ((ran & (ran - 1)) != 0) {
-      return false;
+    if (!spent && (ran < 16 ? (ran & (ran - 1)) == 0 : (ran & 7) == 0)) {
+      const uint64_t budget = idleBudgetTicks();
+      spent = budget != 0 && timestampRelaxed() - start >= budget;
     }
-    const uint64_t budget = idleBudgetTicks();
-    return budget != 0 && timestampRelaxed() - start >= budget;
+    return spent;
 #else
     return false;
 #endif // DISPENSO_HAS_TIMESTAMP
@@ -238,8 +247,6 @@ struct StopForQueue {
       start = timestampRelaxed();
 #endif // DISPENSO_HAS_TIMESTAMP
     } else if ((ran >= kMinRun || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
-      // The hint is read only here: producers write its line with every enqueue, so a read
-      // before every task cost 1.9x on nested_pool.
       return true;
     }
     ++ran;
