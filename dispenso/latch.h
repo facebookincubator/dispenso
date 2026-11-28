@@ -37,9 +37,8 @@ class Latch {
    * Decrement the counter in a non-blocking manner.
    **/
   void count_down(uint32_t n = 1) noexcept {
-    if (impl_.intrusiveStatus().fetch_sub(n, std::memory_order_acq_rel) == 1) {
-      impl_.notify(0);
-    }
+    // The decrement is the last access to the latch: a waiter released by it may destroy it.
+    impl_.fetchSubAndWake(static_cast<int>(n), 0);
   }
 
   /**
@@ -65,10 +64,8 @@ class Latch {
    * Decrement the counter and wait
    **/
   void arrive_and_wait() noexcept {
-    if (impl_.intrusiveStatus().fetch_sub(1, std::memory_order_acq_rel) > 1) {
+    if (impl_.fetchSubAndWake(1, 0) > 1) {
       impl_.wait(0);
-    } else {
-      impl_.notify(0);
     }
   }
 

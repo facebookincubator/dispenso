@@ -31,48 +31,81 @@ namespace detail {
 
 #if defined(__linux__) || defined(__FreeBSD__)
 
-// The status word is the futex word. Waiters register in waiters_ before they check the status, so
-// notify() makes the wake system call only when someone may be blocked: most events complete
-// before anyone waits on them, and the call costs microseconds on hosts with mitigations on.
+// The status and a count of waiters share one 64-bit word; the status half is the futex word.
+// notify() sets the status and reads the waiter count in one atomic operation, and makes the wake
+// system call only when someone may be blocked: most events complete before anyone waits on them,
+// and the call costs microseconds on hosts with mitigations on. That operation is notify's last
+// access to the event: a waiter that sees the status may return and destroy the event at once (a
+// stack CompletionEvent or Latch), and the wake call only names the address. (With the count in a
+// word of its own, notify read it after publishing the status, which touched freed memory.)
 //
-// Why a notifier cannot miss a waiter: notify writes the status and then does an RMW on waiters_
-// (release-acquire); a waiter increments waiters_ (also an RMW) and then reads the status. RMWs on
-// one atomic are totally ordered and each reads the value before it. If the notifier's RMW reads
-// zero, it precedes the waiter's increment, which reads from it and so synchronizes with it; the
-// status write happens before the waiter's status read, which therefore sees it and does not
-// sleep. Otherwise the notifier sees the waiter and wakes it (the futex compare covers a waiter
-// between its read and its sleep).
+// Why a notifier cannot miss a waiter: a waiter adds itself to the count with a compare-exchange
+// that also checks the status, and the notifier's update reads the count; both are operations on
+// the one word, so they are ordered. A waiter added first is seen and woken (the futex compare
+// covers a waiter between its count and its sleep); otherwise the waiter sees the new status.
 class CompletionEventImpl {
  public:
-  CompletionEventImpl(int initStatus) : ftx_(initStatus) {}
+  CompletionEventImpl(int initStatus) : combined_(statusBits(initStatus)) {}
 
   void notify(int completedStatus) {
-    status_.store(completedStatus, std::memory_order_release);
-    wakeIfWaiters();
+    uint64_t old = combined_.load(std::memory_order_relaxed);
+    while (!combined_.compare_exchange_weak(
+        old,
+        (old & kWaiterMask) | statusBits(completedStatus),
+        std::memory_order_acq_rel,
+        std::memory_order_relaxed)) {
+    }
+    if (old & kWaiterMask) {
+      wake();
+    }
   }
 
+  // For a status changed through intrusiveStatus(): wakes waiters. Unlike fetchSubAndWake it reads
+  // the event after the change, so the change must not let a waiter destroy it.
   void tryNotify() {
-    wakeIfWaiters();
+    if (combined_.load(std::memory_order_acquire) & kWaiterMask) {
+      wake();
+    }
+  }
+
+  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status. The
+  // subtraction is the last access to the event, as in notify.
+  int fetchSubAndWake(int n, int wakeAt) {
+    uint64_t old = combined_.load(std::memory_order_relaxed);
+    uint64_t next;
+    do {
+      next = (old & kWaiterMask) | statusBits(statusOf(old) - n);
+    } while (!combined_.compare_exchange_weak(
+        old, next, std::memory_order_acq_rel, std::memory_order_relaxed));
+    if (statusOf(next) == wakeAt && (old & kWaiterMask)) {
+      wake();
+    }
+    return statusOf(old);
   }
 
   void waitUntilChanged(int currentValue) const {
-    WaiterScope scope(waiters_);
-    futex(&ftx_, FUTEX_WAIT_PRIVATE, currentValue, nullptr, nullptr, 0);
+    uint64_t val = combined_.load(std::memory_order_acquire);
+    if (statusOf(val) != currentValue || !addWaiter(val)) {
+      return;
+    }
+    futex(statusWord(), FUTEX_WAIT_PRIVATE, currentValue, nullptr, nullptr, 0);
+    removeWaiter();
   }
 
   void wait(int completedStatus) const {
-    if (status_.load(std::memory_order_acquire) == completedStatus) {
-      return;
-    }
-    WaiterScope scope(waiters_);
-    int current;
-    while ((current = status_.load(std::memory_order_acquire)) != completedStatus) {
-      futex(&ftx_, FUTEX_WAIT_PRIVATE, current, nullptr, nullptr, 0);
+    uint64_t val = combined_.load(std::memory_order_acquire);
+    while (statusOf(val) != completedStatus) {
+      if (addWaiter(val)) {
+        futex(statusWord(), FUTEX_WAIT_PRIVATE, statusOf(val), nullptr, nullptr, 0);
+        removeWaiter();
+        val = combined_.load(std::memory_order_acquire);
+      }
     }
   }
 
   bool waitFor(int completedStatus, const std::chrono::duration<double>& relTime) const {
-    if (status_.load(std::memory_order_acquire) == completedStatus) {
+    uint64_t val = combined_.load(std::memory_order_acquire);
+    if (statusOf(val) == completedStatus) {
       return true;
     }
 
@@ -86,17 +119,22 @@ class CompletionEventImpl {
     relSeconds -= static_cast<double>(ts.tv_sec);
     ts.tv_nsec = static_cast<long>(1e9 * relSeconds);
 
-    WaiterScope scope(waiters_);
     // TODO: determine if we should worry about reducing timeout time subsequent times through the
     // loop in the case of spurious wake.
-    int current;
-    while ((current = status_.load(std::memory_order_acquire)) != completedStatus) {
-      if (futex(&ftx_, FUTEX_WAIT_PRIVATE, current, &ts, nullptr, 0) && errno == ETIMEDOUT) {
+    while (statusOf(val) != completedStatus) {
+      if (!addWaiter(val)) {
+        continue;
+      }
+      const int r = futex(statusWord(), FUTEX_WAIT_PRIVATE, statusOf(val), &ts, nullptr, 0);
+      const int err = errno;
+      removeWaiter();
+      if (r && err == ETIMEDOUT) {
         // Intentionally not re-checking status: returning false on timeout is consistent with
         // std::condition_variable::wait_for semantics. The benign race where notify arrives
         // concurrently with timeout is handled by the caller retrying if needed.
         return false;
       }
+      val = combined_.load(std::memory_order_acquire);
     }
     return true;
   }
@@ -104,7 +142,7 @@ class CompletionEventImpl {
   template <class Clock, class Duration>
   bool waitUntil(int completedStatus, const std::chrono::time_point<Clock, Duration>& absTime)
       const {
-    if (status_.load(std::memory_order_acquire) == completedStatus) {
+    if (statusOf(combined_.load(std::memory_order_acquire)) == completedStatus) {
       return true;
     }
 
@@ -112,36 +150,50 @@ class CompletionEventImpl {
   }
 
   std::atomic<int>& intrusiveStatus() {
-    return status_;
+    return parts_[kStatusIndex];
   }
 
   const std::atomic<int>& intrusiveStatus() const {
-    return status_;
+    return parts_[kStatusIndex];
   }
 
  private:
-  struct WaiterScope {
-    explicit WaiterScope(std::atomic<int>& w) : waiters(w) {
-      waiters.fetch_add(1, std::memory_order_acq_rel);
-    }
-    ~WaiterScope() {
-      waiters.fetch_sub(1, std::memory_order_release);
-    }
-    std::atomic<int>& waiters;
-  };
+  static constexpr uint64_t kOneWaiter = 1ULL << 32;
+  static constexpr uint64_t kWaiterMask = ~0xFFFFFFFFULL;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  static constexpr int kStatusIndex = 1;
+#else
+  static constexpr int kStatusIndex = 0;
+#endif
 
-  void wakeIfWaiters() {
-    // An RMW, not a load: see the class comment.
-    if (waiters_.fetch_add(0, std::memory_order_acq_rel) != 0) {
-      futex(&ftx_, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr, nullptr, 0);
-    }
+  static uint64_t statusBits(int status) {
+    return static_cast<uint64_t>(static_cast<uint32_t>(status));
+  }
+  static int statusOf(uint64_t v) {
+    return static_cast<int>(static_cast<uint32_t>(v));
+  }
+  int* statusWord() const {
+    return &raw_[kStatusIndex];
+  }
+
+  // Counts a waiter if the word is still val (else reloads val and returns false).
+  bool addWaiter(uint64_t& val) const {
+    return combined_.compare_exchange_weak(
+        val, val + kOneWaiter, std::memory_order_acq_rel, std::memory_order_acquire);
+  }
+  void removeWaiter() const {
+    combined_.fetch_sub(kOneWaiter, std::memory_order_acq_rel);
+  }
+
+  void wake() const {
+    futex(statusWord(), FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr, nullptr, 0);
   }
 
   union {
-    mutable int ftx_;
-    std::atomic<int> status_;
+    mutable std::atomic<uint64_t> combined_;
+    mutable std::atomic<int> parts_[2];
+    mutable int raw_[2];
   };
-  mutable std::atomic<int> waiters_{0};
 };
 
 #elif defined(__APPLE__) && defined(DISPENSO_HAS_OS_SYNC)
@@ -172,6 +224,22 @@ class CompletionEventImpl {
     if (combined_.load(std::memory_order_acquire) & kWaiterMask) {
       mac_futex_wake_all(&combined_, sizeof(uint64_t));
     }
+  }
+
+  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status. The
+  // subtraction is the last access to the event, as in notify.
+  int fetchSubAndWake(int n, int wakeAt) {
+    uint64_t old = combined_.load(std::memory_order_relaxed);
+    uint64_t next;
+    do {
+      next = (old & kWaiterMask) |
+          static_cast<uint32_t>(static_cast<int>(static_cast<uint32_t>(old)) - n);
+    } while (!combined_.compare_exchange_weak(
+        old, next, std::memory_order_acq_rel, std::memory_order_relaxed));
+    if (static_cast<int>(static_cast<uint32_t>(next)) == wakeAt && (old & kWaiterMask)) {
+      mac_futex_wake_all(&combined_, sizeof(uint64_t));
+    }
+    return static_cast<int>(static_cast<uint32_t>(old));
   }
 
   void waitUntilChanged(int currentValue) const {
@@ -277,6 +345,16 @@ class CompletionEventImpl {
     wakeByAddressAllWin(&status_);
   }
 
+  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status. The
+  // wake only names the address, so the subtraction is the last access to the event.
+  int fetchSubAndWake(int n, int wakeAt) {
+    const int old = status_.fetch_sub(n, std::memory_order_acq_rel);
+    if (old - n == wakeAt) {
+      wakeByAddressAllWin(&status_);
+    }
+    return old;
+  }
+
   void waitUntilChanged(int currentValue) const {
     waitOnAddressWin(&status_, &currentValue, sizeof(int), kInfiniteWin);
   }
@@ -342,30 +420,41 @@ class CompletionEventImpl {
  public:
   CompletionEventImpl(int initStatus) : status_(initStatus) {}
 
+  // The status changes, and waiters are notified, under the mutex (see
+  // https://en.cppreference.com/w/cpp/thread/condition_variable: "Even if the shared variable is
+  // atomic, it must be modified under the mutex in order to correctly publish the modification to
+  // the waiting thread."). The unlock is then a notifier's last access to the event; a waiter that
+  // sees the status without the lock takes the lock once before it returns (synced), so it cannot
+  // destroy the event while a notifier is still inside.
   void notify(int completedStatus) {
-    // See https://en.cppreference.com/w/cpp/thread/condition_variable
-    // "Even if the shared variable is atomic, it must be modified under the mutex in order to
-    // correctly publish the modification to the waiting thread."
-    {
-      std::lock_guard<std::mutex> lk(mtx_);
-      status_.store(completedStatus, std::memory_order_release);
-    }
+    std::lock_guard<std::mutex> lk(mtx_);
+    status_.store(completedStatus, std::memory_order_release);
     cv_.notify_all();
   }
 
   void tryNotify() {
-    // The empty critical section synchronizes memory with waiters: our mutex release
+    // The critical section also synchronizes memory with waiters: our mutex release
     // happens-before the waiter's mutex acquire in cv_.wait(), ensuring the waiter's
     // predicate re-check sees any prior atomic modifications to intrusiveStatus().
-    {
-      std::lock_guard<std::mutex> lk(mtx_);
-    }
+    std::lock_guard<std::mutex> lk(mtx_);
     cv_.notify_all();
   }
 
+  // Subtracts n from the status and wakes waiters if it is now wakeAt; returns the old status.
+  int fetchSubAndWake(int n, int wakeAt) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    const int old = status_.fetch_sub(n, std::memory_order_acq_rel);
+    if (old - n == wakeAt) {
+      cv_.notify_all();
+    }
+    return old;
+  }
+
   void waitUntilChanged(int currentValue) const {
-    if (status_.load(std::memory_order_acquire) != currentValue)
+    if (status_.load(std::memory_order_acquire) != currentValue) {
+      synced();
       return;
+    }
     std::unique_lock<std::mutex> lk(mtx_);
     cv_.wait(lk, [this, currentValue] {
       return status_.load(std::memory_order_relaxed) != currentValue;
@@ -373,19 +462,14 @@ class CompletionEventImpl {
   }
 
   void wait(int completedStatus) const {
-    if (status_.load(std::memory_order_acquire) != completedStatus) {
-      std::unique_lock<std::mutex> lk(mtx_);
-      cv_.wait(lk, [this, completedStatus]() {
-        return status_.load(std::memory_order_relaxed) == completedStatus;
-      });
-    }
+    std::unique_lock<std::mutex> lk(mtx_);
+    cv_.wait(lk, [this, completedStatus]() {
+      return status_.load(std::memory_order_relaxed) == completedStatus;
+    });
   }
 
   template <class Rep, class Period>
   bool waitFor(int completedStatus, const std::chrono::duration<Rep, Period>& relTime) const {
-    if (status_.load(std::memory_order_acquire) == completedStatus) {
-      return true;
-    }
     std::unique_lock<std::mutex> lk(mtx_);
     return cv_.wait_for(lk, relTime, [this, completedStatus] {
       return status_.load(std::memory_order_relaxed) == completedStatus;
@@ -395,13 +479,15 @@ class CompletionEventImpl {
   template <class Clock, class Duration>
   bool waitUntil(int completedStatus, const std::chrono::time_point<Clock, Duration>& absTime)
       const {
-    if (status_.load(std::memory_order_acquire) == completedStatus) {
-      return true;
-    }
     std::unique_lock<std::mutex> lk(mtx_);
     return cv_.wait_until(lk, absTime, [this, completedStatus] {
       return status_.load(std::memory_order_relaxed) == completedStatus;
     });
+  }
+
+  // Waits out a notifier still inside notify (it holds the mutex until it is done with the event).
+  void synced() const {
+    std::lock_guard<std::mutex> lk(mtx_);
   }
 
   std::atomic<int>& intrusiveStatus() {

@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <chrono>
 #include <deque>
 #include <thread>
 
@@ -105,5 +106,28 @@ TEST(Latch, ArriveAndWaitWithCountDown) {
 
   for (auto& t : threads) {
     t.join();
+  }
+}
+
+// count_down by more than one reaches zero and releases the waiters.
+TEST(Latch, CountDownByMoreThanOneReleases) {
+  dispenso::Latch latch(2);
+  std::thread waiter([&latch]() { latch.wait(); });
+  // Let the waiter block first (it returns either way once the count is zero).
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  latch.count_down(2);
+  waiter.join();
+  EXPECT_TRUE(latch.try_wait());
+}
+
+// A waiter may destroy the latch as soon as it is released, while the last count_down may still be
+// running: that call must not touch the latch afterwards (sanitizers report it if it does).
+TEST(Latch, DestroyedRightAfterWait) {
+  for (int i = 0; i < 2000; ++i) {
+    auto* latch = new dispenso::Latch(1);
+    std::thread counter([latch]() { latch->count_down(); });
+    latch->wait();
+    delete latch;
+    counter.join();
   }
 }

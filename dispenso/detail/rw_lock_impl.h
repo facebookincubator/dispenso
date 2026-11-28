@@ -127,19 +127,17 @@ class RWLockImpl {
   // Decrement reader count and wake a waiting writer if we were the last reader.
   void readerRelease() {
     // Publish a happens-before edge for TSAN. A writer draining readers observes
-    // this release through CompletionEventImpl::wait(), which on macOS loads the
-    // lock word as an 8-byte atomic while this release is a 4-byte atomic on the
-    // same address (the combined_/parts_ union). The handoff is correct on
-    // hardware (coherent same-address RMWs + acquire/release), but TSAN tracks
-    // release shadows per (address, size) and cannot bridge the 4-byte->8-byte
-    // edge, so it would falsely flag data guarded by this reader. Pair with the
-    // HAPPENS_AFTER in waitForReaderDrain(). (No-op unless built under TSAN; on
-    // Linux the union is same-size and this is simply belt-and-suspenders.)
+    // this release through CompletionEventImpl::wait(), which on Linux, FreeBSD and
+    // macOS loads the lock word as an 8-byte atomic (status and waiter count share
+    // it) while readers' increments are 4-byte atomics on the same address (the
+    // combined_/parts_ union). The handoff is correct on hardware (coherent
+    // same-address RMWs + acquire/release), but TSAN tracks release shadows per
+    // (address, size) and cannot bridge the 4-byte->8-byte edge, so it would falsely
+    // flag data guarded by this reader. Pair with the HAPPENS_AFTER in
+    // waitForReaderDrain(). (No-op unless built under TSAN.)
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&event_);
-    int prev = lockWord().fetch_sub(1, std::memory_order_acq_rel);
-    if (prev == (kWriteBit | 1)) {
-      event_.tryNotify();
-    }
+    // Wakes the writer when we were the last reader; the decrement is our last access to the lock.
+    event_.fetchSubAndWake(1, kWriteBit);
   }
 };
 

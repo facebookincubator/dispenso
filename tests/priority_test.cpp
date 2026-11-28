@@ -13,6 +13,7 @@
 #include <dispenso/parallel_for.h>
 #include <dispenso/priority.h>
 #include <dispenso/timing.h>
+#include <dispenso/tsan_annotations.h>
 
 #include <gtest/gtest.h>
 
@@ -68,7 +69,7 @@ void run(
   if (index > 3) {
     while (!notifier.completed()) {
       ++info.count;
-#if defined(DISPENSO_HAS_TSAN)
+#if DISPENSO_HAS_TSAN
       // In TSAN atomics are implemented via reader/writer locks, and I believe these are not
       // guaranteeing progress.  We need to take some time out from the tight loop calling
       // notifier.completed() in order to allow the atomic write to succeed.
@@ -132,7 +133,7 @@ TEST(Priorty, PriorityGetsCycles) {
                  << info[3].prioOk << ")";
   }
 
-#if !defined(DISPENSO_HAS_TSAN)
+#if !DISPENSO_HAS_TSAN
   // TSAN messes with scheduling enough that all bets are off.
   EXPECT_GE(info[0].error(), info[1].error());
   EXPECT_GE(info[1].error(), info[2].error());
