@@ -191,16 +191,18 @@ struct NeverStop {
     return false;
   }
 };
-#if defined(DISPENSO_HAS_TIMESTAMP)
-// Ticks of detail::timestamp in kIdleBudgetNs; 0 if the timestamp is unusable.
-constexpr double kIdleBudgetNs = 100000.0;
+// Ticks of detail::timestamp in kIdleBudgetNs; 0 without a usable timestamp.
 uint64_t idleBudgetTicks() {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+  constexpr double kIdleBudgetNs = 100000.0;
   static const uint64_t ticks = static_cast<uint64_t>(kIdleBudgetNs * timestampTicksPerNs());
   return ticks;
-}
+#else
+  return 0;
 #endif // DISPENSO_HAS_TIMESTAMP
+}
 
-// An idle thread's run in the shared job: once it has run kMinRun tasks or taken kIdleBudgetNs,
+// An idle thread's run in the shared job: once it has run minRun() tasks or taken kIdleBudgetNs,
 // whichever comes first, it stops as soon as the pool's central queue has work, and after kMaxRun
 // tasks in any case so fork-join jobs are looked at too. The count keeps runs of tiny tasks
 // together (8 cost nested_pool 1.2-1.4x at 56 threads, 16-64 were within noise of each other);
@@ -208,20 +210,23 @@ uint64_t idleBudgetTicks() {
 // count of 24 alone, 1 ms with both; without a timestamp the count is 24). The clock is read after
 // the 1st, 2nd, 4th, 8th and 16th task and every 8th after that, so a queued task waits for one
 // shared task if that alone outlasts the budget, else for about the budget plus up to 8 tasks, and
-// never for more than kMinRun (ran counts attempts to take a task, so these counts can be off by
+// never for more than minRun() (ran counts attempts to take a task, so these counts can be off by
 // one or two). The hint is read only once the count or the budget is reached (then before each
 // further task): its line is written by every enqueue, and reading it before every task from the
 // first cost nested_pool 1.4-1.9x.
 struct StopForQueue {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-  static constexpr int kMinRun = 64;
-#else
-  // Without a clock only the count bounds the wait.
-  static constexpr int kMinRun = 24;
-#endif // DISPENSO_HAS_TIMESTAMP
+  // With a clock; without one (no timestamp, or one whose calibration failed) only the count
+  // bounds the wait, so it is smaller.
+  static constexpr int kMinRunTimed = 64;
+  static constexpr int kMinRunUntimed = 24;
+  static int minRun() {
+    static const int n = idleBudgetTicks() != 0 ? kMinRunTimed : kMinRunUntimed;
+    return n;
+  }
   static constexpr int kMaxRun = 256;
-  explicit StopForQueue(const ThreadPool& p) : pool(p) {}
+  explicit StopForQueue(const ThreadPool& p) : pool(p), minRunHere(minRun()) {}
   const ThreadPool& pool;
+  const int minRunHere;
   int ran = 0;
   bool spent = false;
   uint64_t start = 0;
@@ -246,7 +251,7 @@ struct StopForQueue {
 #if defined(DISPENSO_HAS_TIMESTAMP)
       start = timestampRelaxed();
 #endif // DISPENSO_HAS_TIMESTAMP
-    } else if ((ran >= kMinRun || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
+    } else if ((ran >= minRunHere || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
       return true;
     }
     ++ran;
