@@ -291,6 +291,7 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
 #endif // DISPENSO_DEBUG
 
   size_t adjustedN = static_cast<size_t>(numThreads_);
+  strandCheckThreads_.store(numThreads_.load(std::memory_order_relaxed), std::memory_order_relaxed);
   // Set up per-thread ring counts and wake state.
   if (adjustedN > 0) {
     numRings_.store(adjustedN, std::memory_order_release);
@@ -1136,6 +1137,7 @@ void ThreadPool::resizeLocked(ssize_t sn) {
 
   poolLoadFactor_.store(static_cast<ssize_t>(n * poolLoadMultiplier_), std::memory_order_relaxed);
   numThreads_.store(sn, std::memory_order_relaxed);
+  strandCheckThreads_.store(sn, std::memory_order_relaxed);
   numNotWorking_.store(static_cast<int32_t>(n), std::memory_order_relaxed);
 
   // A producer that read the old size may still publish to a ring at or above n, or with no

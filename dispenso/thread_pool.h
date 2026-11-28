@@ -426,9 +426,9 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // central queue of a pool resized to zero threads, or a ring above the new thread count, which
   // nothing scans. The resizer stores the new count, issues the heavy fence and drains them again
   // (resizeLocked): either that drain sees our push, or this load sees the new count. One relaxed
-  // load of a line written only by resize.
+  // load of a line written only by resize (strandCheckThreads_).
   DISPENSO_INLINE void runIfStranded(size_t usedRings) {
-    const ssize_t live = numThreads_.load(std::memory_order_relaxed);
+    const ssize_t live = strandCheckThreads_.load(std::memory_order_relaxed);
     if (DISPENSO_EXPECT(live == 0 || static_cast<size_t>(live) < usedRings, false)) {
       runStranded(static_cast<size_t>(live), usedRings);
     }
@@ -705,6 +705,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // lock on the schedule path. Threads check own ring first in the steal order.
   ConcurrentObjectArena<Ring> rings_;
   std::atomic<size_t> numRings_{0};
+  // numThreads_ as of the last resize, for runIfStranded's reload after every publish. A copy on
+  // this read-mostly line: numThreads_ shares a line with the head of the central queue, which
+  // every enqueue and dequeue writes, and reloading it there after each enqueue cost a one-worker
+  // pool's ConcurrentTaskSet nested_pool row 1.8x (a miss per task).
+  std::atomic<ssize_t> strandCheckThreads_{0};
 
   // Threads not currently in their inner work loop (spinning or sleeping).
   // Incremented when a thread exhausts work (exits inner loop with nothing found).
