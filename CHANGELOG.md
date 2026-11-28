@@ -108,6 +108,7 @@ Unreleased
 * Destroying a `TimedTask` (without `detach()`) on the pool thread that would run its next invocation no longer hangs: the handle waited for an invocation that was queued but not started, which only that thread could run. Queued invocations now hold nothing and are skipped once the task is cancelled; the handle still waits for one running on another thread, and still destroys the callback before it returns.
 * A periodic `TimedTask` whose callback returns `false` while another of its invocations is running no longer destroys the callback (and its captures) under that invocation; the last invocation out releases it. Releasing the callback also no longer races the scheduler thread firing the task.
 * Move-assigning a `TimedTask` now cancels the task it replaces (unless that one was detached), as destroying it does; the replaced task used to keep running.
+* The portable `EpochWaiter` (used where there is no futex-like wait: not Linux, FreeBSD, Windows or macOS 10.12 and later) could miss a wake that came between a waiter's check and its wait, and sleep until the next one; the timed task scheduler waits on it without a timeout when it has nothing scheduled. The epoch now changes under the waiter's mutex.
 
 ### Documentation
 * The API reference now includes `dispenso/utils/graph_dot.h` and `graphsToDot`, listed under the Graph topic.
