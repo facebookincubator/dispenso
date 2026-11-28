@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -851,3 +852,51 @@ TEST(TimedTaskTest, MoveAssignCancelsTheReplacedTask) {
   std::this_thread::sleep_for(300ms);
   EXPECT_FALSE(oldRan.load());
 }
+
+// A callback may replace its own handle (cancelling itself): the assignment must not wait for the
+// callback it is called from.
+TEST(TimedTaskTest, CallbackReplacesItsOwnHandle) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TimedTaskScheduler scheduler;
+  std::unique_ptr<dispenso::TimedTask> handle;
+  std::atomic<bool> published(false);
+  std::atomic<bool> replaced(false);
+  handle.reset(new dispenso::TimedTask(scheduler.schedule(
+      pool,
+      [&]() {
+        while (!published.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        *handle = scheduler.schedule(pool, []() { return false; }, dispenso::getTime() + 30.0);
+        replaced.store(true);
+        return false;
+      },
+      dispenso::getTime() + 0.005)));
+  published.store(true, std::memory_order_release);
+  EXPECT_TRUE(becomesTrue(replaced));
+  handle.reset();
+}
+
+#if defined(__cpp_exceptions)
+// A callback that throws (the exception goes to its task set) still leaves the task destructible.
+TEST(TimedTaskTest, ThrowingCallbackThenDestroy) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TaskSet set(pool);
+  dispenso::TimedTaskScheduler scheduler;
+  std::atomic<bool> destroyed(false);
+  std::thread t([&]() {
+    {
+      auto timer = scheduler.schedule(
+          set, []() -> bool { throw std::runtime_error("callback"); }, dispenso::getTime());
+      EXPECT_THROW(set.wait(), std::runtime_error);
+    }
+    destroyed.store(true);
+  });
+  EXPECT_TRUE(becomesTrue(destroyed));
+  if (destroyed.load()) {
+    t.join();
+  } else {
+    t.detach();
+  }
+}
+#endif // __cpp_exceptions

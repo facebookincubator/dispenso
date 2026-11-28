@@ -26,6 +26,12 @@
 #include <dispenso/timed_task.h>
 
 namespace dispenso {
+namespace detail {
+TimedTaskImpl*& runningTimedTask() {
+  static DISPENSO_THREAD_LOCAL TimedTaskImpl* running = nullptr;
+  return running;
+}
+} // namespace detail
 
 namespace {
 // The scheduler thread's priority: prio, but kNormal a little above the process's normal threads
