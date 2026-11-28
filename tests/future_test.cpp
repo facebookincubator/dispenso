@@ -7,7 +7,9 @@
 
 #include <dispenso/future.h>
 
+#include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -1600,3 +1602,57 @@ TEST(Future, ConcurrentTaskSetWaitStopsOnceDone) {
 TEST(Future, TaskSetWaitStopsOnceDone) {
   setWaitStopsOnceDone<dispenso::TaskSet>();
 }
+
+#if defined(__cpp_exceptions)
+namespace {
+// A continuation whose throwAt'th move throws (0: none).
+struct MoveThrowsContinuation {
+  MoveThrowsContinuation(std::atomic<int>& m, int at) : moves(&m), throwAt(at) {}
+  MoveThrowsContinuation(MoveThrowsContinuation&& o) : moves(o.moves), throwAt(o.throwAt) {
+    if (moves->fetch_add(1) + 1 == throwAt) {
+      throw std::runtime_error("move");
+    }
+  }
+  int operator()(dispenso::Future<int>&& in) {
+    return in.get() + 1;
+  }
+  std::atomic<int>* moves;
+  int throwAt;
+};
+
+// then() whose continuation throws while it is moved into place: the exception reaches the
+// caller, and the task set's wait returns.
+template <typename SetT>
+void thenMoveThrows() {
+  dispenso::ThreadPool pool(1);
+  std::atomic<int> moves(0);
+  {
+    SetT tasks(pool);
+    auto next = dispenso::make_ready_future(1).then(MoveThrowsContinuation(moves, 0), tasks);
+    EXPECT_EQ(next.get(), 2);
+    tasks.wait();
+  }
+  const int total = moves.load();
+  for (int throwAt = 1; throwAt <= total; ++throwAt) {
+    SetT tasks(pool);
+    moves.store(0);
+    bool caught = false;
+    try {
+      auto next =
+          dispenso::make_ready_future(1).then(MoveThrowsContinuation(moves, throwAt), tasks);
+    } catch (const std::runtime_error&) {
+      caught = true;
+    }
+    EXPECT_TRUE(caught);
+    tasks.wait();
+  }
+}
+} // namespace
+
+TEST(Future, ThenMoveThrowsTaskSet) {
+  thenMoveThrows<dispenso::TaskSet>();
+}
+TEST(Future, ThenMoveThrowsConcurrentTaskSet) {
+  thenMoveThrows<dispenso::ConcurrentTaskSet>();
+}
+#endif // __cpp_exceptions
