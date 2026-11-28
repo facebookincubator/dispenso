@@ -71,8 +71,9 @@ DISPENSO_DLL_ACCESS bool wsHelpShared(
     size_t minSize,
     bool (*done)(const void*) = nullptr,
     const void* doneCtx = nullptr);
-// For idle pool threads: while the job's hint is set, runs one task found as wsHelpShared does;
-// when none is found, clears the hint exactly (see WsJob::hint). Returns whether it ran a task.
+// For idle pool threads: while the job's hint is set, runs a bounded batch of tasks found as
+// wsHelpShared does (fewer once the pool's central queue has work); when none is found,
+// clears the hint exactly (see WsJob::hint). Returns whether it ran a task.
 // atTopLevel: the caller runs no task (a pool thread back in its loop), so it may pop its own
 // deque too, which a waiter inside a task must not (its oldest entries enclose the wait).
 DISPENSO_DLL_ACCESS bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel = false);

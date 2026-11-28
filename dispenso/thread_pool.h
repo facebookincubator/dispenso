@@ -748,6 +748,10 @@ struct ForkJoinAccess {
       void (*waitHelp)(JobDescriptor&) = nullptr) {
     return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, ownership, waitHelp);
   }
+  // Whether the pool's central queue may hold tasks (a hint: read without ordering).
+  static bool centralQueueHint(const ThreadPool& pool) {
+    return pool.centralQueueNonEmpty_.load(std::memory_order_relaxed);
+  }
   // Tasks in the pool's queues (a hint: read without ordering).
   static ssize_t queuedWork(ThreadPool& pool) {
     return pool.workRemaining_.load(std::memory_order_relaxed);

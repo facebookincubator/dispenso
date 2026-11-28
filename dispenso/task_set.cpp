@@ -190,13 +190,23 @@ struct NeverStop {
     return false;
   }
 };
-struct StopAfterOne {
-  bool ran = false;
+// An idle thread's run in the shared job: at least kMinRun tasks before it looks at the pool's
+// central queue, then until that queue has work, and kMaxRun at most, so fork-join jobs are
+// looked at too. Leaving after every task once the queue had work cost 1.9-2.1x on nested_pool
+// at 56 threads (the outer tasks keep the queue non-empty, so idle threads left the inner work
+// to start more outer tasks); 8 cost 1.2-1.4x, 16-64 1.05-1.2x (within run-to-run noise of each
+// other). With 24, a task queued behind a stream of 200 us shared tasks waits under 1 ms (84 ms
+// when idle threads drained the job, as before).
+struct StopForQueue {
+  static constexpr int kMinRun = 24;
+  static constexpr int kMaxRun = 256;
+  const ThreadPool& pool;
+  int ran = 0;
   bool operator()() {
-    if (ran) {
+    if (ran == kMaxRun || (ran >= kMinRun && ForkJoinAccess::centralQueueHint(pool))) {
       return true;
     }
-    ran = true;
+    ++ran;
     return false;
   }
 };
@@ -285,20 +295,21 @@ bool wsHelpShared(
   return ran;
 }
 
-// One task per call: the caller goes back to its loop between tasks, so the pool's queue and
-// fork-join jobs are looked at as often as with any other work. Draining here instead let a
-// steady stream of pushes keep every idle thread in this job while a task queued on the pool
+// Runs a bounded batch per call (see StopForQueue): the caller goes back to its loop between
+// batches, so the pool's queue and fork-join jobs are still looked at. Draining here instead let
+// a steady stream of pushes keep every idle thread in this job while a task queued on the pool
 // waited (84 ms behind 200 us tasks on 3 threads, against none before the shared job).
 bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   const size_t own = recordOf(pool, ws);
-  if (atTopLevel && popAndRun(ws, own, INT64_MIN, StopAfterOne())) {
+  StopForQueue stop{pool};
+  if (atTopLevel && popAndRun(ws, own, INT64_MIN, stop)) {
     return true;
   }
   if (!ws->hint.load(std::memory_order_relaxed)) {
     return false;
   }
   constexpr size_t kProbes = 16;
-  if (stealAndRun(ws, own, 1, kProbes, StopAfterOne())) {
+  if (stealAndRun(ws, own, 1, kProbes, stop)) {
     return true;
   }
   // Nothing found by probing: clear the hint only once a full scan, after the clear, finds every
@@ -307,7 +318,7 @@ bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (ws->anyWork()) {
     ws->hint.store(true, std::memory_order_relaxed);
-    return stealAndRun(ws, own, 1, ~size_t{0}, StopAfterOne());
+    return stealAndRun(ws, own, 1, ~size_t{0}, stop);
   }
   return false;
 }

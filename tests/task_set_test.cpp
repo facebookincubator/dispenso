@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -1243,21 +1244,29 @@ TEST(TaskSet, HandedOffSetFinishesAcrossResize) {
 
 // A task queued on the pool runs while a TaskSet on a pool thread keeps scheduling work, rather
 // than once that stream ends: idle threads taking the set's tasks look at the pool's queue between
-// them. Counted in stream tasks started while the queued task waited, not in time, so a slow
-// machine does not fail it.
+// them. Counted in stream tasks those threads started while the queued task waited, not in time,
+// so a slow machine does not fail it. Tasks the producer runs inline (when the set is over its
+// load factor) are not counted: the producer never looks at the queue, and it keeps going while
+// the other threads are off the CPU (likely how a 3-CPU macOS runner counted 1587, 2026-12-04).
 TEST(TaskSet, QueuedTaskRunsDuringTaskSetStream) {
   dispenso::ThreadPool pool(3);
   std::atomic<bool> stop(false);
   std::atomic<int> streamed(0);
+  std::atomic<int> inline_(0);
   std::atomic<bool> streaming(false);
   dispenso::TaskSet outer(pool);
   outer.schedule(
       [&]() {
         dispenso::TaskSet stream(pool);
+        const std::thread::id producer = std::this_thread::get_id();
         while (!stop.load()) {
-          stream.schedule([&]() {
+          stream.schedule([&, producer]() {
             streaming.store(true);
-            streamed.fetch_add(1);
+            if (std::this_thread::get_id() != producer) {
+              streamed.fetch_add(1);
+            } else {
+              inline_.fetch_add(1);
+            }
             auto start = std::chrono::steady_clock::now();
             while (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) {
             }
@@ -1272,17 +1281,25 @@ TEST(TaskSet, QueuedTaskRunsDuringTaskSetStream) {
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   std::atomic<bool> ran(false);
   const int before = streamed.load();
+  const int inlineBefore = inline_.load();
   pool.schedule([&ran]() { ran.store(true); }, dispenso::ForceQueuingTag());
   auto start = std::chrono::steady_clock::now();
+  // Sleep rather than spin: on a 3-CPU runner a spinning main thread takes a CPU from the pool.
   while (!ran.load() && std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
-    std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
   const int during = streamed.load() - before;
+  std::printf(
+      "QUEUEDSTREAM stream tasks started while the queued task waited: %d by idle threads, %d run "
+      "inline by the producer\n",
+      during,
+      inline_.load() - inlineBefore);
   stop.store(true);
   outer.wait();
   EXPECT_TRUE(ran.load());
-  // Each of the 3 threads runs at most a few stream tasks between looks at the queue (a small loaded
-  // VM reached about 100); taking the set's tasks until it ran out started 220-100000 on 2-3 CPUs.
+  // The threads run a bounded batch of stream tasks between looks at the queue (1-40 on 2-8 CPUs,
+  // about 100 on a small loaded VM); taking the set's tasks until it ran out started 220-100000 on
+  // 2-3 CPUs.
   EXPECT_LT(during, 500);
 }
 
