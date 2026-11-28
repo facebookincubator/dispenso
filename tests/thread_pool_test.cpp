@@ -1257,3 +1257,25 @@ TEST(ThreadPool, BulkScheduleRacingShrinkRuns) {
   tasks.wait();
   EXPECT_EQ(ran.load(), 4);
 }
+
+// Bulk schedules racing resizes between 4 threads and 1 all run.
+TEST(ThreadPool, BulkSchedulesRacingResizesAllRun) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<bool> stop(false);
+  std::atomic<int64_t> ran(0);
+  int64_t scheduled = 0;
+  std::thread submitter([&]() {
+    dispenso::TaskSet tasks(pool);
+    while (!stop.load()) {
+      tasks.scheduleBulk(4, [&ran](size_t) { return [&ran]() { ran.fetch_add(1); }; });
+      scheduled += 4;
+    }
+    tasks.wait();
+  });
+  for (int i = 0; i < 200; ++i) {
+    pool.resize(i % 2 ? 4 : 1);
+  }
+  stop.store(true);
+  submitter.join();
+  EXPECT_EQ(ran.load(), scheduled);
+}

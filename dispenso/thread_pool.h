@@ -1223,7 +1223,8 @@ void ThreadPool::scheduleBulkToRings(
   if (count == 0) {
     return;
   }
-  assert(count <= numRings_.load(std::memory_order_relaxed));
+  // count may exceed the rings: the caller chose this path from a ring count a concurrent resize
+  // can shrink. The batched path below handles more tasks than rings.
 
   workRemaining_.fetch_add(static_cast<ssize_t>(count), std::memory_order_release);
 
