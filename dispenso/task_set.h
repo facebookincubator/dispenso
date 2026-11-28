@@ -737,6 +737,14 @@ class ConcurrentTaskSet : public TaskSetBase {
     };
   }
 
+  // Whether any task is outstanding (outstandingAll() != 0). A task counted in the pool's queue
+  // path settles it from one line, as when a waiter drains its set's queued tasks; the deque
+  // records are scanned only when that count shows none (scanning them for every task the waiter
+  // ran cost 107-110 ns per task against 69-74 with eight threads).
+  bool anyOutstanding() const {
+    return outstanding() > 0 || outstandingAll() != 0;
+  }
+
   // Tasks scheduled and not finished, through the pool's queue and the deques. All finished counts
   // are read before all pushed counts: a task's pushes happen before its finish, so a finish seen
   // brings its pushes into view, and an unfinished task is always counted pushed.

@@ -421,10 +421,10 @@ bool ConcurrentTaskSet::waitSlow() {
     // Recheck after every task: once our set is done, stop. These hold other work too, and a task
     // run here after our work is done can only delay us, or deadlock if it waits for whatever
     // waits on us (see docs/blocking_and_deadlock.md).
-    while (outstandingAll() && pool_.tryExecuteNext()) {
+    while (anyOutstanding() && pool_.tryExecuteNext()) {
       ran = true;
     }
-    while (outstandingAll() && pool_.tryExecuteNextFromRings(startRing)) {
+    while (anyOutstanding() && pool_.tryExecuteNextFromRings(startRing)) {
       ran = true;
     }
     idle = ran ? 0 : idle + 1;
