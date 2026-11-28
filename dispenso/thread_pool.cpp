@@ -7,6 +7,7 @@
 
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
+#include <dispenso/detail/buffer_cache.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/detail/thread_state.h>
 #include <dispenso/detail/timestamp.h>
@@ -574,8 +575,12 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       // A backstop: the check before sleeping keeps queued work from waiting for
       // a timeout, but a timeout wake costs little to check, and an unchanged
       // epoch means no producer signalled us.
-      if (epoch == preWaitEpoch && work_.size_approx() != 0) {
-        centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+      if (epoch == preWaitEpoch) {
+        if (work_.size_approx() != 0) {
+          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+        }
+        // Nothing woke us for a whole sleep: a quiet moment to return long-idle cached buffers.
+        detail::bufferCacheTrimIdle();
       }
       failCount = 0;
     }

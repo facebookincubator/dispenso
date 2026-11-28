@@ -11,6 +11,7 @@
 #include <dispenso/detail/system_memory.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -51,6 +52,13 @@ constexpr size_t kMaxNodeBudget = size_t{1} << 30;
 constexpr size_t kMaxEntries = 64;
 // Buffers unused this long go back to malloc (checked whenever the cache is used: no thread).
 constexpr int64_t kMaxIdleNs = 1000 * 1000 * 1000;
+// At most one bufferCacheTrimIdle sweep per this long.
+constexpr int64_t kTrimIntervalNs = 250 * 1000 * 1000;
+
+// Buffers cached across all nodes (changed under the nodes' locks), so an idle trim with nothing
+// cached reads one line; and when the next trim may run.
+std::atomic<size_t> g_cachedBuffers{0};
+std::atomic<int64_t> g_nextTrimNs{0};
 // One cache per NUMA node (beyond kMaxNodes, nodes share): a buffer goes back to the cache of the
 // node whose thread allocated it (for serial fills, the thread that first wrote its pages), and a
 // thread reuses only its own node's buffers, since remote memory for long-lived data would cost
@@ -101,6 +109,7 @@ struct Cache {
   size_t budget = kMinNodeBudget;
 
   void removeAt(size_t i) {
+    g_cachedBuffers.fetch_sub(1, std::memory_order_relaxed);
     bytes -= total[i];
     for (size_t j = i + 1; j < count; ++j) {
       raw[j - 1] = raw[j];
@@ -229,6 +238,7 @@ void put(size_t node, void* raw, size_t total) {
     c.total[c.count] = total;
     c.when[c.count] = now;
     ++c.count;
+    g_cachedBuffers.fetch_add(1, std::memory_order_relaxed);
     c.bytes += total;
   }
   freeAll(dropRaw, dropTotal, dropped);
@@ -269,6 +279,30 @@ void* bufferAlloc(size_t bytes, size_t alignment) {
   void* header = reinterpret_cast<Header*>(base) - 1;
   new (header) Header{raw, total, node};
   return reinterpret_cast<void*>(base);
+}
+
+void bufferCacheTrimIdle() {
+  if (g_cachedBuffers.load(std::memory_order_relaxed) == 0) {
+    return;
+  }
+  const int64_t now = nowNs();
+  int64_t next = g_nextTrimNs.load(std::memory_order_relaxed);
+  if (now < next ||
+      !g_nextTrimNs.compare_exchange_strong(
+          next, now + kTrimIntervalNs, std::memory_order_relaxed)) {
+    return;
+  }
+  for (size_t node = 0; node < numCaches(); ++node) {
+    Cache& c = cache(node);
+    void* expiredRaw[kMaxEntries];
+    size_t expiredTotal[kMaxEntries];
+    size_t expired;
+    {
+      std::lock_guard<std::mutex> lock(c.mu);
+      expired = c.expire(now, expiredRaw, expiredTotal);
+    }
+    freeAll(expiredRaw, expiredTotal, expired);
+  }
 }
 
 void bufferFree(void* p) {
