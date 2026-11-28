@@ -81,6 +81,24 @@ class CompletionEventImpl {
     return before;
   }
 
+  // For a status that the caller changes itself with 4-byte atomics (RWLock's lock word): waits,
+  // without counting itself as a waiter, until the status is completedStatus, and wakes every
+  // such waiter. The changer must call wakeAll after every change a waiter could be waiting for:
+  // it does not know whether one is. wakeAll only names the address, so the change stays the
+  // changer's last access to the event; waitUncounted's loads have the changer's size (a 4-byte
+  // RMW racing an 8-byte one on the same bytes is slow). An event uses either this pair or the
+  // counted calls (wait, notify, fetchSubAndWake), never both: an uncounted waiter is invisible to
+  // notify and fetchSubAndWake, which skip the wake when nobody is counted.
+  void wakeAll() const {
+    wake();
+  }
+  void waitUncounted(int completedStatus) const {
+    int current;
+    while ((current = parts_[kStatusIndex].load(std::memory_order_acquire)) != completedStatus) {
+      futex(statusWord(), FUTEX_WAIT_PRIVATE, current, nullptr, nullptr, 0);
+    }
+  }
+
   void waitUntilChanged(int currentValue) const {
     uint64_t val = combined_.load(std::memory_order_acquire);
     if (statusOf(val) != currentValue || !addWaiter(val)) {
@@ -235,6 +253,18 @@ class CompletionEventImpl {
     return before;
   }
 
+  // See the Linux version.
+  void wakeAll() const {
+    mac_futex_wake_all(&combined_, sizeof(uint64_t));
+  }
+  void waitUncounted(int completedStatus) const {
+    uint64_t val;
+    while (static_cast<int>(static_cast<uint32_t>(
+               val = combined_.load(std::memory_order_acquire))) != completedStatus) {
+      mac_futex_wait(&combined_, val, sizeof(uint64_t));
+    }
+  }
+
   void waitUntilChanged(int currentValue) const {
     uint64_t val = combined_.load(std::memory_order_acquire);
     if (static_cast<int>(val) != currentValue)
@@ -349,6 +379,14 @@ class CompletionEventImpl {
     return before;
   }
 
+  // See the Linux version.
+  void wakeAll() const {
+    wakeByAddressAllWin(&status_);
+  }
+  void waitUncounted(int completedStatus) const {
+    wait(completedStatus);
+  }
+
   void waitUntilChanged(int currentValue) const {
     waitOnAddressWin(&status_, &currentValue, sizeof(int), kInfiniteWin);
   }
@@ -444,6 +482,15 @@ class CompletionEventImpl {
       cv_.notify_all();
     }
     return before;
+  }
+
+  // See the Linux version.
+  void wakeAll() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    cv_.notify_all();
+  }
+  void waitUncounted(int completedStatus) const {
+    wait(completedStatus);
   }
 
   void waitUntilChanged(int currentValue) const {

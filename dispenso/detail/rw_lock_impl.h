@@ -124,20 +124,19 @@ class RWLockImpl {
     return event_.intrusiveStatus();
   }
 
-  // Decrement reader count and wake a waiting writer if we were the last reader.
+  // Decrement reader count and wake a waiting writer if we were the last reader. The decrement is
+  // our last access to the lock (its owner may destroy it once the writer has it): the wake only
+  // names the address. It is made only when a writer is draining (the write bit is set), and
+  // nothing counts waiters: the lock word changes with 4-byte atomics only, as a waiter count in
+  // the same 8-byte word made two contending threads 1.5-2.7x slower.
   void readerRelease() {
-    // Publish a happens-before edge for TSAN. A writer draining readers observes
-    // this release through CompletionEventImpl::wait(), which on Linux, FreeBSD and
-    // macOS loads the lock word as an 8-byte atomic (status and waiter count share
-    // it) while readers' increments are 4-byte atomics on the same address (the
-    // combined_/parts_ union). The handoff is correct on hardware (coherent
-    // same-address RMWs + acquire/release), but TSAN tracks release shadows per
-    // (address, size) and cannot bridge the 4-byte->8-byte edge, so it would falsely
-    // flag data guarded by this reader. Pair with the HAPPENS_AFTER in
-    // waitForReaderDrain(). (No-op unless built under TSAN.)
+    // Publish a happens-before edge for TSAN; pairs with the HAPPENS_AFTER in
+    // waitForReaderDrain() (on macOS the writer's wait loads the lock word as part of an 8-byte
+    // atomic, which TSAN cannot match with this 4-byte release). No-op unless built under TSAN.
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&event_);
-    // Wakes the writer when we were the last reader; the decrement is our last access to the lock.
-    event_.fetchSubAndWake(1, static_cast<uint32_t>(kWriteBit));
+    if (lockWord().fetch_sub(1, std::memory_order_acq_rel) == (kWriteBit | 1)) {
+      event_.wakeAll();
+    }
   }
 };
 
@@ -153,7 +152,7 @@ inline void RWLockImpl::setWriteBit() {
 }
 
 inline void RWLockImpl::waitForReaderDrain() {
-  event_.wait(kWriteBit);
+  event_.waitUncounted(kWriteBit);
   // Receive the happens-before edges published by each drained reader's
   // readerRelease(). See readerRelease() for why the explicit annotation is
   // needed (mixed-size atomic access defeats TSAN's per-(address, size) HB
