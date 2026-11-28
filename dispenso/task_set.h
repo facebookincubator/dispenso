@@ -236,6 +236,10 @@ class TaskSet : public TaskSetBase {
   /**
    * Destroy the TaskSet, first waiting for all currently scheduled functors to
    * finish execution.
+   *
+   * If a task threw and <code>wait</code> has not reported it, the exception cannot leave the
+   * destructor and the program terminates (<code>std::terminate</code>). To catch a task's
+   * exception, call <code>wait</code> before the set is destroyed.
    **/
   ~TaskSet() {
     wait();
@@ -600,6 +604,10 @@ class ConcurrentTaskSet : public TaskSetBase {
   /**
    * Destroy the ConcurrentTaskSet, first waiting for all currently scheduled functors to
    * finish execution.
+   *
+   * If a task threw and <code>wait</code> has not reported it, the exception cannot leave the
+   * destructor and the program terminates (<code>std::terminate</code>). To catch a task's
+   * exception, call <code>wait</code> before the set is destroyed.
    **/
   ~ConcurrentTaskSet() {
     wait();
