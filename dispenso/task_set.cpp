@@ -13,6 +13,7 @@
 
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/thread_state.h>
+#include <dispenso/detail/timestamp.h>
 #include <dispenso/detail/weyl_probe.h>
 
 namespace dispenso {
@@ -190,20 +191,55 @@ struct NeverStop {
     return false;
   }
 };
-// An idle thread's run in the shared job: at least kMinRun tasks before it looks at the pool's
-// central queue, then until that queue has work, and kMaxRun at most, so fork-join jobs are
-// looked at too. Leaving after every task once the queue had work cost 1.9-2.1x on nested_pool
-// at 56 threads (the outer tasks keep the queue non-empty, so idle threads left the inner work
-// to start more outer tasks); 8 cost 1.2-1.4x, 16-64 1.05-1.2x (within run-to-run noise of each
-// other). With 24, a task queued behind a stream of 200 us shared tasks waits under 1 ms (84 ms
-// when idle threads drained the job, as before).
+#if defined(DISPENSO_HAS_TIMESTAMP)
+// Ticks of detail::timestamp in kIdleBudgetNs; 0 if the timestamp is unusable.
+constexpr double kIdleBudgetNs = 100000.0;
+uint64_t idleBudgetTicks() {
+  static const uint64_t ticks = static_cast<uint64_t>(kIdleBudgetNs * timestampTicksPerNs());
+  return ticks;
+}
+#endif // DISPENSO_HAS_TIMESTAMP
+
+// An idle thread's run in the shared job: once it has run kMinRun tasks or taken kIdleBudgetNs,
+// whichever comes first, it stops as soon as the pool's central queue has work, and after kMaxRun
+// tasks in any case so fork-join jobs are looked at too. The count keeps runs of tiny tasks
+// together (8 cost nested_pool 1.2-1.4x at 56 threads, 16-64 were within noise of each other);
+// the time bounds the wait of a task queued behind long ones (24 ms behind 1 ms tasks with the
+// count alone, 1 ms with both). The clock is read after the 1st, 2nd, 4th, 8th and 16th task, so
+// a queued task waits for at most 24 shared tasks, and for less when they are long: one task if it
+// alone outlasts the budget, else up to about 1.5x the budget. The hint is read only once the count
+// or the budget is reached (then before each further task): its line is written by every enqueue,
+// and reading it before every task from the first cost nested_pool 1.4-1.9x.
 struct StopForQueue {
   static constexpr int kMinRun = 24;
   static constexpr int kMaxRun = 256;
+  explicit StopForQueue(const ThreadPool& p) : pool(p) {}
   const ThreadPool& pool;
   int ran = 0;
+  uint64_t start = 0;
+  // Whether the run has taken kIdleBudgetNs, read after the 1st, 2nd, 4th, 8th and 16th task.
+  bool overBudget() const {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+    if ((ran & (ran - 1)) != 0) {
+      return false;
+    }
+    const uint64_t budget = idleBudgetTicks();
+    return budget != 0 && timestampRelaxed() - start >= budget;
+#else
+    return false;
+#endif // DISPENSO_HAS_TIMESTAMP
+  }
   bool operator()() {
-    if (ran == kMaxRun || (ran >= kMinRun && ForkJoinAccess::centralQueueHint(pool))) {
+    if (ran == kMaxRun) {
+      return true;
+    }
+    if (ran == 0) {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+      start = timestampRelaxed();
+#endif // DISPENSO_HAS_TIMESTAMP
+    } else if ((ran >= kMinRun || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
+      // The hint is read only here: producers write its line with every enqueue, so a read
+      // before every task cost 1.9x on nested_pool.
       return true;
     }
     ++ran;
@@ -301,7 +337,7 @@ bool wsHelpShared(
 // waited (84 ms behind 200 us tasks on 3 threads, against none before the shared job).
 bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   const size_t own = recordOf(pool, ws);
-  StopForQueue stop{pool};
+  StopForQueue stop(pool);
   if (atTopLevel && popAndRun(ws, own, INT64_MIN, stop)) {
     return true;
   }
