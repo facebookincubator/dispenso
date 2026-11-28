@@ -1241,6 +1241,51 @@ TEST(TaskSet, HandedOffSetFinishesAcrossResize) {
   }
 }
 
+// A task queued on the pool runs while a TaskSet on a pool thread keeps scheduling work, rather
+// than once that stream ends: idle threads taking the set's tasks look at the pool's queue between
+// them. Counted in stream tasks started while the queued task waited, not in time, so a slow
+// machine does not fail it.
+TEST(TaskSet, QueuedTaskRunsDuringTaskSetStream) {
+  dispenso::ThreadPool pool(3);
+  std::atomic<bool> stop(false);
+  std::atomic<int> streamed(0);
+  std::atomic<bool> streaming(false);
+  dispenso::TaskSet outer(pool);
+  outer.schedule(
+      [&]() {
+        dispenso::TaskSet stream(pool);
+        while (!stop.load()) {
+          stream.schedule([&]() {
+            streaming.store(true);
+            streamed.fetch_add(1);
+            auto start = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) {
+            }
+          });
+        }
+        stream.wait();
+      },
+      dispenso::ForceQueuingTag());
+  while (!streaming.load()) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  std::atomic<bool> ran(false);
+  const int before = streamed.load();
+  pool.schedule([&ran]() { ran.store(true); }, dispenso::ForceQueuingTag());
+  auto start = std::chrono::steady_clock::now();
+  while (!ran.load() && std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
+    std::this_thread::yield();
+  }
+  const int during = streamed.load() - before;
+  stop.store(true);
+  outer.wait();
+  EXPECT_TRUE(ran.load());
+  // Each of the 3 threads runs at most a few stream tasks between looks at the queue (a small loaded
+  // VM reached about 100); taking the set's tasks until it ran out started 220-100000 on 2-3 CPUs.
+  EXPECT_LT(during, 500);
+}
+
 #if defined(__cpp_exceptions)
 namespace {
 // scheduleBulk whose generator throws at index throwAt: the exception reaches the caller (from

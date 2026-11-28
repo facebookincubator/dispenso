@@ -63,11 +63,16 @@ DISPENSO_DLL_ACCESS void wsDrainShared(ThreadPool& pool, WsJob* ws, int64_t mark
 // For waiters: runs this thread's deque down to its pop floor, then steals from other threads'
 // deques (never its own: its oldest entries belong to the sets enclosing the wait) with a few
 // probes per try, until nothing is found. Deques holding fewer than minSize tasks are left to
-// their owners. Returns whether it ran anything.
-DISPENSO_DLL_ACCESS bool wsHelpShared(ThreadPool& pool, WsJob* ws, size_t minSize);
-// For idle pool threads and fork-join waiters: while the job's hint is set, runs work found as
-// wsHelpShared does; when none is found, clears the hint exactly (see WsJob::hint). Returns
-// whether it ran anything.
+// their owners. Stops early once done(doneCtx) returns true (checked before each task; a null
+// done never stops). Returns whether it ran anything.
+DISPENSO_DLL_ACCESS bool wsHelpShared(
+    ThreadPool& pool,
+    WsJob* ws,
+    size_t minSize,
+    bool (*done)(const void*) = nullptr,
+    const void* doneCtx = nullptr);
+// For idle pool threads: while the job's hint is set, runs one task found as wsHelpShared does;
+// when none is found, clears the hint exactly (see WsJob::hint). Returns whether it ran a task.
 // atTopLevel: the caller runs no task (a pool thread back in its loop), so it may pop its own
 // deque too, which a waiter inside a task must not (its oldest entries enclose the wait).
 DISPENSO_DLL_ACCESS bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel = false);

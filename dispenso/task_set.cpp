@@ -184,11 +184,40 @@ size_t recordOf(ThreadPool& pool, const WsJob* ws) {
                                                                  : ws->numRecords;
 }
 
-// Runs what this thread's deque holds above `floor`, newest first.
-bool popAndRun(WsJob* ws, size_t own, int64_t floor) {
+// Stop conditions for the loops below, checked before each task is taken.
+struct NeverStop {
+  bool operator()() const {
+    return false;
+  }
+};
+struct StopAfterOne {
+  bool ran = false;
+  bool operator()() {
+    if (ran) {
+      return true;
+    }
+    ran = true;
+    return false;
+  }
+};
+struct StopWhen {
+  bool (*done)(const void*);
+  const void* ctx;
+  bool operator()() const {
+    return done != nullptr && done(ctx);
+  }
+};
+
+// Runs what this thread's deque holds above `floor`, newest first, until stop() says to.
+template <typename Stop = NeverStop>
+bool popAndRun(WsJob* ws, size_t own, int64_t floor, Stop&& stop = Stop()) {
   bool ran = false;
   if (own < ws->numRecords) {
-    while (WsTask* t = ws->popOwnAbove(own, floor)) {
+    while (!stop()) {
+      WsTask* t = ws->popOwnAbove(own, floor);
+      if (t == nullptr) {
+        break;
+      }
       t->runAndFree(t);
       ran = true;
     }
@@ -198,11 +227,16 @@ bool popAndRun(WsJob* ws, size_t own, int64_t floor) {
 
 // Steals from other threads' deques, a few probes per try from a per-thread start, until a try
 // finds nothing (or once, with full scans). Never this thread's own deque.
-bool stealAndRun(WsJob* ws, size_t own, size_t minSize, size_t probes) {
+template <typename Stop = NeverStop>
+bool stealAndRun(WsJob* ws, size_t own, size_t minSize, size_t probes, Stop&& stop = Stop()) {
   WeylProbe& probe = sharedProbe(static_cast<int32_t>(own));
   bool ran = false;
   bool moreLeft;
-  while (WsTask* t = ws->steal(probe.next(ws->numRecords), moreLeft, minSize, probes, own)) {
+  while (!stop()) {
+    WsTask* t = ws->steal(probe.next(ws->numRecords), moreLeft, minSize, probes, own);
+    if (t == nullptr) {
+      break;
+    }
     t->runAndFree(t);
     ran = true;
   }
@@ -234,27 +268,37 @@ void wsNoteSharedPush(ThreadPool& pool, WsJob* ws) {
   }
 }
 
-bool wsHelpShared(ThreadPool& pool, WsJob* ws, size_t minSize) {
+bool wsHelpShared(
+    ThreadPool& pool,
+    WsJob* ws,
+    size_t minSize,
+    bool (*done)(const void*),
+    const void* doneCtx) {
   if (ws == nullptr) {
     return false;
   }
   const size_t own = recordOf(pool, ws);
-  bool ran = popAndRun(ws, own, threadState().popFloor);
+  const StopWhen stop{done, doneCtx};
+  bool ran = popAndRun(ws, own, threadState().popFloor, stop);
   constexpr size_t kProbes = 16;
-  ran |= stealAndRun(ws, own, minSize, kProbes);
+  ran |= stealAndRun(ws, own, minSize, kProbes, stop);
   return ran;
 }
 
+// One task per call: the caller goes back to its loop between tasks, so the pool's queue and
+// fork-join jobs are looked at as often as with any other work. Draining here instead let a
+// steady stream of pushes keep every idle thread in this job while a task queued on the pool
+// waited (84 ms behind 200 us tasks on 3 threads, against none before the shared job).
 bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   const size_t own = recordOf(pool, ws);
-  if (atTopLevel && popAndRun(ws, own, INT64_MIN)) {
+  if (atTopLevel && popAndRun(ws, own, INT64_MIN, StopAfterOne())) {
     return true;
   }
   if (!ws->hint.load(std::memory_order_relaxed)) {
     return false;
   }
   constexpr size_t kProbes = 16;
-  if (stealAndRun(ws, own, 1, kProbes)) {
+  if (stealAndRun(ws, own, 1, kProbes, StopAfterOne())) {
     return true;
   }
   // Nothing found by probing: clear the hint only once a full scan, after the clear, finds every
@@ -263,7 +307,7 @@ bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (ws->anyWork()) {
     ws->hint.store(true, std::memory_order_relaxed);
-    return stealAndRun(ws, own, 1, ~size_t{0});
+    return stealAndRun(ws, own, 1, ~size_t{0}, StopAfterOne());
   }
   return false;
 }
@@ -445,7 +489,13 @@ bool TaskSet::waitSlow() {
   while (outstanding()) {
     bool ran = false;
     if (detail::WsJob* ws = pool_.sharedWs_.load(std::memory_order_acquire)) {
-      ran = detail::wsHelpShared(pool_, ws, 1);
+      // Stops once the set is done, like the loops below.
+      ran = detail::wsHelpShared(
+          pool_,
+          ws,
+          1,
+          [](const void* set) { return !static_cast<const TaskSet*>(set)->outstanding(); },
+          this);
     }
     // Recheck after every task, as ConcurrentTaskSet::waitSlow does.
     while (outstanding() && pool_.tryExecuteNext()) {
