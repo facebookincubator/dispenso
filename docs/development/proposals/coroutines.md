@@ -653,9 +653,9 @@ BENCHMARK(BM_FanOutFanIn)->Range(8, 8192);
 Primitives in implementation order. Check off as completed.
 
 ### Phase 1: Core Primitives
-- [ ] `Task<T>` (lazy coroutine type)
+- [x] `Task<T>` (lazy coroutine type)
 - [ ] `Task<void>` specialization
-- [ ]  Generator<T> and Generator<void>  
+- [ ]  Generator<T> and Generator<void> (optional)
 - [ ] `schedule_on(ThreadPool&)`
 - [ ] `sync_wait(Task<T>)`
 - [ ] Awaitable `Future<T>`
@@ -685,3 +685,4 @@ Primitives in implementation order. Check off as completed.
 - [ ] Benchmark: Comparison vs cppcoro
 - [ ] Benchmark: Comparison vs libcoro
 - [ ] Benchmark: Comparison vs libfork
+- [ ] Benchmark: folly 

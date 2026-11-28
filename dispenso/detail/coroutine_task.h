@@ -43,13 +43,13 @@ class Task {
         return false;
       }
 
-      // Symmetric transfer back to the awaiting coroutine, completing the
-      // chain started by awaiter::await_suspend. With a null continuation
-      // (task driven from outside a coroutine), remain suspended so the
-      // driver can read the result before ~Task destroys the frame.
+      // Symmetric transfer back to the awaiting coroutine. With no
+      // continuation the task is driven from outside a coroutine, so remain
+      // suspended and let the driver read the result before ~Task destroys
+      // the frame.
       std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
-        std::coroutine_handle<> continuation = h.promise().continuation_m;
-        return continuation ? continuation : std::noop_coroutine();
+        auto& promise = h.promise();
+        return promise.continuation_m ? promise.continuation_m : std::noop_coroutine();
       }
 
       void await_resume() const noexcept {}
@@ -78,8 +78,11 @@ class Task {
     // Always present to ensure stable ABI layout regardless of __cpp_exceptions.
     std::exception_ptr exception_;
 
-    // The coroutine awaiting this task; resumed by final_awaitable when the
-    // body completes or throws.
+    // Set by the awaiting coroutine; final_awaitable transfers back to it.
+    void continuation(std::coroutine_handle<> h) noexcept {
+      continuation_m = h;
+    }
+
     std::coroutine_handle<> continuation_m{};
   };
 
@@ -123,13 +126,13 @@ class Task {
     // awaiting handle is stashed in the promise so final_awaitable can resume
     // it when the task finishes.
     std::coroutine_handle<promise_type> await_suspend(std::coroutine_handle<> h) noexcept {
-      coro_.promise().continuation_m = h;
+      coro_.promise().continuation(h);
       return coro_;
     }
 
     // Propagate a captured exception (if any) instead of returning the
     // (default-constructed, never-set) value.
-    int await_resume() {
+    T await_resume() {
 #if defined(__cpp_exceptions)
       if (coro_.promise().exception_) {
         std::rethrow_exception(coro_.promise().exception_);
@@ -149,7 +152,5 @@ class Task {
  protected:
   std::coroutine_handle<promise_type> handle_m;
 };
-
-// TODO: symmetric transfer
 
 #endif // defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
