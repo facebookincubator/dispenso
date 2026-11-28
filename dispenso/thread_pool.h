@@ -904,16 +904,28 @@ ThreadPool::forceEnqueue(F&& f, moodycamel::ProducerToken* token, detail::PerThr
     f();
     return;
   }
+  // Made before counting: making it moves f, which may throw.
+  OnceFunction task(std::forward<F>(f));
   const ssize_t queued = workRemaining_.fetch_add(1, std::memory_order_release) + 1;
   // The count is fresh here: let this thread's next shouldRunInline check use it.
   if (t.inlinePool == this) {
     t.inlineSeen = queued;
   }
-  if (kPlaced) {
-    scheduleImplPlaced({std::forward<F>(f)}, token);
-  } else {
-    scheduleImpl({std::forward<F>(f)}, token);
+#if defined(__cpp_exceptions)
+  try {
+#endif // __cpp_exceptions
+    if (kPlaced) {
+      scheduleImplPlaced(std::move(task), token);
+    } else {
+      scheduleImpl(std::move(task), token);
+    }
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    // The queue could not take it (allocation): it was not queued.
+    workRemaining_.fetch_sub(1, std::memory_order_relaxed);
+    throw;
   }
+#endif // __cpp_exceptions
 }
 
 template <typename F>
