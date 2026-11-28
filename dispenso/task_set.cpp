@@ -369,9 +369,20 @@ void wsMopUp(WsJob* ws) {
 
 void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
   ws->tokens.fetch_add(1, std::memory_order_relaxed);
-  publishTask<false>(
-      [this, ws]() { runToken(ws); },
-      [this](auto&& task) { pool_.schedulePlaced(std::move(task), ForceQueuingTag()); });
+#if defined(__cpp_exceptions)
+  try {
+#endif // __cpp_exceptions
+    publishTask<false>(
+        [this, ws]() { runToken(ws); },
+        [this](auto&& task) { pool_.schedulePlaced(std::move(task), ForceQueuingTag()); });
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    // A token only invites idle threads: the pushes it was for still run (on their thread, or
+    // through the set's waiter), and the push that armed it has already been counted and
+    // published, so the schedule must not throw. Uncount the token so later pushes arm again.
+    ws->tokens.fetch_sub(1, std::memory_order_relaxed);
+  }
+#endif // __cpp_exceptions
 }
 
 void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
