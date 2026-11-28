@@ -333,39 +333,25 @@ class TaskSetBase {
     }
   }
 
-  template <bool kSingleProducer, typename F>
-  auto packageTask(F&& f) {
-    notePushed<kSingleProducer>(1);
+  // Counts one task, then runs submit(task) with f packaged as the set's tasks are, which queues
+  // it (or runs it inline). The count comes first so wait() cannot miss the task once it is
+  // queued; if packaging or queuing throws (a throwing move of f, an allocation), it is undone.
+  template <bool kSingleProducer, typename F, typename Submit>
+  void publishTask(F&& f, Submit&& submit) {
+    publishCounted<kSingleProducer>(1, [&](size_t& published) {
+      submit(packageTaskNoIncrement(std::forward<F>(f)));
+      published = 1;
+    });
+  }
+
+  // Packages a task without counting it: the caller counts it (see publishTask, publishCounted).
+  template <typename F>
+  auto packageTaskNoIncrement(F&& f) {
     return [this, f = std::move(f)]() mutable {
       // Skip push/pop if this TaskSet is already the current parent on this
       // thread. This happens with ConcurrentTaskSet self-recursion (scheduling
       // tasks from within tasks on the same set), which is normal and expected.
       // Only actual nesting of *different* TaskSets needs stack tracking.
-      {
-        detail::ParentTaskSetScope parent(this);
-        if (!canceled_.load(std::memory_order_acquire)) {
-#if defined(__cpp_exceptions)
-          try {
-            f();
-          } catch (...) {
-            trySetCurrentException(std::current_exception());
-          }
-#else
-          f();
-#endif // __cpp_exceptions
-        }
-      }
-      noteCompleted();
-    };
-  }
-
-  // Package a task without incrementing the counter (for bulk scheduling where
-  // the counter is incremented once for the entire batch).
-  template <typename F>
-  auto packageTaskNoIncrement(F&& f) {
-    return [this, f = std::move(f)]() mutable {
-      // Same conditional guard as packageTask: skip push/pop if this TaskSet
-      // is already the current parent (self-recursive bulk scheduling).
       {
         detail::ParentTaskSetScope parent(this);
         if (!canceled_.load(std::memory_order_acquire)) {

@@ -1395,6 +1395,69 @@ TEST(ConcurrentTaskSet, BulkGeneratorThrowsMidChunk) {
   bulkGeneratorThrowsMidChunk<dispenso::ConcurrentTaskSet>(dispenso::ForceQueuingTag());
 }
 
+namespace {
+// A task whose throwAt'th move throws (0: none).
+struct MoveThrowsTask {
+  MoveThrowsTask(std::atomic<int>& m, int at, std::atomic<int>& r)
+      : moves(&m), throwAt(at), ran(&r) {}
+  MoveThrowsTask(const MoveThrowsTask&) = delete;
+  MoveThrowsTask(MoveThrowsTask&& o) : moves(o.moves), throwAt(o.throwAt), ran(o.ran) {
+    if (moves->fetch_add(1) + 1 == throwAt) {
+      throw std::runtime_error("move");
+    }
+  }
+  void operator()() const {
+    ran->fetch_add(1);
+  }
+  std::atomic<int>* moves;
+  int throwAt;
+  std::atomic<int>* ran;
+};
+
+// A single schedule whose task throws while it is moved into the set's queue: the exception
+// reaches the caller, wait() returns, and the set keeps working.
+template <typename SetT, typename... Tag>
+void scheduleMoveThrows(Tag... tag) {
+  dispenso::ThreadPool pool(2);
+  std::atomic<int> moves(0);
+  {
+    // How many moves a schedule makes.
+    SetT tasks(pool);
+    std::atomic<int> ran(0);
+    tasks.schedule(MoveThrowsTask(moves, 0, ran), tag...);
+    tasks.wait();
+    EXPECT_EQ(ran.load(), 1);
+  }
+  const int total = moves.load();
+  for (int throwAt = 1; throwAt <= total; ++throwAt) {
+    SetT tasks(pool);
+    std::atomic<int> ran(0);
+    moves.store(0);
+    bool caught = false;
+    try {
+      tasks.schedule(MoveThrowsTask(moves, throwAt, ran), tag...);
+    } catch (const std::runtime_error&) {
+      caught = true;
+    }
+    tasks.wait();
+    EXPECT_TRUE(caught);
+    EXPECT_EQ(ran.load(), 0);
+    tasks.schedule([&ran]() { ran.fetch_add(1); }, tag...);
+    tasks.wait();
+    EXPECT_EQ(ran.load(), 1);
+  }
+}
+} // namespace
+
+TEST(TaskSet, ScheduleMoveThrows) {
+  scheduleMoveThrows<dispenso::TaskSet>();
+  scheduleMoveThrows<dispenso::TaskSet>(dispenso::ForceQueuingTag());
+}
+TEST(ConcurrentTaskSet, ScheduleMoveThrows) {
+  scheduleMoveThrows<dispenso::ConcurrentTaskSet>();
+  scheduleMoveThrows<dispenso::ConcurrentTaskSet>(dispenso::ForceQueuingTag());
+}
+
 TEST(TaskSet, BulkGeneratorThrowsSmall) {
   bulkGeneratorThrows<dispenso::TaskSet>(3, 1);
 }

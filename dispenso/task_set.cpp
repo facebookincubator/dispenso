@@ -333,7 +333,9 @@ void wsMopUp(WsJob* ws) {
 
 void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
   ws->tokens.fetch_add(1, std::memory_order_relaxed);
-  pool_.schedulePlaced(packageTask<false>([this, ws]() { runToken(ws); }), ForceQueuingTag());
+  publishTask<false>(
+      [this, ws]() { runToken(ws); },
+      [this](auto&& task) { pool_.schedulePlaced(std::move(task), ForceQueuingTag()); });
 }
 
 void ConcurrentTaskSet::runToken(detail::WsJob* ws) {

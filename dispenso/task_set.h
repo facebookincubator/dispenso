@@ -121,7 +121,8 @@ class TaskSet : public TaskSetBase {
     // costs several dependent loads on Windows.
     detail::PerThreadInfo& self = detail::PerPoolPerThreadInfo::current();
     if (!spawnShared(f, self)) {
-      pool_.schedule(token(), packageTask<true>(std::forward<F>(f)), self);
+      publishTask<true>(
+          std::forward<F>(f), [&](auto&& task) { pool_.schedule(token(), std::move(task), self); });
     }
   }
 
@@ -140,7 +141,8 @@ class TaskSet : public TaskSetBase {
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
-    pool_.schedule(token(), packageTask<true>(std::forward<F>(f)), fq);
+    publishTask<true>(
+        std::forward<F>(f), [&](auto&& task) { pool_.schedule(token(), std::move(task), fq); });
   }
 
   /**
@@ -469,7 +471,9 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+          publishQueued(std::forward<F>(f), [&](auto&& task) {
+            pool_.schedule(std::move(task), ForceQueuingTag());
+          });
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -477,7 +481,9 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+    publishQueued(std::forward<F>(f), [&](auto&& task) {
+      pool_.schedule(std::move(task), ForceQueuingTag());
+    });
   }
 
  public:
@@ -497,10 +503,11 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
     if (cost_ == TaskCost::kHeavy) {
-      pool_.schedulePlaced(packageQueued(std::forward<F>(f)), fq);
+      publishQueued(
+          std::forward<F>(f), [&](auto&& task) { pool_.schedulePlaced(std::move(task), fq); });
       return;
     }
-    pool_.schedule(packageQueued(std::forward<F>(f)), fq);
+    publishQueued(std::forward<F>(f), [&](auto&& task) { pool_.schedule(std::move(task), fq); });
   }
 
   /**
@@ -698,9 +705,10 @@ class ConcurrentTaskSet : public TaskSetBase {
       f();
     }
   };
-  template <typename F>
-  auto packageQueued(F&& f) {
-    return packageTask<false>(DrainAfter<std::decay_t<F>>{this, std::forward<F>(f)});
+  // Queues f through submit as publishTask does, draining what it pushes after it runs.
+  template <typename F, typename Submit>
+  void publishQueued(F&& f, Submit&& submit) {
+    publishTask<false>(DrainAfter<std::decay_t<F>>{this, std::forward<F>(f)}, submit);
   }
 
   // A task in the set's deques, run as the set's tasks are (this set as the thread's parent,
@@ -789,7 +797,9 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+          publishQueued(std::forward<F>(f), [&](auto&& task) {
+            pool_.schedulePlaced(std::move(task), ForceQueuingTag());
+          });
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -797,13 +807,17 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+    publishQueued(std::forward<F>(f), [&](auto&& task) {
+      pool_.schedulePlaced(std::move(task), ForceQueuingTag());
+    });
   }
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedulePlaced(F&& f, ForceQueuingTag) {
-    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+    publishQueued(std::forward<F>(f), [&](auto&& task) {
+      pool_.schedulePlaced(std::move(task), ForceQueuingTag());
+    });
   }
 
   template <typename Result>
