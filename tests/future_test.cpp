@@ -1180,6 +1180,61 @@ TEST(Future, WhenAnyRunsQueuedInputWhileRunningOneWaitsTuple) {
       [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
 }
 
+// A plain task on a pool with one thread waits for when_any(a, b): a runs on another pool and
+// finishes only after the wait returns; b is queued behind the waiting task. b alone satisfies the
+// wait, so the waiting thread must get to it.
+template <typename MakeWinner>
+void whenAnyRunsQueuedInputFromPlainTask(MakeWinner makeWinner) {
+  dispenso::ThreadPool occupied(1);
+  dispenso::ThreadPool independent(1);
+  std::atomic<bool> aStarted(false);
+  std::atomic<bool> release(false);
+  dispenso::Future<int> a(
+      [&]() {
+        aStarted.store(true, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        return 1;
+      },
+      independent,
+      std::launch::async);
+  while (!aStarted.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> bPublished(false);
+  std::atomic<size_t> winner(SIZE_MAX);
+  dispenso::Future<int> b;
+  dispenso::TaskSet tasks(occupied);
+  tasks.schedule(
+      [&]() {
+        while (!bPublished.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        winner.store(makeWinner(a, b).get());
+        release.store(true, std::memory_order_release);
+      },
+      dispenso::ForceQueuingTag());
+  b = dispenso::Future<int>([]() { return 2; }, occupied, std::launch::async);
+  bPublished.store(true, std::memory_order_release);
+  tasks.wait();
+  EXPECT_EQ(winner.load(), 1u);
+  a.wait();
+  b.wait();
+}
+
+TEST(Future, WhenAnyRunsQueuedInputFromPlainTaskIters) {
+  whenAnyRunsQueuedInputFromPlainTask([](dispenso::Future<int>& a, dispenso::Future<int>& b) {
+    std::vector<dispenso::Future<int>> v{a, b};
+    return dispenso::when_any(v.begin(), v.end());
+  });
+}
+
+TEST(Future, WhenAnyRunsQueuedInputFromPlainTaskTuple) {
+  whenAnyRunsQueuedInputFromPlainTask(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
+}
+
 TEST(Future, WhenAllTreeBuildIters) {
   std::atomic<uint32_t> val(0);
   auto result = makeTreeIters(6, val);

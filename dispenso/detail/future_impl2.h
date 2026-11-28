@@ -147,10 +147,11 @@ struct InterceptionInvoker {
 // the first input finishes. If no input has started after a short grace (every pool thread is busy,
 // perhaps waiting like us), it runs an unstarted input itself so the wait cannot strand. A started
 // input need not finish while we wait if the waiting thread is the one running it, as in
-// when_any(A, B) waited on inside A: a waiter that is running a future gives started inputs a
-// longer grace, then does the same. Otherwise it waits for a started input without a limit (a
-// timed wait costs about 20 us more per call on macOS). Once every input has started it always
-// waits without a limit.
+// when_any(A, B) waited on inside A, and an unstarted one may be queued behind the waiting thread,
+// as on a one-thread pool whose thread waits: a waiter on a pool thread, or running a future, gives
+// started inputs a longer grace, then does the same. Otherwise (a thread outside every pool) it
+// waits for a started input without a limit (a timed wait costs about 20 us more per call on
+// macOS). Once every input has started it always waits without a limit.
 struct WhenAnyWaiter {
   std::atomic<size_t> winner{SIZE_MAX};
   CompletionEventImpl done{0};
@@ -178,8 +179,10 @@ struct WhenAnyWaiter {
       if (anyStarted()) {
         // A started input will finish and claim (if nothing beats it), unless this thread is the
         // one running it. This wait runs as the result future's function, which counts as one
-        // running future; more means the waiter is inside another future, perhaps an input.
-        if (PerPoolPerThreadInfo::current().runningFutures <= 1) {
+        // running future; more means the waiter is inside another future, perhaps an input. A
+        // pool thread may also hold up an unstarted input queued on its pool.
+        const PerThreadInfo& self = PerPoolPerThreadInfo::current();
+        if (self.pool == nullptr && self.runningFutures <= 1) {
           done.wait(1);
           continue;
         }
