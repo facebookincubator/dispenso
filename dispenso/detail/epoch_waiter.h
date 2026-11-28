@@ -117,7 +117,7 @@ class PortableEpochWaiter {
   std::atomic<uint32_t> epoch_;
 };
 
-#if defined(__linux__) || defined(__FreeBSD__)
+#if !defined(DISPENSO_PORTABLE_NOTIFIERS) && (defined(__linux__) || defined(__FreeBSD__))
 
 class EpochWaiter {
  public:
@@ -190,7 +190,7 @@ class EpochWaiter {
   };
 };
 
-#elif defined(__APPLE__) && defined(DISPENSO_HAS_MAC_FUTEX)
+#elif !defined(DISPENSO_PORTABLE_NOTIFIERS) && defined(__APPLE__) && defined(DISPENSO_HAS_MAC_FUTEX)
 
 class EpochWaiter {
  public:
@@ -256,7 +256,7 @@ class EpochWaiter {
   mutable std::atomic<uint32_t> epoch_;
 };
 
-#elif defined(_WIN32)
+#elif !defined(DISPENSO_PORTABLE_NOTIFIERS) && defined(_WIN32)
 
 // Up to this many sleepers, a multi-thread wake issues one WakeByAddressSingle per sleeper;
 // beyond it, one WakeByAddressAll. Waking a whole group for one claimed wake (as before) costs no

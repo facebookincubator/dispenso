@@ -29,7 +29,7 @@
 namespace dispenso {
 namespace detail {
 
-#if defined(__linux__) || defined(__FreeBSD__)
+#if !defined(DISPENSO_PORTABLE_NOTIFIERS) && (defined(__linux__) || defined(__FreeBSD__))
 
 // The status and a count of waiters share one 64-bit word; the status half is the futex word.
 // notify() sets the status and reads the waiter count in one atomic operation, and makes the wake
@@ -196,7 +196,7 @@ class CompletionEventImpl {
   };
 };
 
-#elif defined(__APPLE__) && defined(DISPENSO_HAS_OS_SYNC)
+#elif !defined(DISPENSO_PORTABLE_NOTIFIERS) && defined(__APPLE__) && defined(DISPENSO_HAS_OS_SYNC)
 
 // Uses a 64-bit combined {status, waiterCount} to eliminate the Dekker race between notify() and
 // wait(). notify() atomically sets status while observing waiterCount via CAS; wait() atomically
@@ -330,7 +330,7 @@ class CompletionEventImpl {
   };
 };
 
-#elif defined(_WIN32)
+#elif !defined(DISPENSO_PORTABLE_NOTIFIERS) && defined(_WIN32)
 
 class CompletionEventImpl {
  public:

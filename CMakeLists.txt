@@ -106,6 +106,9 @@ option(DISPENSO_WERROR "Treat compiler warnings as errors when building dispenso
 # membarrier, Windows FlushProcessWriteBuffers) where available. A process running many small pools
 # that go idle often may prefer plain fences on both sides (see docs/building.md).
 option(DISPENSO_ASYMMETRIC_FENCE "Use process-wide (asymmetric) fences where available" ON)
+# The portable (mutex and condition variable) waits and wakes on every platform, so they are tested
+# where each platform's own (futex, ulock, WaitOnAddress) would otherwise be used.
+option(DISPENSO_PORTABLE_NOTIFIERS "Use the portable mutex-based notifiers instead of the platform's" OFF)
 
 ###########################################################
 # Targets
