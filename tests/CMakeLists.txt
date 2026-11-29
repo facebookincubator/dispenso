@@ -32,6 +32,27 @@ else()
   FetchContent_MakeAvailable(GoogleTest)
 endif()
 include(GoogleTest)
+include(CheckCXXSourceCompiles)
+
+unset(DISPENSO_HAS_COROUTINES CACHE)
+set(_dispenso_saved_cxx_standard "${CMAKE_CXX_STANDARD}")
+set(CMAKE_CXX_STANDARD 20)
+check_cxx_source_compiles("
+#include <coroutine>
+struct ProbeTask {
+  struct promise_type {
+    ProbeTask get_return_object() { return {}; }
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+};
+ProbeTask probe() { co_return; }
+int main() { probe(); }
+" DISPENSO_HAS_COROUTINES)
+set(CMAKE_CXX_STANDARD "${_dispenso_saved_cxx_standard}")
+unset(_dispenso_saved_cxx_standard)
 
 macro(package_add_test TEST_NAME LABEL TEST_FILE)
     add_executable(${TEST_NAME} ${TEST_FILE})
@@ -73,6 +94,10 @@ foreach(TEST_FILE ${TEST_FILES})
   get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
   package_add_test(${TEST_NAME} unittest ${TEST_FILE})
 endforeach()
+
+if(DISPENSO_HAS_COROUTINES AND TARGET coroutine_test)
+  target_compile_features(coroutine_test PRIVATE cxx_std_20)
+endif()
 
 SET(FLAKY_TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/priority_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/timed_task_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/timing_test.cpp)
 
