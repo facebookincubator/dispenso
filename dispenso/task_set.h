@@ -386,7 +386,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       ParentCascadeCancel registerForParentCancel,
       ssize_t stealingLoadMultiplier = kDefaultStealingMultiplier,
       TaskCost cost = TaskCost::kHeavy)
-      : TaskSetBase(pool, registerForParentCancel, stealingLoadMultiplier, true), cost_(cost) {}
+      : TaskSetBase(pool, registerForParentCancel, stealingLoadMultiplier, true, cost) {}
 
   /** Construct a ConcurrentTaskSet with default options. @param p The backing pool. */
   ConcurrentTaskSet(ThreadPool& p)
@@ -847,9 +847,6 @@ class ConcurrentTaskSet : public TaskSetBase {
     }
     return ws->record(static_cast<size_t>(ring)).deque.size() > 0;
   }
-
-  TaskCost cost_{TaskCost::kHeavy};
-  std::atomic<detail::WsJob*> ws_{nullptr};
 };
 
 /**
