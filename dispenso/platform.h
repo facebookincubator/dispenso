@@ -16,7 +16,9 @@
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
+#include <limits>
 #include <memory>
+#include <new>
 #include <thread>
 #include <type_traits>
 
@@ -25,19 +27,33 @@
 #include <intrin.h>
 #endif
 
-namespace dispenso {
-
 #define DISPENSO_MAJOR_VERSION 1
 #define DISPENSO_MINOR_VERSION 6
 #define DISPENSO_PATCH_VERSION 2
 
+/**
+ * @def DISPENSO_CPLUSPLUS
+ * @brief The C++ language standard in effect, with the same values as <code>__cplusplus</code>.
+ *
+ * MSVC reports <code>__cplusplus</code> as 199711L regardless of <code>/std:</code> unless
+ * <code>/Zc:__cplusplus</code> is passed; <code>_MSVC_LANG</code> always carries the real value.
+ * Use this macro, not <code>__cplusplus</code>, for language-version checks.
+ **/
+#if defined(_MSVC_LANG) && _MSVC_LANG > __cplusplus
+#define DISPENSO_CPLUSPLUS _MSVC_LANG
+#else
+#define DISPENSO_CPLUSPLUS __cplusplus
+#endif
+
 // C++20 concepts support detection
-#if __cplusplus >= 202002L && defined(__cpp_concepts) && __cpp_concepts >= 201907L
+#if DISPENSO_CPLUSPLUS >= 202002L && defined(__cpp_concepts) && __cpp_concepts >= 201907L
 #define DISPENSO_HAS_CONCEPTS 1
 #include <concepts>
 #else
 #define DISPENSO_HAS_CONCEPTS 0
 #endif
+
+namespace dispenso {
 
 /**
  * @def DISPENSO_REQUIRES
@@ -70,7 +86,7 @@ namespace dispenso {
  *
  * Example: <code>kAuto DISPENSO_DEPRECATED("Use kAdaptive") = kAdaptive,</code>
  **/
-#if __cplusplus >= 201703L
+#if DISPENSO_CPLUSPLUS >= 201703L
 #define DISPENSO_DEPRECATED(msg) [[deprecated(msg)]]
 #else
 #define DISPENSO_DEPRECATED(msg)
@@ -161,10 +177,10 @@ constexpr size_t kCacheLineSize = 64;
 
 // clang-format off
 #if (defined(__GNUC__) || defined(__clang__))
-#define DO_PRAGMA(X) _Pragma(#X)
-#define DISPENSO_DISABLE_WARNING_PUSH DO_PRAGMA(GCC diagnostic push)
-#define DISPENSO_DISABLE_WARNING_POP DO_PRAGMA(GCC diagnostic pop)
-#define DISPENSO_DISABLE_WARNING(warningName) DO_PRAGMA(GCC diagnostic ignored #warningName)
+#define DISPENSO_DO_PRAGMA(X) _Pragma(#X)
+#define DISPENSO_DISABLE_WARNING_PUSH DISPENSO_DO_PRAGMA(GCC diagnostic push)
+#define DISPENSO_DISABLE_WARNING_POP DISPENSO_DO_PRAGMA(GCC diagnostic pop)
+#define DISPENSO_DISABLE_WARNING(warningName) DISPENSO_DO_PRAGMA(GCC diagnostic ignored #warningName)
 #if !defined(__clang__)
 #define DISPENSO_DISABLE_WARNING_ZERO_VARIADIC_MACRO_ARGUMENTS
 #define DISPENSO_DISABLE_WARNING_GLOBAL_CONSTRUCTORS
@@ -198,6 +214,11 @@ constexpr size_t kCacheLineSize = 64;
  *
  * Useful for avoiding false sharing in concurrent data structures.
  *
+ * @note Before C++17, std::allocator does not honour over-alignment, so elements of e.g. a
+ * <code>std::vector<CacheAligned<T>></code> are not guaranteed to be cache-line aligned (and
+ * accessing them is undefined behaviour) unless the container uses an allocator that respects
+ * <code>alignof(CacheAligned<T>)</code>.
+ *
  * @tparam T The type to wrap with cache line alignment.
  */
 template <typename T>
@@ -228,9 +249,16 @@ struct AlignedBuffer {
 template <typename T>
 struct alignas(kCacheLineSize) AlignedAtomic : public std::atomic<T*> {};
 
+// Returns nullptr if the allocation fails (or bytes + alignment overflows), like malloc.
 inline void* alignedMalloc(size_t bytes, size_t alignment) {
   alignment = std::max(alignment, sizeof(uintptr_t));
+  if (bytes > ~size_t{0} - alignment) {
+    return nullptr;
+  }
   char* ptr = reinterpret_cast<char*>(::malloc(bytes + alignment));
+  if (!ptr) {
+    return nullptr;
+  }
   uintptr_t base = reinterpret_cast<uintptr_t>(ptr);
   uintptr_t oldBase = base;
   uintptr_t mask = alignment - 1;
@@ -246,6 +274,24 @@ inline void* alignedMalloc(size_t bytes) {
   return alignedMalloc(bytes, kCacheLineSize);
 }
 
+// alignedMalloc with operator new semantics, for callers that do not check for nullptr: throws
+// std::bad_alloc on failure (aborts when built without exceptions) and never returns nullptr.
+inline void* alignedMallocOrThrow(size_t bytes, size_t alignment) {
+  void* ptr = alignedMalloc(bytes, alignment);
+  if (DISPENSO_EXPECT(ptr == nullptr, false)) {
+#if defined(__cpp_exceptions)
+    throw std::bad_alloc();
+#else
+    std::abort();
+#endif // __cpp_exceptions
+  }
+  return ptr;
+}
+
+inline void* alignedMallocOrThrow(size_t bytes) {
+  return alignedMallocOrThrow(bytes, kCacheLineSize);
+}
+
 inline void alignedFree(void* ptr) {
   if (!ptr) {
     return;
@@ -253,6 +299,41 @@ inline void alignedFree(void* ptr) {
   char* p = reinterpret_cast<char*>(ptr);
   uintptr_t recovered = *reinterpret_cast<uintptr_t*>(p - sizeof(uintptr_t));
   ::free(reinterpret_cast<void*>(recovered));
+}
+
+// Minimal standard allocator that honours alignof(T). Before C++17 std::allocator ignores
+// over-alignment, so standard containers of over-aligned types (e.g. CacheAligned<T>, or structs
+// with alignas(kCacheLineSize) members) would place elements at misaligned addresses. Deliberately
+// not an alias for std::allocator at C++17, so the container type (and which allocator frees its
+// memory) is the same whichever standard a translation unit is compiled with.
+// TODO: Once C++17 is the minimum, std::allocator honours over-alignment and replaces this.
+template <typename T>
+struct AlignedAllocator {
+  using value_type = T;
+  AlignedAllocator() noexcept = default;
+  template <typename U>
+  AlignedAllocator(const AlignedAllocator<U>&) noexcept {}
+  T* allocate(size_t n) {
+    if (n > std::numeric_limits<size_t>::max() / sizeof(T)) {
+#if defined(__cpp_exceptions)
+      throw std::bad_alloc();
+#else
+      std::abort();
+#endif // __cpp_exceptions
+    }
+    return static_cast<T*>(detail::alignedMallocOrThrow(n * sizeof(T), alignof(T)));
+  }
+  void deallocate(T* p, size_t) noexcept {
+    detail::alignedFree(p);
+  }
+};
+template <typename T, typename U>
+bool operator==(const AlignedAllocator<T>&, const AlignedAllocator<U>&) noexcept {
+  return true;
+}
+template <typename T, typename U>
+bool operator!=(const AlignedAllocator<T>&, const AlignedAllocator<U>&) noexcept {
+  return false;
 }
 
 template <typename T>
@@ -286,7 +367,7 @@ struct AlignedArrayFreeDeleter {
 // Constructor/destructor loops are elided for trivial types.
 template <typename T>
 std::unique_ptr<T[], AlignedArrayFreeDeleter<T>> makeAlignedArray(size_t n) {
-  void* raw = detail::alignedMalloc(sizeof(T) * n, alignof(T));
+  void* raw = detail::alignedMallocOrThrow(sizeof(T) * n, alignof(T));
   T* arr = static_cast<T*>(raw);
   for (size_t i = 0; i < n; ++i) {
     new (&arr[i]) T();
@@ -297,14 +378,14 @@ std::unique_ptr<T[], AlignedArrayFreeDeleter<T>> makeAlignedArray(size_t n) {
 // Allocate a single object of T with alignof(T) alignment.
 template <typename T, class... Args>
 std::unique_ptr<T, AlignedFreeDeleter<T>> makeAligned(Args&&... args) {
-  void* raw = detail::alignedMalloc(sizeof(T), alignof(T));
+  void* raw = detail::alignedMallocOrThrow(sizeof(T), alignof(T));
   T* obj = new (raw) T(std::forward<Args>(args)...);
   return std::unique_ptr<T, AlignedFreeDeleter<T>>(obj);
 }
 
 template <typename T, class... Args>
 std::shared_ptr<T> make_shared(Args&&... args) {
-  void* tv = alignedMalloc(sizeof(T), alignof(T));
+  void* tv = alignedMallocOrThrow(sizeof(T), alignof(T));
   T* t = new (tv) T(std::forward<Args>(args)...);
   return std::shared_ptr<T>(t, AlignedFreeDeleter<T>());
 }

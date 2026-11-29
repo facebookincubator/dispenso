@@ -61,7 +61,7 @@ class FutureImplBase;
 } // namespace detail
 
 #if !defined(DISPENSO_WAKEUP_ENABLE)
-#if defined(_WIN32) || defined(__linux__) || defined(__MACH__) || defined(__FreeBSD__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
 #define DISPENSO_WAKEUP_ENABLE 1
 #else
 #define DISPENSO_WAKEUP_ENABLE 0
@@ -312,8 +312,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   void
   scheduleBulkEnqueue(size_t count, Generator&& gen, moodycamel::ProducerToken* token = nullptr);
 
-  // Wake enough threads to handle pending work. Uses PoolWakeState's budget-
-  // limited cascade for efficient parallel waking.
+  // Wake enough threads to handle pending work, via PoolWakeState.
   // Missed wakes are benign: the EpochWaiter's sleep timeout provides a safety
   // net, so a missed wake only delays wakeup by up to that duration.
   void conditionallyWake() {
@@ -333,18 +332,19 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
  public:
   // If we are not yet C++17, we provide aligned new/delete to avoid false sharing.
-#if __cplusplus < 201703L
+#if DISPENSO_CPLUSPLUS < 201703L
   static void* operator new(size_t sz) {
-    return detail::alignedMalloc(sz);
+    return detail::alignedMallocOrThrow(sz);
   }
   static void operator delete(void* ptr) {
     return detail::alignedFree(ptr);
   }
-#endif // __cplusplus
+#endif // DISPENSO_CPLUSPLUS
 
  private:
   // Per-thread ring buffer type for fork-join scheduling.
-  // 16 slots matches kAuto's oversubscription factor and fits in one cache line group.
+  // 16 slots matches ChunkedRange::calcChunkSize's default maxDynFactor (at most 16 chunks per
+  // working thread, parallel_for.h); tasks that do not fit fall back to the central queue.
   using Ring = MpmcRingBuffer<OnceFunction, 16>;
 
   // Steal ring configuration.
@@ -447,7 +447,8 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   static constexpr int32_t kSpinnerWakeThreshold = 2;
 
   mutable std::mutex threadsMutex_;
-  std::deque<PerThreadData> threads_;
+  // PerThreadData is cache-line aligned; before C++17 std::allocator would misalign it.
+  std::deque<PerThreadData, detail::AlignedAllocator<PerThreadData>> threads_;
   size_t poolLoadMultiplier_;
 
   // These atomics are read frequently in the hot schedule() path, so they need
@@ -476,7 +477,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   alignas(kCacheLineSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
   std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};
 
-  // Per-thread wake infrastructure: EpochWaiters, sleep masks, budget cascade.
+  // Wake infrastructure: per-group EpochWaiters and sleep masks, cascade table.
   // Atomic pointer — schedule paths load with relaxed ordering.
   //
   // Retired PoolWakeState objects are kept alive for the lifetime of the pool
@@ -969,7 +970,10 @@ void ThreadPool::scheduleBulkEnqueue(
 
   DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();
   bool enqueued;
-  if (token) {
+  // A token whose producer could not be allocated is invalid; enqueueing through it would
+  // dereference a null producer.  Checking also tells GCC the producer is non-null, which
+  // otherwise reports -Wstringop-overflow on that path inside moodycamel.
+  if (token && DISPENSO_EXPECT(token->valid(), true)) {
     enqueued = work_.enqueue_bulk(*token, it, count);
   } else {
     enqueued = work_.enqueue_bulk(it, count);
@@ -1008,10 +1012,10 @@ void ThreadPool::scheduleBulkEnqueue(
           }
         }
       } else {
-        // Large N: Pattern C cascade. Producer wakes seed g0; cascade-host
-        // threads wake their target groups in parallel as they spin up.
-        // Central-queue work is found by the standard tryFindAndExecuteWork
-        // loop on each woken thread — no per-thread ring pre-staging needed.
+        // Large N: cascadeWakeSeed bumps and wakes every affected group
+        // directly. Central-queue work is found by the standard
+        // tryFindAndExecuteWork loop on each woken thread — no per-thread ring
+        // pre-staging needed.
         ws->cascadeWakeSeed(toWake);
       }
     }

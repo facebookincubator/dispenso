@@ -55,3 +55,13 @@ header:
 
 - Integration examples (game engines, scientific computing)
 - Discord/Slack community channel
+- Benchmark dashboard follow-ups:
+  - In every rw_lock chart, on all four platforms, each lock is missing results at some thread counts, and `std::shared_mutex` and `dispenso::RWLock` are missing different ones. Find out why the benchmark's thread sweeps differ.
+  - On macOS (M4 Pro) the plain binary tree builds fastest serially, about 2.4x ahead of every parallel version, TBB included. The tree sizes may be too small for that machine to be a useful comparison.
+
+### Code TODOs
+
+Open `TODO` comments in the source, each named by file and function. See
+[the README](../README.md#conventions) for how these are kept in step.
+
+- **CI coverage for `-fno-exceptions`** (`tests/CMakeLists.txt`). The library guards its throwing paths with `__cpp_exceptions`, but no CI job builds without exceptions.

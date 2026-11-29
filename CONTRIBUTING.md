@@ -7,17 +7,26 @@ underlying behavior substantially.  Let's avoid situations where you put in a lo
 to have to change it substantially or get your pull request rejected.
 
 ## Our Development Process
-This library has another home inside Facebook repos.  From there it is subjected to regular continuous integration testing on many platforms, and used by many projects.
+Pull requests are reviewed and merged here on GitHub, where CI builds and tests every change across
+Linux, macOS and Windows; see [GOVERNANCE.md](GOVERNANCE.md) for how changes get merged. A copy of
+dispenso is also synced into Meta's monorepo, where it is built with Buck and used by many projects.
 
 ## Pull Requests
 We actively welcome your pull requests.
 
-1. Fork the repo and create your branch from `master`.
+1. Fork the repo and create your branch from `main`.
 2. If you've added code that should be tested, add tests.
 3. If you've changed APIs, update the documentation.
 4. Ensure the test suite passes.
 5. Utilize clang-format.
 6. If you haven't already, complete the Contributor License Agreement ("CLA").
+
+A change too large to review in one piece can be sent as a stack: a chain of
+pull requests, each based on the branch of the one below it, with the bottom
+one based on `main`. Each is reviewed on its own and lands as its own commit.
+A committer lands the stack, or its reviewed lower part, with the Land stack
+workflow; see
+[docs/development/process/landing_stacks.md](docs/development/process/landing_stacks.md).
 
 ## Contributor License Agreement ("CLA")
 In order to accept your pull request, we need you to submit a CLA. You only need
@@ -39,10 +48,9 @@ outlined on that page and do not file a public issue.
 * Member variables have trailing underscore_
 * BigCamelCase for classes and structs, and smallCamelCase for functions and variables (exception is if you are trying to match a substantial part of a standard library interface).
 * [1TBS braces](https://en.wikipedia.org/wiki/Indentation_style#Variant:_1TBS_(OTBS))
-* Most of all, try to be consistent with the surrounding code.  We have automated tools that will
-  enforce clang-format style for some files (e.g. the C++ core) once we import your pull request
-  into our internal code reviewing tools.
+* Most of all, try to be consistent with the surrounding code.  Please run clang-format (the
+  repository's `.clang-format` defines the style) before submitting; CI does not check it.
 
 ## License
 By contributing to dispenso, you agree that your contributions will be licensed
-under the LICENSE.md file in the root directory of this source tree.
+under the LICENSE file in the root directory of this source tree.

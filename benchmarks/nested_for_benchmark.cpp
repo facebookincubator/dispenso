@@ -36,20 +36,19 @@ uint32_t getInputs(int numElements) {
 }
 
 inline uint64_t calculate(uint64_t input, uint64_t index, size_t foo) {
-  return std::cos(
-      std::log(
-          std::sin(std::exp(std::sqrt(static_cast<double>((input ^ index) - 3 * foo * input))))));
+  return static_cast<uint64_t>(std::cos(std::log(
+      std::sin(std::exp(std::sqrt(static_cast<double>((input ^ index) - 3 * foo * input)))))));
 }
 
 uint64_t calculateInnerSerial(uint64_t input, size_t foo, int numElements) {
   uint64_t sum = 0;
-  for (size_t i = 0; i < kWorkMultiplier * numElements; ++i) {
+  for (size_t i = 0; i < static_cast<size_t>(kWorkMultiplier * numElements); ++i) {
     sum += calculate(input, i, foo);
   }
   return sum;
 }
 
-void checkResults(uint32_t input, uint64_t actual, int foo, size_t numElements) {
+void checkResults(uint32_t input, uint64_t actual, int foo, int numElements) {
   if (!foo)
     return;
   if (input != getInputs(numElements)) {
@@ -57,7 +56,7 @@ void checkResults(uint32_t input, uint64_t actual, int foo, size_t numElements) 
     abort();
   }
   uint64_t expected = 0;
-  for (size_t i = 0; i < numElements; ++i) {
+  for (int i = 0; i < numElements; ++i) {
     expected += calculateInnerSerial(input, foo, numElements);
   }
   if (expected != actual) {
@@ -77,6 +76,9 @@ void BM_serial(benchmark::State& state) {
     for (size_t j = 0; j < numElements; ++j) {
       sum += calculateInnerSerial(input, foo, numElements);
     }
+    // Each iteration overwrites sum, so without this every iteration but the last is dead code
+    // and the compiler may elide the work being timed.
+    benchmark::DoNotOptimize(sum);
   }
   checkResults(input, sum, foo, numElements);
 }
@@ -106,9 +108,15 @@ uint64_t calculateInnerDispensoAuto(uint64_t input, size_t foo, int numElements)
   return sum;
 }
 
+// The benchmark dashboard publishes this as dispenso's line (_OFFICIAL_DISPENSO in
+// scripts/generate_plotly_benchmarks.py), so it should use the method we recommend for this
+// workload: kAdaptive on both levels. Measured against the default kStatic on a 112-thread,
+// two-socket Xeon, kAdaptive was as fast or faster at 500 and 2500 elements, increasingly so with
+// thread count (2500 elements at 112 threads: 52 ms vs 85 ms), and much less variable. kStatic
+// was ahead only at 10 elements on 4-8 threads, by about 3 us.
 void BM_dispenso_auto(benchmark::State& state) {
-  g_numThreads = state.range(0) - 1;
-  const int numElements = state.range(1);
+  g_numThreads = static_cast<int>(state.range(0) - 1);
+  const int numElements = static_cast<int>(state.range(1));
 
   dispenso::resizeGlobalThreadPool(g_numThreads);
 
@@ -156,8 +164,8 @@ uint64_t calculateInnerOmp(uint64_t input, size_t foo, int numElements) {
 }
 
 void BM_omp(benchmark::State& state) {
-  g_numThreads = state.range(0);
-  const int numElements = state.range(1);
+  g_numThreads = static_cast<int>(state.range(0));
+  const int numElements = static_cast<int>(state.range(1));
 
   omp_set_num_threads(g_numThreads);
 
@@ -192,8 +200,8 @@ uint64_t calculateInnerTbb(uint64_t input, size_t foo, int numElements) {
 }
 
 void BM_tbb(benchmark::State& state) {
-  g_numThreads = state.range(0);
-  const int numElements = state.range(1);
+  g_numThreads = static_cast<int>(state.range(0));
+  const int numElements = static_cast<int>(state.range(1));
 
   uint64_t sum = 0;
 

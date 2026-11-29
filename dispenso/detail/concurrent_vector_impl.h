@@ -9,6 +9,43 @@
 
 namespace cv {
 
+template <typename...>
+struct VoidT {
+  using type = void;
+};
+
+// True when It is (at least) an input iterator. Used to keep the iterator-range constructors from
+// matching integral arguments, e.g. ConcurrentVector<int>(5, 3), the way std::vector does.
+template <typename It, typename = void>
+struct IsInputIterator : std::false_type {};
+
+template <typename It>
+struct IsInputIterator<
+    It,
+    typename VoidT<typename std::iterator_traits<It>::iterator_category>::type>
+    : std::is_convertible<
+          typename std::iterator_traits<It>::iterator_category,
+          std::input_iterator_tag> {};
+
+template <typename It>
+using EnableIfInputIterator = typename std::enable_if<IsInputIterator<It>::value>::type;
+
+template <typename It>
+using IteratorCategory = typename std::iterator_traits<It>::iterator_category;
+
+// Debug check that a range has the stated length. Single-pass input ranges cannot be measured
+// without consuming them, so they are not checked.
+template <typename It>
+bool rangeLengthIs(It start, It end, size_t len, std::forward_iterator_tag) {
+  return std::distance(start, end) ==
+      static_cast<typename std::iterator_traits<It>::difference_type>(len);
+}
+
+template <typename It>
+bool rangeLengthIs(It, It, size_t, std::input_iterator_tag) {
+  return true;
+}
+
 struct BucketInfo {
   size_t bucket;
   size_t bucketIndex;
@@ -259,7 +296,7 @@ class CompactCVecIterator : public CompactCVecIterBase<VecT, T> {
 
 template <typename T>
 inline T* alloc(size_t elts) {
-  return reinterpret_cast<T*>(detail::alignedMalloc(elts * sizeof(T), alignof(T)));
+  return reinterpret_cast<T*>(detail::alignedMallocOrThrow(elts * sizeof(T), alignof(T)));
 }
 
 template <typename T>
@@ -397,6 +434,15 @@ class ConVecBuffer : public ConVecBufferBase<T, kMinBufferSize, kMaxVectorSize, 
  private:
   using BaseType = ConVecBufferBase<T, kMinBufferSize, kMaxVectorSize, kMakeInline>;
 
+  // Threads waiting for another thread to publish a bucket spin on its pointer. Under TSAN every
+  // atomic access goes through the sanitizer's own synchronization, and enough spinning loaders
+  // can starve the publishing store indefinitely, so back off there. Elsewhere, spin.
+  DISPENSO_INLINE static void backOffUnderTsan() {
+#if DISPENSO_HAS_TSAN
+    std::this_thread::sleep_for(std::chrono::microseconds(1));
+#endif // DISPENSO_HAS_TSAN
+  }
+
   DISPENSO_INLINE static size_t allocCheckIndex(size_t bucketCapacity) {
     return (kStrategy == ConcurrentVectorReallocStrategy::kFullBufferAhead)
         ? 0
@@ -415,6 +461,7 @@ class ConVecBuffer : public ConVecBufferBase<T, kMinBufferSize, kMaxVectorSize, 
       }
     }
     while (DISPENSO_EXPECT(!this->buffers_[binfo.bucket].load(std::memory_order_acquire), 0)) {
+      backOffUnderTsan();
     }
   }
 
@@ -488,9 +535,7 @@ class ConVecBuffer : public ConVecBufferBase<T, kMinBufferSize, kMaxVectorSize, 
     }
     for (size_t bucket = binfo.bucket; bucket <= bend.bucket; ++bucket) {
       while (DISPENSO_EXPECT(!this->buffers_[bucket].load(std::memory_order_acquire), 0)) {
-#if defined(DISPENSO_HAS_TSAN)
-        std::this_thread::sleep_for(std::chrono::microseconds(1));
-#endif // DISPENSO_HAS_TSAN
+        backOffUnderTsan();
       }
     }
   }

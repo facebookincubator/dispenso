@@ -60,6 +60,10 @@ void BM_serial(benchmark::State& state) {
     for (size_t i = 0; i < num_elements; ++i) {
       output[i] = input[i] * input[i] - 3 * input[i];
     }
+    // output is never read, so without this the compiler may drop the stores and with them the
+    // work being timed (clang did, timing this at ~0 ns).
+    benchmark::DoNotOptimize(output.data());
+    benchmark::ClobberMemory();
   }
 }
 
@@ -74,8 +78,8 @@ void checkResults(const std::vector<int>& input, const std::vector<int>& output)
 }
 
 void BM_taskflow(benchmark::State& state) {
-  const int num_threads = state.range(0);
-  const int num_elements = state.range(1);
+  const int num_threads = static_cast<int>(state.range(0));
+  const int num_elements = static_cast<int>(state.range(1));
 
   std::vector<int> output(num_elements, 0);
   auto& input = getInputs(num_elements);
@@ -97,9 +101,13 @@ void BM_taskflow(benchmark::State& state) {
   checkResults(input, output);
 }
 
+// The benchmark dashboard publishes this as dispenso's line (_OFFICIAL_DISPENSO in
+// scripts/generate_plotly_benchmarks.py), so it should use the method we recommend for this
+// workload. The loop is a uniform elementwise map, which is what kStatic is for: kAdaptive has
+// nothing to rebalance, and in the 1.6 results it measured within noise of kStatic.
 void BM_dispenso_static_chunk(benchmark::State& state) {
-  const int num_threads = state.range(0) - 1;
-  const int num_elements = state.range(1);
+  const int num_threads = static_cast<int>(state.range(0) - 1);
+  const int num_elements = static_cast<int>(state.range(1));
 
   std::vector<int> output(num_elements, 0);
   dispenso::ThreadPool pool(num_threads);
@@ -126,8 +134,8 @@ void BM_dispenso_static_chunk(benchmark::State& state) {
 
 #if defined(_OPENMP)
 void BM_omp(benchmark::State& state) {
-  const int num_threads = state.range(0);
-  const int num_elements = state.range(1);
+  const int num_threads = static_cast<int>(state.range(0));
+  const int num_elements = static_cast<int>(state.range(1));
 
   std::vector<int> output(num_elements, 0);
   omp_set_num_threads(num_threads);
@@ -145,8 +153,8 @@ void BM_omp(benchmark::State& state) {
 
 #if !defined(BENCHMARK_WITHOUT_TBB)
 void BM_tbb(benchmark::State& state) {
-  const int num_threads = state.range(0);
-  const int num_elements = state.range(1);
+  const int num_threads = static_cast<int>(state.range(0));
+  const int num_elements = static_cast<int>(state.range(1));
 
   std::vector<int> output(num_elements, 0);
 

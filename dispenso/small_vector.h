@@ -23,6 +23,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <functional>
 #include <initializer_list>
 #include <new>
 #include <utility>
@@ -73,7 +74,7 @@ class SmallVector {
    * @param count The number of elements.
    **/
   explicit SmallVector(size_type count) : size_(0) {
-    resize(count);
+    constructOrRelease([&]() { resize(count); });
   }
 
   /**
@@ -83,7 +84,7 @@ class SmallVector {
    * @param value The value to copy into each element.
    **/
   SmallVector(size_type count, const T& value) : size_(0) {
-    resize(count, value);
+    constructOrRelease([&]() { resize(count, value); });
   }
 
   /**
@@ -92,18 +93,22 @@ class SmallVector {
    * @param init The initializer list of elements.
    **/
   SmallVector(std::initializer_list<T> init) : size_(0) {
-    ensureCapacity(init.size());
-    for (const auto& v : init) {
-      emplace_back(v);
-    }
+    constructOrRelease([&]() {
+      ensureCapacity(init.size());
+      for (const auto& v : init) {
+        emplace_back(v);
+      }
+    });
   }
 
   /** Copy constructor. **/
   SmallVector(const SmallVector& other) : size_(0) {
-    ensureCapacity(other.rawSize());
-    for (const auto& v : other) {
-      emplace_back(v);
-    }
+    constructOrRelease([&]() {
+      ensureCapacity(other.rawSize());
+      for (const auto& v : other) {
+        emplace_back(v);
+      }
+    });
   }
 
   /** Move constructor. Moves elements and leaves @p other empty. **/
@@ -295,13 +300,12 @@ class SmallVector {
       if (sz < N) {
         ptr = inlineData();
       } else {
-        growToHeap(N * 2);
-        ptr = storage_.heap_.ptr;
+        return growAndEmplaceBack(N * 2, std::forward<Args>(args)...);
       }
     } else {
       size_type sz = rawSize();
       if (sz == storage_.heap_.capacity) {
-        growToHeap(storage_.heap_.capacity * 2);
+        return growAndEmplaceBack(storage_.heap_.capacity * 2, std::forward<Args>(args)...);
       }
       ptr = storage_.heap_.ptr;
     }
@@ -331,10 +335,7 @@ class SmallVector {
     size_type sz = rawSize();
     if (count > sz) {
       ensureCapacity(count);
-      T* ptr = data();
-      for (size_type i = sz; i < count; ++i) {
-        new (ptr + i) T();
-      }
+      constructRange(data(), sz, count, [](T* p) { new (p) T(); });
       setSize(count);
     } else if (count < sz) {
       T* ptr = data();
@@ -355,11 +356,15 @@ class SmallVector {
   void resize(size_type count, const T& value) {
     size_type sz = rawSize();
     if (count > sz) {
-      ensureCapacity(count);
-      T* ptr = data();
-      for (size_type i = sz; i < count; ++i) {
-        new (ptr + i) T(value);
+      if (count > capacity() && isElement(&value)) {
+        // Growing moves the elements and releases their storage, so value would dangle; fill
+        // from a copy instead (as std::vector supports v.resize(n, v[0])).
+        const T copy(value);
+        resize(count, copy);
+        return;
       }
+      ensureCapacity(count);
+      constructRange(data(), sz, count, [&value](T* p) { new (p) T(value); });
       setSize(count);
     } else if (count < sz) {
       T* ptr = data();
@@ -420,6 +425,50 @@ class SmallVector {
     return reinterpret_cast<const T*>(&storage_.inline_);
   }
 
+  // Whether p points at one of this vector's elements. std::less gives a total order even for
+  // pointers into unrelated objects.
+  bool isElement(const T* p) const noexcept {
+    const T* begin = data();
+    return !std::less<const T*>()(p, begin) && std::less<const T*>()(p, begin + rawSize());
+  }
+
+  // For constructors: run fill(), and if it throws, destroy whatever it built and free any heap
+  // storage before propagating, since the destructor does not run for a constructor that throws.
+  template <typename Fill>
+  void constructOrRelease(Fill fill) {
+#if defined(__cpp_exceptions)
+    try {
+      fill();
+    } catch (...) {
+      destroyAll();
+      throw;
+    }
+#else
+    fill();
+#endif // __cpp_exceptions
+  }
+
+  // Construct ptr[begin, end) by calling construct(ptr + i) for each slot. If one throws, the
+  // elements already built in this range are destroyed before the exception propagates.
+  template <typename Construct>
+  static void constructRange(T* ptr, size_type begin, size_type end, Construct construct) {
+    size_type i = begin;
+#if defined(__cpp_exceptions)
+    try {
+#endif // __cpp_exceptions
+      for (; i < end; ++i) {
+        construct(ptr + i);
+      }
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      for (size_type j = begin; j < i; ++j) {
+        ptr[j].~T();
+      }
+      throw;
+    }
+#endif // __cpp_exceptions
+  }
+
   void destroyAll() noexcept {
     T* ptr = data();
     size_type sz = rawSize();
@@ -427,40 +476,136 @@ class SmallVector {
       ptr[i].~T();
     }
     if (!isInline()) {
-      // GCC on 32-bit ARM reports this as freeing the inline buffer. It is a
-      // false positive: the heap bit lives inside size_ and the buffer is a
-      // union member aliasing heap_.ptr, and across the inlined move paths GCC
-      // stops being able to prove the guard above excludes inline storage. The
-      // same code is clean under GCC on x86_64, x86-32, aarch64, riscv32 and
-      // riscv64, which is not what a genuine logic error would look like.
-      // Simplifying the move paths to a single size_ assignment did not change
-      // its mind either.
-      DISPENSO_DISABLE_WARNING_PUSH
-      DISPENSO_DISABLE_WARNING_FREE_NONHEAP_OBJECT
-      ::operator delete(storage_.heap_.ptr);
-      DISPENSO_DISABLE_WARNING_POP
+      deallocate(storage_.heap_.ptr);
     }
   }
 
+  // Heap storage for over-aligned T must honour alignof(T). An untyped ::operator new(size) call
+  // only guarantees the default new alignment, in every standard: C++17's over-aligned allocation
+  // applies to new-expressions, not to direct calls like these. Over-aligned T therefore goes
+  // through dispenso's aligned allocation.
+  // TODO: Once C++17 is the minimum, std::allocator<T> (which honours over-alignment since C++17)
+  // can replace both branches of allocate() and deallocate().
+  static constexpr bool kOverAligned = alignof(T) > alignof(std::max_align_t);
+
+  static T* allocate(size_type count) {
+    if (kOverAligned) {
+      return static_cast<T*>(detail::alignedMallocOrThrow(count * sizeof(T), alignof(T)));
+    }
+    return static_cast<T*>(::operator new(count * sizeof(T)));
+  }
+
+  static void deallocate(T* ptr) noexcept {
+    if (kOverAligned) {
+      detail::alignedFree(ptr);
+      return;
+    }
+    // GCC on 32-bit ARM reports this, called from destroyAll(), as freeing the
+    // inline buffer. It is a false positive: the heap bit lives inside size_
+    // and the buffer is a union member aliasing heap_.ptr, and across the
+    // inlined move paths GCC stops being able to prove the !isInline() guard
+    // excludes inline storage. The same code is clean under GCC on x86_64,
+    // x86-32, aarch64, riscv32 and riscv64, which is not what a genuine logic
+    // error would look like. Simplifying the move paths to a single size_
+    // assignment did not change its mind either.
+    DISPENSO_DISABLE_WARNING_PUSH
+    DISPENSO_DISABLE_WARNING_FREE_NONHEAP_OBJECT
+    ::operator delete(ptr);
+    DISPENSO_DISABLE_WARNING_POP
+  }
+
   // Grow to heap storage with the specified capacity.
-  // Moves existing elements, frees old heap if applicable, sets heap bit.
+  // Moves existing elements, frees old heap if applicable, sets heap bit. If transferring an
+  // element throws, the new storage is freed and the vector is left as it was.
   void growToHeap(size_type newCap) {
-    T* newData = static_cast<T*>(::operator new(newCap * sizeof(T)));
+    T* newData = allocate(newCap);
+#if defined(__cpp_exceptions)
+    try {
+      transferTo(newData);
+    } catch (...) {
+      deallocate(newData);
+      throw;
+    }
+#else
+    transferTo(newData);
+#endif // __cpp_exceptions
+    adoptHeap(newData, newCap);
+  }
+
+  // Construct the existing elements in newData, moving them when T's move constructor cannot throw
+  // and copying them otherwise (std::move_if_noexcept, as std::vector does). If a construction
+  // throws, the elements constructed in newData so far are destroyed and the exception propagates
+  // with the existing elements intact (unless T is move-only with a throwing move constructor, in
+  // which case some of them may have been moved from). newData is left for the caller to free.
+  void transferTo(T* newData) {
+    T* oldData = data();
+    size_type sz = rawSize();
+    size_type i = 0;
+#if defined(__cpp_exceptions)
+    try {
+#endif // __cpp_exceptions
+      for (; i < sz; ++i) {
+        new (newData + i) T(std::move_if_noexcept(oldData[i]));
+      }
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      for (size_type j = 0; j < i; ++j) {
+        newData[j].~T();
+      }
+      throw;
+    }
+#endif // __cpp_exceptions
+  }
+
+  // Commit after a successful transferTo(newData): destroy the old elements, free the old heap
+  // storage if any, and switch to heap mode using newData (capacity newCap).
+  void adoptHeap(T* newData, size_type newCap) noexcept {
     T* oldData = data();
     size_type sz = rawSize();
 
     for (size_type i = 0; i < sz; ++i) {
-      new (newData + i) T(std::move(oldData[i]));
       oldData[i].~T();
     }
 
     if (!isInline()) {
-      ::operator delete(storage_.heap_.ptr);
+      deallocate(storage_.heap_.ptr);
     }
 
     storage_.heap_.ptr = newData;
     storage_.heap_.capacity = newCap;
     size_ = kHeapBit | sz;
+  }
+
+  // emplace_back() when full: grow to newCap and append. The new element is constructed in the new
+  // storage before the existing elements are moved out of the old storage, because args may refer
+  // to one of those elements (e.g. v.push_back(v[0])). If anything throws, the new storage is freed
+  // and the vector is left as it was.
+  template <typename... Args>
+  reference growAndEmplaceBack(size_type newCap, Args&&... args) {
+    T* newData = allocate(newCap);
+    size_type sz = rawSize();
+#if defined(__cpp_exceptions)
+    try {
+      new (newData + sz) T(std::forward<Args>(args)...);
+    } catch (...) {
+      deallocate(newData);
+      throw;
+    }
+    try {
+      transferTo(newData);
+    } catch (...) {
+      newData[sz].~T();
+      deallocate(newData);
+      throw;
+    }
+#else
+    new (newData + sz) T(std::forward<Args>(args)...);
+    transferTo(newData);
+#endif // __cpp_exceptions
+    adoptHeap(newData, newCap);
+    ++size_; // Preserves heap bit
+    assert(rawSize() > 0 && "Size overflow into heap bit");
+    return newData[sz];
   }
 
   void ensureCapacity(size_type newCap) {
