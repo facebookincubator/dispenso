@@ -41,6 +41,15 @@
  * atomic flag, or task completion) between the writer finishing construction and the reader
  * accessing the element.  This is consistent with tbb::concurrent_vector's model.
  *
+ * @note Exceptions: if an element constructor throws during growth (push_back, emplace_back, the
+ * grow_ functions, or insert's new slots), the exception propagates and size() is not reduced,
+ * since other threads may already have grown past the failed range. Elements constructed before
+ * the throw are kept. The remaining slots of that range are default-constructed if that cannot
+ * throw, and otherwise left as a gap that holds no objects. Only clear() and the destructor know
+ * about gaps: any other access to a gap slot (indexing, iteration, erase, insert, pop_back,
+ * shrinking resize, copying the vector) has undefined behavior, so the caller must not touch the
+ * range of a growth call that threw. clear() removes gaps and makes the vector fully usable again.
+ *
  * As of this writing, with the benchmarks developed for testing ConcurrentVector, ConcurrentVector
  * appears to be faster than tbb::concurrent_vector by a factor of between about 15% and 3x
  * (depending on the operation).  ConcurrentVector's iteration and random access is on-par with
@@ -58,8 +67,10 @@
 #include <climits>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <dispenso/detail/math.h>
 #include <dispenso/platform.h>
@@ -223,10 +234,10 @@ class ConcurrentVector {
    * Sizing constructor with default initialization.
    **/
   explicit ConcurrentVector(size_t startSize) : ConcurrentVector(startSize, ReserveTag) {
-    size_.store(startSize, std::memory_order_relaxed);
     T* buf = buffers_[0].load(std::memory_order_relaxed);
-    for (size_t i = 0; i < startSize; ++i) {
-      new (buf + i) T();
+    SizeOnExit constructed{size_, 0};
+    for (; constructed.count < startSize; ++constructed.count) {
+      new (buf + constructed.count) T();
     }
   }
 
@@ -235,31 +246,30 @@ class ConcurrentVector {
    **/
   ConcurrentVector(size_t startSize, const T& defaultValue)
       : ConcurrentVector(startSize, ReserveTag) {
-    size_.store(startSize, std::memory_order_relaxed);
     T* buf = buffers_[0].load(std::memory_order_relaxed);
-    for (size_t i = 0; i < startSize; ++i) {
-      new (buf + i) T(defaultValue);
+    SizeOnExit constructed{size_, 0};
+    for (; constructed.count < startSize; ++constructed.count) {
+      new (buf + constructed.count) T(defaultValue);
     }
   }
 
   /**
    * Constructor taking an iterator range.
    **/
-  template <typename InIterator>
+  template <typename InIterator, typename = cv::EnableIfInputIterator<InIterator>>
   ConcurrentVector(InIterator start, InIterator end)
-      : ConcurrentVector(std::distance(start, end), start, end) {}
+      : ConcurrentVector(start, end, cv::IteratorCategory<InIterator>{}) {}
 
   /**
    * Sizing constructor taking an iterator range.  If size is known in advance, this may be faster
    * than just providing the iterator range, especially for input iterators that are not random
-   * access.
+   * access.  The range must contain exactly startSize elements.
    **/
-  template <typename InIterator>
+  template <typename InIterator, typename = cv::EnableIfInputIterator<InIterator>>
   ConcurrentVector(size_type startSize, InIterator start, InIterator end)
       : ConcurrentVector(startSize, ReserveTag) {
-    size_.store(startSize, std::memory_order_relaxed);
-    assert(std::distance(start, end) == static_cast<difference_type>(startSize));
-    internalInit(start, end, begin());
+    assert(cv::rangeLengthIs(start, end, startSize, cv::IteratorCategory<InIterator>{}));
+    initFromEmpty(start, end);
   }
 
   /**
@@ -281,6 +291,7 @@ class ConcurrentVector {
       : buffers_(std::move(other.buffers_)),
         firstBucketShift_(other.firstBucketShift_),
         firstBucketLen_(other.firstBucketLen_),
+        gaps_(other.gaps_.exchange(nullptr, std::memory_order_relaxed)),
         size_(other.size_.load(std::memory_order_relaxed)) {
     moveCachedPtrsFrom(other);
     other.size_.store(0, std::memory_order_relaxed);
@@ -303,8 +314,7 @@ class ConcurrentVector {
 
     clear();
     reserve(other.size());
-    size_.store(other.size(), std::memory_order_relaxed);
-    internalInit(other.cbegin(), other.cend(), begin());
+    initFromEmpty(other.cbegin(), other.cend());
 
     return *this;
   }
@@ -323,6 +333,7 @@ class ConcurrentVector {
     swap(firstBucketLen_, other.firstBucketLen_);
     buffers_ = std::move(other.buffers_);
     swapCachedPtrs(other);
+    swapGaps(other);
     size_t curLen = size_.load(std::memory_order_relaxed);
     size_.store(other.size_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     other.size_.store(curLen, std::memory_order_relaxed);
@@ -339,8 +350,10 @@ class ConcurrentVector {
   void assign(size_type count, const T& value) {
     clear();
     reserve(count);
-    size_.store(count, std::memory_order_relaxed);
-    internalFillN(begin(), count, value);
+    SizeOnExit constructed{size_, 0};
+    for (iterator it = begin(); constructed.count < count; ++it, ++constructed.count) {
+      new (&*it) T(value);
+    }
   }
 
   /**
@@ -358,10 +371,7 @@ class ConcurrentVector {
       typename = typename std::iterator_traits<It>::iterator_category>
   void assign(It start, It end) {
     clear();
-    auto count = std::distance(start, end);
-    reserve(count);
-    size_.store(count, std::memory_order_relaxed);
-    internalInit(start, end, begin());
+    assignRange(start, end, cv::IteratorCategory<It>{});
   }
 
   /**
@@ -443,6 +453,12 @@ class ConcurrentVector {
    * destructed.  Size will be zero after the call.  Not concurrency safe.
    **/
   void clear() {
+#if defined(__cpp_exceptions)
+    if (DISPENSO_EXPECT(gaps_.load(std::memory_order_relaxed) != nullptr, false)) {
+      clearWithGaps();
+      return;
+    }
+#endif // __cpp_exceptions
     auto binfo = bucketAndSubIndex(size_.load(std::memory_order_relaxed));
     size_t len = binfo.bucketIndex;
     size_t cap = binfo.bucketCapacity;
@@ -502,7 +518,9 @@ class ConcurrentVector {
    **/
   iterator insert(const_iterator pos, const T& value) {
     auto it = insertPartial(pos);
-    new (&*it) T(value);
+    // insertPartial leaves a live (moved-from or default-constructed) element at pos; assign over
+    // it rather than constructing on top of it, so that element's resources are released.
+    *it = value;
     return it;
   }
 
@@ -514,7 +532,7 @@ class ConcurrentVector {
    **/
   iterator insert(const_iterator pos, T&& value) {
     auto it = insertPartial(pos);
-    new (&*it) T(std::move(value));
+    *it = std::move(value);
     return it;
   }
 
@@ -546,10 +564,7 @@ class ConcurrentVector {
       typename = typename std::iterator_traits<InputIt>::value_type,
       typename = typename std::iterator_traits<InputIt>::iterator_category>
   iterator insert(const_iterator pos, InputIt first, InputIt last) {
-    size_t len = std::distance(first, last);
-    auto it = insertPartial(pos, len);
-    std::copy_n(first, len, it);
-    return it;
+    return insertRange(pos, first, last, cv::IteratorCategory<InputIt>{});
   }
 
   /**
@@ -579,10 +594,12 @@ class ConcurrentVector {
       e->~T();
       return e;
     }
-    ++e;
     auto it = begin();
     it += (pos - it);
-    return std::move(pos + 1, const_iterator(e), it);
+    it = std::move(pos + 1, const_iterator(e + 1), it);
+    // The last slot was vacated by the shift; destroy the moved-from object left there.
+    e->~T();
+    return it;
   }
 
   /**
@@ -602,14 +619,14 @@ class ConcurrentVector {
     }
     it += startIdx;
 
-    auto e_it = std::move(last, cend(), it);
+    auto e = end();
+    auto e_it = std::move(last, const_iterator(e), it);
 
-    if (e_it < last) {
-      // remove any values that were not already moved into
-      do {
-        --last;
-        last->~T();
-      } while (e_it != last);
+    // Destroy the vacated tail [e_it, end()): these are either moved-from or, when the tail was
+    // shorter than the erased range, erased elements that nothing was moved into.
+    while (e != e_it) {
+      --e;
+      e->~T();
     }
     size_.fetch_sub(len, std::memory_order_relaxed);
     return e_it;
@@ -647,11 +664,17 @@ class ConcurrentVector {
 
     iterator ret{this, index, binfo};
 
-    if (Traits::kIteratorPreferSpeed) {
-      new (&*ret) T(std::forward<Args>(args)...);
-    } else {
-      new (buffers_[binfo.bucket] + binfo.bucketIndex) T(std::forward<Args>(args)...);
+    T* slot = Traits::kIteratorPreferSpeed ? &*ret : buffers_[binfo.bucket] + binfo.bucketIndex;
+#if defined(__cpp_exceptions)
+    try {
+      new (slot) T(std::forward<Args>(args)...);
+    } catch (...) {
+      finishFailedGrowth(ret, 1);
+      throw;
     }
+#else
+    new (slot) T(std::forward<Args>(args)...);
+#endif // __cpp_exceptions
 
     return ret;
   }
@@ -666,9 +689,7 @@ class ConcurrentVector {
   template <typename Gen>
   iterator grow_by_generator(size_type delta, Gen gen) {
     iterator ret = growByUninitialized(delta);
-    for (auto it = ret; delta--; ++it) {
-      new (&*it) T(gen());
-    }
+    constructGrown(ret, delta, [&gen](T* p) { new (p) T(gen()); });
     return ret;
   }
 
@@ -709,9 +730,7 @@ class ConcurrentVector {
       typename = typename std::iterator_traits<It>::value_type,
       typename = typename std::iterator_traits<It>::iterator_category>
   iterator grow_by(It start, It end) {
-    iterator ret = growByUninitialized(std::distance(start, end));
-    internalInit(start, end, ret);
-    return ret;
+    return growByRange(start, end, cv::IteratorCategory<It>{});
   }
 
   /**
@@ -1022,9 +1041,79 @@ class ConcurrentVector {
     // okay, this relies on the fact that we're essentially swapping in the move operator.
     buffers_ = std::move(oth.buffers_);
     swapCachedPtrs(oth);
+    swapGaps(oth);
   }
 
  private:
+  // Range operations dispatch on iterator category, as std::vector does: forward (and stronger)
+  // iterators can be measured with std::distance up front, but that would consume a single-pass
+  // input range, so those are consumed exactly once, element by element.
+  template <typename It>
+  ConcurrentVector(It start, It end, std::forward_iterator_tag)
+      : ConcurrentVector(static_cast<size_type>(std::distance(start, end)), start, end) {}
+
+  template <typename It>
+  ConcurrentVector(It start, It end, std::input_iterator_tag) : ConcurrentVector() {
+    for (; start != end; ++start) {
+      emplace_back(*start);
+    }
+  }
+
+  template <typename It>
+  void assignRange(It start, It end, std::forward_iterator_tag) {
+    reserve(std::distance(start, end));
+    initFromEmpty(start, end);
+  }
+
+  template <typename It>
+  void assignRange(It start, It end, std::input_iterator_tag) {
+    for (; start != end; ++start) {
+      emplace_back(*start);
+    }
+  }
+
+  template <typename It>
+  iterator insertRange(const_iterator pos, It first, It last, std::forward_iterator_tag) {
+    size_t len = std::distance(first, last);
+    auto it = insertPartial(pos, len);
+    std::copy_n(first, len, it);
+    return it;
+  }
+
+  template <typename It>
+  iterator insertRange(const_iterator pos, It first, It last, std::input_iterator_tag) {
+    // Append, then rotate the new elements into place (as std::vector implementations do).
+    const difference_type index = pos - cbegin();
+    const difference_type oldSize = static_cast<difference_type>(size());
+    for (; first != last; ++first) {
+      emplace_back(*first);
+    }
+    auto b = begin();
+    std::rotate(b + index, b + oldSize, end());
+    return b + index;
+  }
+
+  template <typename It>
+  iterator growByRange(It start, It end, std::forward_iterator_tag) {
+    const size_t len = static_cast<size_t>(std::distance(start, end));
+    iterator ret = growByUninitialized(len);
+    internalInit(start, ret, len);
+    return ret;
+  }
+
+  template <typename It>
+  iterator growByRange(It start, It end, std::input_iterator_tag) {
+    // Only single-pass input iterators come here; forward iterators take the overload above, with
+    // no copy. grow_by must claim one contiguous block in a single atomic step, so it needs the
+    // length first, and a single-pass range can be read only once: buffer it to learn the length,
+    // then move the buffered elements in.
+    std::vector<T> buffered(start, end);
+    return growByRange(
+        std::make_move_iterator(buffered.begin()),
+        std::make_move_iterator(buffered.end()),
+        std::random_access_iterator_tag{});
+  }
+
   DISPENSO_INLINE cv::BucketInfo bucketAndSubIndexForIndex(size_t index) const {
 #if defined(_MSC_VER) || defined(__aarch64__) || defined(_M_ARM64)
     // Branching fast path — benefits MSVC and ARM where branch prediction handles
@@ -1057,25 +1146,140 @@ class ConcurrentVector {
     return {bucket, bucketIndex, bucketCapacity};
   }
 
-  template <typename InIterator>
-  void internalInit(InIterator start, InIterator end, iterator it) {
-    while (start != end) {
-      new (&*it) T(*start);
-      ++it;
-      ++start;
+  // Sets size_ to the number of elements constructed so far when it goes out of scope, including
+  // when a T constructor throws. Used where the vector is filled from empty, not concurrently, so
+  // that the destructor (or a later clear()) destroys exactly the elements that were constructed.
+  struct SizeOnExit {
+    std::atomic<size_t>& size;
+    size_t count;
+    ~SizeOnExit() {
+      size.store(count, std::memory_order_relaxed);
     }
+  };
+
+#if defined(__cpp_exceptions)
+  // A range [first, last) of slots that hold no objects. Gaps form a lock-free, push-only list:
+  // growth pushes concurrently, and only clear() (not concurrency safe) takes the list down.
+  struct Gap {
+    size_t first;
+    size_t last;
+    Gap* next;
+  };
+
+  void finishFailedGrowth(const iterator& it, size_t count) {
+    finishFailedGrowth(it, count, std::is_nothrow_default_constructible<T>{});
+  }
+
+  void finishFailedGrowth(const iterator& first, size_t count, std::true_type) noexcept {
+    for (iterator it = first; count--; ++it) {
+      new (&*it) T();
+    }
+  }
+
+  // Called while an exception propagates; if the gap record cannot be allocated, the program
+  // terminates.
+  void finishFailedGrowth(const iterator& it, size_t count, std::false_type) {
+    const size_t first = static_cast<size_t>(it - begin());
+    Gap* gap = new Gap{first, first + count, gaps_.load(std::memory_order_relaxed)};
+    while (!gaps_.compare_exchange_weak(
+        gap->next, gap, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+  }
+
+  // clear() for a vector with gaps: destroys every element outside them, last to first, then
+  // frees the gap records. Allocates nothing.
+  void clearWithGaps() {
+    // Insertion-sort the list by descending start; failed growths are rare, so it is short.
+    Gap* sorted = nullptr;
+    Gap* gap = gaps_.exchange(nullptr, std::memory_order_acquire);
+    while (gap) {
+      Gap* next = gap->next;
+      Gap** pos = &sorted;
+      while (*pos && (*pos)->first > gap->first) {
+        pos = &(*pos)->next;
+      }
+      gap->next = *pos;
+      *pos = gap;
+      gap = next;
+    }
+
+    size_t index = size_.load(std::memory_order_relaxed);
+    while (index > 0) {
+      if (sorted && index == sorted->last) {
+        index = sorted->first;
+        Gap* done = sorted;
+        sorted = sorted->next;
+        delete done;
+        continue;
+      }
+      --index;
+      auto binfo = bucketAndSubIndex(index);
+      (buffers_[binfo.bucket].load(std::memory_order_relaxed) + binfo.bucketIndex)->~T();
+    }
+    size_.store(0, std::memory_order_release);
+  }
+#else
+  struct Gap;
+#endif // __cpp_exceptions
+
+  // Constructs the len elements of a range just reserved by growth, starting at it, calling
+  // construct(T*) for each. If a constructor throws, size_ already covers the whole range and
+  // other threads may have grown past it, so it cannot shrink: the constructed elements are kept,
+  // finishFailedGrowth() fills or records the rest, and the exception continues. When construct
+  // cannot throw, the compiler drops the handler and this is the plain loop.
+  template <typename Construct>
+  void constructGrown(iterator it, size_t len, Construct&& construct) {
+#if defined(__cpp_exceptions)
+    size_t built = 0;
+    try {
+      for (; built < len; ++built, ++it) {
+        construct(&*it);
+      }
+    } catch (...) {
+      finishFailedGrowth(it, len - built);
+      throw;
+    }
+#else
+    for (; len--; ++it) {
+      construct(&*it);
+    }
+#endif // __cpp_exceptions
+  }
+
+  void swapGaps(ConcurrentVector& other) {
+#if defined(__cpp_exceptions)
+    Gap* mine = gaps_.load(std::memory_order_relaxed);
+    gaps_.store(other.gaps_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    other.gaps_.store(mine, std::memory_order_relaxed);
+#else
+    (void)other;
+#endif // __cpp_exceptions
+  }
+
+  // Copy-construct [start, end) into an empty vector whose capacity is already reserved.
+  template <typename InIterator>
+  void initFromEmpty(InIterator start, InIterator end) {
+    SizeOnExit constructed{size_, 0};
+    for (iterator it = begin(); start != end; ++it, ++start, ++constructed.count) {
+      new (&*it) T(*start);
+    }
+  }
+
+  // The following construct the elements of a range just reserved by growth; see constructGrown.
+  template <typename InIterator>
+  void internalInit(InIterator start, iterator it, size_t len) {
+    constructGrown(it, len, [&start](T* p) {
+      new (p) T(*start);
+      ++start;
+    });
   }
 
   void internalFillN(iterator it, size_t len, const T& value) {
-    for (; len--; ++it) {
-      new (&*it) T(value);
-    }
+    constructGrown(it, len, [&value](T* p) { new (p) T(value); });
   }
 
   void internalFillDefaultN(iterator it, size_t len) {
-    for (; len--; ++it) {
-      new (&*it) T();
-    }
+    constructGrown(it, len, [](T* p) { new (p) T(); });
   }
 
   iterator growByUninitialized(size_type delta) {
@@ -1091,7 +1295,7 @@ class ConcurrentVector {
     auto index = size_.fetch_add(1, std::memory_order_relaxed);
     auto binfo = bucketAndSubIndex(index);
     allocateBuffer(binfo);
-    new (&*e) T();
+    internalFillDefaultN(e, 1);
     return std::move_backward(pos, const_iterator(e), e + 1) - 1;
   }
 
@@ -1101,10 +1305,7 @@ class ConcurrentVector {
     auto binfo = bucketAndSubIndex(index);
     auto bend = bucketAndSubIndex(index + len);
     allocateBufferRange(binfo, len, bend);
-    for (auto it = e + len; it != e;) {
-      --it;
-      new (&*it) T();
-    }
+    internalFillDefaultN(e, len);
     return std::move_backward(pos, const_iterator(e), e + len) - len;
   }
 
@@ -1129,6 +1330,11 @@ class ConcurrentVector {
 
   size_t firstBucketShift_;
   size_t firstBucketLen_;
+
+  // Head of the list of gaps left by growth whose element constructor threw; null until that
+  // happens. Declared in every build so the layout does not depend on whether exceptions are
+  // enabled, but only read or written when they are.
+  std::atomic<Gap*> gaps_{nullptr};
 
   alignas(kCacheLineSize) std::atomic<size_t> size_{0};
 

@@ -16,21 +16,21 @@ The simplest way to build and run benchmarks is with `run_benchmarks.py --build`
 ```bash
 # Build and run all benchmarks
 python3 scripts/run_benchmarks.py --build \
-  -o results/my-platform.json
+  -o docs/benchmark_results/my-platform.json
 
 # Build and run only pipeline benchmark
 python3 scripts/run_benchmarks.py --build -B pipeline \
-  -o results/my-platform.json
+  -o docs/benchmark_results/my-platform.json
 
 # Use a custom compiler
 python3 scripts/run_benchmarks.py --build \
   --cmake-args="-DCMAKE_CXX_COMPILER=g++-13" \
-  -o results/my-platform.json
+  -o docs/benchmark_results/my-platform.json
 
 # Clean rebuild with custom build directory
 python3 scripts/run_benchmarks.py --build --clean \
   -b /tmp/dispenso-bench \
-  -o results/my-platform.json
+  -o docs/benchmark_results/my-platform.json
 ```
 
 The script auto-detects your platform (e.g., `linux-threadripper-96c`,
@@ -39,7 +39,7 @@ The script auto-detects your platform (e.g., `linux-threadripper-96c`,
 ```bash
 python3 scripts/run_benchmarks.py --build \
   --platform my-custom-label \
-  -o results/my-custom-label.json
+  -o docs/benchmark_results/my-custom-label.json
 ```
 
 ### Build Flags
@@ -108,7 +108,7 @@ Then run benchmarks against the existing build:
 ```bash
 python3 scripts/run_benchmarks.py \
   -b /tmp/dispenso-bench \
-  -o results/<platform-name>.json
+  -o docs/benchmark_results/<platform-name>.json
 ```
 
 ## Step 1: Run Benchmarks
@@ -119,11 +119,19 @@ capture results as JSON:
 ```bash
 python3 scripts/run_benchmarks.py \
   -b /tmp/dispenso-bench \
-  -o results/<platform-name>.json
+  -o docs/benchmark_results/<platform-name>.json
 ```
 
 Where `<platform-name>` is a descriptive identifier like `linux-threadripper-96c`,
 `macos-m4-12c`, `windows-zen4-24c`, etc. (auto-detected if omitted).
+
+Besides `machine_info` (CPU, memory, compiler, dependency versions) the JSON
+records `provenance`: the git revision of the source tree the build was
+configured from (`git describe` and full SHA), whether it had uncommitted
+changes (and which tracked files), whether this run built the binaries, and
+the command line. Since result files are published, the tree's location is
+not recorded and paths on the command line are reduced to file names. Commit
+before publishing measurements so the revision identifies what was measured.
 
 ### Run Options
 
@@ -131,8 +139,9 @@ Where `<platform-name>` is a descriptive identifier like `linux-threadripper-96c
   (e.g. `-B "pipeline|simple_pool"`)
 - `-f <pattern>` — filter individual test cases within benchmarks
   (passed to `--benchmark_filter`)
+- `--include-reference` — also run `_reference` benchmarks, which are skipped
+  by default (see "Which dispenso benchmarks to publish" below)
 - `--min-time <seconds>` — minimum time per benchmark
-- `--tcmalloc <path>` — use tcmalloc via LD_PRELOAD
 - `-p <name>` — override auto-detected platform identifier
 
 ## Step 2: Generate the Interactive Dashboard
@@ -144,20 +153,53 @@ and per-platform switching:
 ```bash
 # Single platform
 python3 scripts/generate_plotly_benchmarks.py \
-  results/<platform-name>.json \
+  docs/benchmark_results/<platform-name>.json \
   -o docs/benchmarks/index.html
 
-# Multiple platforms in one dashboard (switch between them in the UI)
+# Multiple platforms in one dashboard (switch between them in the UI).
+# This is the command that produces the published dashboard:
 python3 scripts/generate_plotly_benchmarks.py \
-  results/linux-threadripper-96c.json \
-  results/macos-m4-pro-12c.json \
-  results/windows-zen4-24c.json \
+  docs/benchmark_results/linux_x64.json \
+  docs/benchmark_results/windows_x64.json \
+  docs/benchmark_results/macos_arm64.json \
+  docs/benchmark_results/android_arm64.json \
   -o docs/benchmarks/index.html
 ```
 
 The generator reads the embedded machine info to label each platform, so no
 separate compose or landing-page step is needed. `-o` defaults to
 `/tmp/dispenso-benchmarks.html` if omitted.
+
+Input order matters: platforms appear in the dashboard in the order given, and
+the output is byte-identical only for the same inputs in the same order. To
+regenerate the published `docs/benchmarks/index.html` (for example after
+changing the generator), pass the files in the order above -- linux_x64,
+windows_x64, macos_arm64, android_arm64 -- not `docs/benchmark_results/*.json`,
+whose alphabetical order differs. Regenerating with an unchanged generator and
+unchanged results should leave `git diff docs/benchmarks/index.html` empty.
+
+## Which dispenso benchmarks to publish
+
+The published dashboard is read by people deciding whether to use dispenso,
+so each comparison with other libraries uses the dispenso method we recommend
+for that workload, chosen by measurement. The competitive thread-scaling
+suites (simple_for, summing_for, nested_for) publish exactly one dispenso
+line: the benchmark named for the suite in `_OFFICIAL_DISPENSO` in
+`generate_plotly_benchmarks.py`, whose source comment says why its method is
+the recommended one. If that benchmark changes, update the map; the generator
+fails rather than publish a chart without dispenso.
+
+Showing more than one dispenso method is worthwhile where it illustrates a
+real choice for users -- kStatic vs kAdaptive chunking in locality, plain vs
+bulk scheduling in the pool benchmarks, blocking vs cascaded parallel_for --
+but not as a matter of course. Every case costs benchmarking time on every
+platform and adds clutter to the charts, so a variant that does not teach a
+reader something should not be registered at all, rather than run and hidden.
+
+A benchmark worth keeping for development but not for publication -- a
+deliberately weaker configuration kept to show what the recommended one gains,
+or an alternative under evaluation -- ends its function name in `_reference`
+(`BM_dispenso_static_reference`). The dashboard generator never charts these.
 
 ## Notes
 

@@ -1465,3 +1465,561 @@ TYPED_TEST(ConcurrentVectorTest, OtherConstructorsTest) {
     EXPECT_EQ(cv, v++);
   }
 }
+
+// Tracks the number of live instances so tests can check that every constructed element is
+// destroyed exactly once.
+struct LifetimeCounted {
+  static int& live() {
+    static int n = 0;
+    return n;
+  }
+  int value;
+  LifetimeCounted() : value(0) {
+    ++live();
+  }
+  LifetimeCounted(int v) : value(v) {
+    ++live();
+  }
+  LifetimeCounted(const LifetimeCounted& other) : value(other.value) {
+    ++live();
+  }
+  LifetimeCounted(LifetimeCounted&& other) : value(other.value) {
+    ++live();
+  }
+  LifetimeCounted& operator=(const LifetimeCounted& other) = default;
+  LifetimeCounted& operator=(LifetimeCounted&& other) = default;
+  ~LifetimeCounted() {
+    --live();
+  }
+};
+
+TYPED_TEST(ConcurrentVectorTest, InsertDoesNotLeak) {
+  LifetimeCounted::live() = 0;
+  {
+    dispenso::ConcurrentVector<LifetimeCounted, TypeParam> vec;
+    for (int i = 0; i < 10; ++i) {
+      vec.emplace_back(i);
+    }
+    LifetimeCounted value(100);
+    vec.insert(vec.begin(), value);
+    vec.insert(vec.begin() + 5, LifetimeCounted(101));
+    vec.insert(vec.end(), value);
+    vec.insert(vec.end(), LifetimeCounted(102));
+    vec.insert(vec.begin() + 3, 3, value);
+    std::vector<LifetimeCounted> range(4, LifetimeCounted(103));
+    vec.insert(vec.begin() + 2, range.begin(), range.end());
+    vec.insert(vec.end(), range.begin(), range.end());
+    // vec elements, plus `value`, plus `range`.
+    EXPECT_EQ(LifetimeCounted::live(), static_cast<int>(vec.size()) + 1 + 4);
+    ASSERT_EQ(vec.size(), 25u);
+    EXPECT_EQ(vec[0].value, 100);
+    EXPECT_EQ(vec[1].value, 0);
+    EXPECT_EQ(vec.back().value, 103);
+  }
+  EXPECT_EQ(LifetimeCounted::live(), 0);
+}
+
+TYPED_TEST(ConcurrentVectorTest, EraseDestroysVacatedTail) {
+  LifetimeCounted::live() = 0;
+  {
+    dispenso::ConcurrentVector<LifetimeCounted, TypeParam> vec;
+    for (int i = 0; i < 40; ++i) {
+      vec.emplace_back(i);
+    }
+    // Single element: front, middle, last.
+    vec.erase(vec.begin());
+    vec.erase(vec.begin() + 10);
+    vec.erase(vec.end() - 1);
+    EXPECT_EQ(LifetimeCounted::live(), static_cast<int>(vec.size()));
+    // Range shorter than the tail that follows it.
+    vec.erase(vec.begin() + 2, vec.begin() + 4);
+    EXPECT_EQ(LifetimeCounted::live(), static_cast<int>(vec.size()));
+    // Range longer than the tail that follows it.
+    vec.erase(vec.begin() + 5, vec.end() - 3);
+    EXPECT_EQ(LifetimeCounted::live(), static_cast<int>(vec.size()));
+    // Range running to the end.
+    vec.erase(vec.begin() + 6, vec.end());
+    EXPECT_EQ(LifetimeCounted::live(), static_cast<int>(vec.size()));
+
+    std::vector<int> expected = {1, 2, 5, 6, 7, 36};
+    ASSERT_EQ(vec.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_EQ(vec[i].value, expected[i]);
+    }
+  }
+  EXPECT_EQ(LifetimeCounted::live(), 0);
+}
+
+#if defined(__cpp_exceptions)
+// Counts live instances; copy construction throws once copiesUntilThrow() reaches zero.
+struct ThrowingCopy {
+  static int& live() {
+    static int n = 0;
+    return n;
+  }
+  static int& copiesUntilThrow() {
+    static int n = -1;
+    return n;
+  }
+  ThrowingCopy() {
+    ++live();
+  }
+  ThrowingCopy(const ThrowingCopy&) {
+    if (copiesUntilThrow() >= 0 && copiesUntilThrow()-- == 0) {
+      throw std::runtime_error("copy failed");
+    }
+    ++live();
+  }
+  ThrowingCopy& operator=(const ThrowingCopy&) = default;
+  ~ThrowingCopy() {
+    --live();
+  }
+};
+
+TYPED_TEST(ConcurrentVectorTest, ThrowingElementConstructionDestroysOnlyConstructed) {
+  using Vec = dispenso::ConcurrentVector<ThrowingCopy, TypeParam>;
+  ThrowingCopy::live() = 0;
+  ThrowingCopy::copiesUntilThrow() = -1;
+  {
+    const ThrowingCopy value;
+    const std::vector<ThrowingCopy> src(100);
+    const Vec srcVec(100, value);
+    const int baseline = ThrowingCopy::live();
+
+    ThrowingCopy::copiesUntilThrow() = 37;
+    EXPECT_THROW(Vec(100, value), std::runtime_error);
+    EXPECT_EQ(ThrowingCopy::live(), baseline);
+
+    ThrowingCopy::copiesUntilThrow() = 37;
+    EXPECT_THROW(Vec(src.begin(), src.end()), std::runtime_error);
+    EXPECT_EQ(ThrowingCopy::live(), baseline);
+
+    ThrowingCopy::copiesUntilThrow() = 37;
+    EXPECT_THROW(Vec{srcVec}, std::runtime_error);
+    EXPECT_EQ(ThrowingCopy::live(), baseline);
+
+    // Assignment gives the basic guarantee: the vector holds the elements constructed before the
+    // throw, and they (and only they) are destroyed later.
+    {
+      Vec vec;
+      ThrowingCopy::copiesUntilThrow() = 37;
+      EXPECT_THROW(vec.assign(100, value), std::runtime_error);
+      EXPECT_EQ(vec.size(), 37u);
+      ThrowingCopy::copiesUntilThrow() = 37;
+      EXPECT_THROW(vec.assign(src.begin(), src.end()), std::runtime_error);
+      EXPECT_EQ(vec.size(), 37u);
+      ThrowingCopy::copiesUntilThrow() = 37;
+      EXPECT_THROW(vec = srcVec, std::runtime_error);
+      EXPECT_EQ(vec.size(), 37u);
+      EXPECT_EQ(ThrowingCopy::live(), baseline + 37);
+    }
+    EXPECT_EQ(ThrowingCopy::live(), baseline);
+    ThrowingCopy::copiesUntilThrow() = -1;
+  }
+  EXPECT_EQ(ThrowingCopy::live(), 0);
+}
+// Default construction cannot throw; copies throw once copiesUntilThrow() reaches zero. A failed
+// growth fills its remaining slots with default-constructed (payload 0) elements.
+struct NothrowDefaultThrowingCopy {
+  static std::atomic<int>& live() {
+    static std::atomic<int> n{0};
+    return n;
+  }
+  static std::atomic<int>& copiesUntilThrow() {
+    static std::atomic<int> n{-1};
+    return n;
+  }
+  NothrowDefaultThrowingCopy() noexcept {
+    ++live();
+  }
+  explicit NothrowDefaultThrowingCopy(int p) : payload(p) {
+    ++live();
+  }
+  NothrowDefaultThrowingCopy(const NothrowDefaultThrowingCopy& o) : payload(o.payload) {
+    if (copiesUntilThrow().load() >= 0 && copiesUntilThrow()-- == 0) {
+      throw std::runtime_error("copy failed");
+    }
+    ++live();
+  }
+  NothrowDefaultThrowingCopy& operator=(const NothrowDefaultThrowingCopy&) = default;
+  ~NothrowDefaultThrowingCopy() {
+    --live();
+  }
+  int payload = 0;
+};
+
+TYPED_TEST(ConcurrentVectorTest, ThrowingGrowthFillsRestWithDefaults) {
+  using Elt = NothrowDefaultThrowingCopy;
+  using Vec = dispenso::ConcurrentVector<Elt, TypeParam>;
+  Elt::live() = 0;
+  {
+    const Elt value(7);
+    const std::vector<Elt> src(6, value);
+    Vec vec;
+    vec.grow_by(5, value);
+
+    Elt::copiesUntilThrow() = 2;
+    EXPECT_THROW(vec.grow_by(6, value), std::runtime_error);
+    ASSERT_EQ(vec.size(), 11u);
+    for (size_t i = 0; i < 7; ++i) {
+      EXPECT_EQ(vec[i].payload, 7) << i;
+    }
+    for (size_t i = 7; i < 11; ++i) {
+      EXPECT_EQ(vec[i].payload, 0) << i;
+    }
+
+    Elt::copiesUntilThrow() = 0;
+    EXPECT_THROW(vec.push_back(value), std::runtime_error);
+    ASSERT_EQ(vec.size(), 12u);
+    EXPECT_EQ(vec[11].payload, 0);
+
+    Elt::copiesUntilThrow() = 3;
+    EXPECT_THROW(vec.grow_by(src.begin(), src.end()), std::runtime_error);
+    ASSERT_EQ(vec.size(), 18u);
+    EXPECT_EQ(vec[14].payload, 7);
+    EXPECT_EQ(vec[15].payload, 0);
+
+    // A generator that throws itself is handled the same way.
+    int calls = 0;
+    EXPECT_THROW(
+        vec.grow_by_generator(
+            4,
+            [&calls]() {
+              if (++calls == 3) {
+                throw std::runtime_error("generator failed");
+              }
+              return Elt(9);
+            }),
+        std::runtime_error);
+    ASSERT_EQ(vec.size(), 22u);
+    EXPECT_EQ(vec[19].payload, 9);
+    EXPECT_EQ(vec[20].payload, 0);
+    Elt::copiesUntilThrow() = -1;
+
+    // Every slot holds an object, so the vector stays fully usable.
+    EXPECT_EQ(Elt::live(), 1 + 6 + 22);
+    vec.erase(vec.begin() + 3, vec.begin() + 10);
+    EXPECT_EQ(vec.size(), 15u);
+    EXPECT_EQ(Elt::live(), 1 + 6 + 15);
+  }
+  EXPECT_EQ(Elt::live(), 0);
+}
+
+// Default construction throws once defaultsUntilThrow() reaches zero, so a failed growth leaves a
+// gap.
+struct ThrowingDefault {
+  static std::atomic<int>& live() {
+    static std::atomic<int> n{0};
+    return n;
+  }
+  static std::atomic<int>& defaultsUntilThrow() {
+    static std::atomic<int> n{-1};
+    return n;
+  }
+  ThrowingDefault() {
+    if (defaultsUntilThrow().load() >= 0 && defaultsUntilThrow()-- == 0) {
+      throw std::runtime_error("default construction failed");
+    }
+    ++live();
+  }
+  ThrowingDefault(const ThrowingDefault&) noexcept {
+    ++live();
+  }
+  ThrowingDefault& operator=(const ThrowingDefault&) = default;
+  ~ThrowingDefault() {
+    --live();
+  }
+};
+
+TYPED_TEST(ConcurrentVectorTest, ThrowingGrowthLeavesGapThatClearSkips) {
+  using Elt = ThrowingDefault;
+  using Vec = dispenso::ConcurrentVector<Elt, TypeParam>;
+  Elt::live() = 0;
+  {
+    Vec vec;
+    vec.grow_by(3);
+
+    Elt::defaultsUntilThrow() = 1;
+    EXPECT_THROW(vec.grow_by(5), std::runtime_error);
+    // size() covers the whole failed range; only its first element was constructed.
+    EXPECT_EQ(vec.size(), 8u);
+    EXPECT_EQ(Elt::live(), 4);
+
+    // Growth continues after the gap.
+    vec.push_back(Elt{});
+    vec.grow_by(2);
+    EXPECT_EQ(vec.size(), 11u);
+    EXPECT_EQ(Elt::live(), 7);
+
+    // clear() destroys exactly the constructed elements and makes the vector usable again.
+    vec.clear();
+    EXPECT_EQ(vec.size(), 0u);
+    EXPECT_EQ(Elt::live(), 0);
+    vec.grow_by(40);
+    vec.erase(vec.begin(), vec.begin() + 10);
+    EXPECT_EQ(Elt::live(), 30);
+
+    // A gap at the very end, from insert's new slots.
+    Elt::defaultsUntilThrow() = 2;
+    EXPECT_THROW(vec.insert(vec.begin(), 4, Elt{}), std::runtime_error);
+    EXPECT_EQ(vec.size(), 34u);
+  }
+  // The destructor skips gaps too.
+  EXPECT_EQ(Elt::live(), 0);
+  Elt::defaultsUntilThrow() = -1;
+}
+
+TYPED_TEST(ConcurrentVectorTest, GapsFollowMoveAndSwap) {
+  using Elt = ThrowingDefault;
+  using Vec = dispenso::ConcurrentVector<Elt, TypeParam>;
+  Elt::live() = 0;
+  {
+    Vec a;
+    a.grow_by(5);
+    Elt::defaultsUntilThrow() = 0;
+    EXPECT_THROW(a.grow_by(3), std::runtime_error);
+    a.grow_by(2);
+    EXPECT_EQ(Elt::live(), 7);
+
+    Vec b(std::move(a));
+    EXPECT_EQ(b.size(), 10u);
+
+    Vec c;
+    c.grow_by(4);
+    Elt::defaultsUntilThrow() = 2;
+    EXPECT_THROW(c.grow_by(6), std::runtime_error);
+    EXPECT_EQ(Elt::live(), 7 + 6);
+
+    b.swap(c);
+    EXPECT_EQ(b.size(), 10u);
+    EXPECT_EQ(c.size(), 10u);
+
+    Vec d;
+    d.grow_by(1);
+    d = std::move(c);
+    EXPECT_EQ(Elt::live(), 7 + 6);
+  }
+  EXPECT_EQ(Elt::live(), 0);
+  Elt::defaultsUntilThrow() = -1;
+}
+
+// Default and copy construction both count down constructionsUntilThrow(), so either can throw.
+struct Fragile {
+  static int& live() {
+    static int n = 0;
+    return n;
+  }
+  static int& constructionsUntilThrow() {
+    static int n = -1;
+    return n;
+  }
+  static void maybeThrow() {
+    if (constructionsUntilThrow() >= 0 && constructionsUntilThrow()-- == 0) {
+      throw std::runtime_error("construction failed");
+    }
+  }
+  Fragile() {
+    maybeThrow();
+    ++live();
+  }
+  Fragile(const Fragile&) {
+    maybeThrow();
+    ++live();
+  }
+  Fragile& operator=(const Fragile&) = default;
+  ~Fragile() {
+    --live();
+  }
+};
+
+TYPED_TEST(ConcurrentVectorTest, EveryGrowthPathSurvivesThrowingConstruction) {
+  using Vec = dispenso::ConcurrentVector<Fragile, TypeParam>;
+  struct Case {
+    const char* name;
+    size_t reserved; // slots the call reserves before constructing
+    std::function<void(Vec&, const Fragile&)> op;
+  };
+  const std::vector<Fragile>* srcPtr = nullptr;
+  const std::vector<Case> cases = {
+      {"emplace_back", 1, [](Vec& v, const Fragile&) { v.emplace_back(); }},
+      {"push_back", 1, [](Vec& v, const Fragile& x) { v.push_back(x); }},
+      {"grow_by", 5, [](Vec& v, const Fragile&) { v.grow_by(5); }},
+      {"grow_by value", 5, [](Vec& v, const Fragile& x) { v.grow_by(5, x); }},
+      {"grow_by range",
+       5,
+       [&srcPtr](Vec& v, const Fragile&) { v.grow_by(srcPtr->begin(), srcPtr->end()); }},
+      {"grow_by_generator",
+       5,
+       [](Vec& v, const Fragile& x) { v.grow_by_generator(5, [&x]() { return x; }); }},
+      {"grow_to_at_least", 5, [](Vec& v, const Fragile&) { v.grow_to_at_least(v.size() + 5); }},
+      {"grow_to_at_least value",
+       5,
+       [](Vec& v, const Fragile& x) { v.grow_to_at_least(v.size() + 5, x); }},
+      {"resize",
+       5,
+       [](Vec& v, const Fragile&) { v.resize(static_cast<dispenso::ssize_t>(v.size()) + 5); }},
+      {"resize value",
+       5,
+       [](Vec& v, const Fragile& x) { v.resize(static_cast<dispenso::ssize_t>(v.size()) + 5, x); }},
+      {"insert", 1, [](Vec& v, const Fragile& x) { v.insert(v.begin() + 1, x); }},
+      {"insert count", 5, [](Vec& v, const Fragile& x) { v.insert(v.begin() + 1, 5, x); }},
+  };
+
+  for (const Case& c : cases) {
+    for (int failAt : {0, 2}) {
+      if (failAt >= static_cast<int>(c.reserved)) {
+        continue;
+      }
+      SCOPED_TRACE(std::string(c.name) + ", failing construction " + std::to_string(failAt));
+      Fragile::live() = 0;
+      Fragile::constructionsUntilThrow() = -1;
+      {
+        const Fragile value;
+        const std::vector<Fragile> src(5);
+        srcPtr = &src;
+        Vec vec;
+        vec.grow_by(4);
+        const int outside = 1 + 5;
+
+        Fragile::constructionsUntilThrow() = failAt;
+        EXPECT_THROW(c.op(vec, value), std::runtime_error);
+        Fragile::constructionsUntilThrow() = -1;
+        EXPECT_EQ(vec.size(), 4 + c.reserved);
+        EXPECT_LE(Fragile::live(), outside + 4 + failAt);
+
+        // The vector can still grow; a later clear() empties it and it is fully usable again.
+        vec.grow_by(3);
+        vec.clear();
+        EXPECT_EQ(Fragile::live(), outside);
+        vec.grow_by(6);
+        vec.erase(vec.begin(), vec.begin() + 2);
+        EXPECT_EQ(Fragile::live(), outside + 4);
+
+        // And once more without the clear(), leaving the gap to the destructor.
+        Fragile::constructionsUntilThrow() = failAt;
+        EXPECT_THROW(c.op(vec, value), std::runtime_error);
+        Fragile::constructionsUntilThrow() = -1;
+      }
+      EXPECT_EQ(Fragile::live(), 0);
+    }
+  }
+}
+
+TYPED_TEST(ConcurrentVectorTest, ConcurrentThrowingGrowth) {
+  using Elt = ThrowingDefault;
+  using Vec = dispenso::ConcurrentVector<Elt, TypeParam>;
+  Elt::live() = 0;
+  std::atomic<int> failures{0};
+  {
+    Vec vec;
+    dispenso::parallel_for(0, 64, [&vec, &failures](int i) {
+      for (int j = 0; j < 50; ++j) {
+        try {
+          if ((i + j) % 11 == 0) {
+            // Arm a single throw somewhere in the next few constructions, from any thread.
+            int expected = -1;
+            Elt::defaultsUntilThrow().compare_exchange_strong(expected, 2);
+          }
+          if (j % 2) {
+            vec.grow_by(3);
+          } else {
+            vec.emplace_back();
+          }
+        } catch (const std::runtime_error&) {
+          ++failures;
+        }
+      }
+    });
+    EXPECT_GT(failures.load(), 0);
+    EXPECT_EQ(vec.size(), 64u * 25u * 3u + 64u * 25u);
+    EXPECT_LT(Elt::live(), static_cast<int>(vec.size()));
+  }
+  EXPECT_EQ(Elt::live(), 0);
+  Elt::defaultsUntilThrow() = -1;
+}
+#endif // __cpp_exceptions
+
+TYPED_TEST(ConcurrentVectorTest, IntegralArgumentsAreNotIterators) {
+  using Vec = dispenso::ConcurrentVector<int, TypeParam>;
+  // The iterator-range constructors must not capture (count, value) pairs of integral type, as
+  // with std::vector.
+  static_assert(std::is_constructible<Vec, int, int>::value, "count/value constructor");
+  static_assert(!std::is_constructible<Vec, int, int, int>::value, "not a sized iterator range");
+  static_assert(std::is_constructible<Vec, const int*, const int*>::value, "iterator range");
+  static_assert(
+      std::is_constructible<Vec, size_t, const int*, const int*>::value, "sized iterator range");
+
+  Vec vec(5, 3);
+  ASSERT_EQ(vec.size(), 5u);
+  for (int v : vec) {
+    EXPECT_EQ(v, 3);
+  }
+
+  vec.assign(4, 7);
+  ASSERT_EQ(vec.size(), 4u);
+  for (int v : vec) {
+    EXPECT_EQ(v, 7);
+  }
+
+  vec.insert(vec.begin() + 1, 2, 9);
+  std::vector<int> expected = {7, 9, 9, 7, 7, 7};
+  ASSERT_EQ(vec.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(vec[i], expected[i]);
+  }
+
+  const int arr[] = {1, 2, 3};
+  Vec fromRange(std::begin(arr), std::end(arr));
+  Vec fromSizedRange(3, std::begin(arr), std::end(arr));
+  ASSERT_EQ(fromRange.size(), 3u);
+  ASSERT_EQ(fromSizedRange.size(), 3u);
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(fromRange[i], arr[i]);
+    EXPECT_EQ(fromSizedRange[i], arr[i]);
+  }
+}
+
+TYPED_TEST(ConcurrentVectorTest, SinglePassInputIterators) {
+  using Vec = dispenso::ConcurrentVector<int, TypeParam>;
+  using InIt = std::istream_iterator<int>;
+  auto expectContents = [](const Vec& vec, const std::vector<int>& expected) {
+    ASSERT_EQ(vec.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_EQ(vec[i], expected[i]) << "at index " << i;
+    }
+  };
+
+  std::istringstream ctorStream("1 2 3 4 5");
+  Vec fromRange{InIt(ctorStream), InIt()};
+  expectContents(fromRange, {1, 2, 3, 4, 5});
+
+  std::istringstream sizedStream("6 7 8");
+  Vec fromSizedRange(3, InIt(sizedStream), InIt());
+  expectContents(fromSizedRange, {6, 7, 8});
+
+  Vec vec(size_t{2}, 0);
+  std::istringstream assignStream("9 10 11 12");
+  vec.assign(InIt(assignStream), InIt());
+  expectContents(vec, {9, 10, 11, 12});
+
+  std::istringstream insertStream("20 21 22");
+  auto it = vec.insert(vec.begin() + 1, InIt(insertStream), InIt());
+  EXPECT_EQ(*it, 20);
+  expectContents(vec, {9, 20, 21, 22, 10, 11, 12});
+
+  std::istringstream growStream("30 31");
+  auto grown = vec.grow_by(InIt(growStream), InIt());
+  EXPECT_EQ(*grown, 30);
+  expectContents(vec, {9, 20, 21, 22, 10, 11, 12, 30, 31});
+
+  // A large single-pass range crosses bucket boundaries.
+  std::ostringstream big;
+  std::vector<int> expectedBig;
+  for (int i = 0; i < 5000; ++i) {
+    big << i << ' ';
+    expectedBig.push_back(i);
+  }
+  std::istringstream bigStream(big.str());
+  Vec fromBig{InIt(bigStream), InIt()};
+  expectContents(fromBig, expectedBig);
+}

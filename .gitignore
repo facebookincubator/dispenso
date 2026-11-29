@@ -45,3 +45,11 @@ docs/doxygen/
 # macOS #
 #########
 .DS_Store
+
+# Local-only files #
+####################
+# Personal CMake presets; CMakePresets.json holds the shared ones.
+CMakeUserPresets.json
+# Default output of scripts/run_tuning_experiment.py.
+tuning_results*
+__pycache__/

@@ -223,6 +223,8 @@ concurrentTaskSetExecutor(concurrentTaskSet, g);
 Please read tests from `graph_test.cpp` for more examples.
 */
 
+namespace dispenso {
+
 namespace detail {
 class ExecutorBase;
 
@@ -237,13 +239,6 @@ void destroyFunctor(void* ptr) {
   constexpr size_t kFuncSize = static_cast<size_t>(dispenso::detail::nextPow2(sizeof(F)));
   dispenso::deallocSmallBuffer<kFuncSize>(ptr);
 }
-
-} // namespace detail
-
-namespace dispenso {
-
-namespace detail {
-class ExecutorBase;
 } // namespace detail
 
 /**
@@ -360,10 +355,21 @@ class Node {
     using FNoRef = typename std::remove_reference<F>::type;
 
     constexpr size_t kFuncSize = static_cast<size_t>(detail::nextPow2(sizeof(FNoRef)));
-    funcBuffer_ = allocSmallBuffer<kFuncSize>();
-    new (funcBuffer_) FNoRef(std::forward<F>(f));
-    invoke_ = ::detail::callFunctor<FNoRef>;
-    destroy_ = ::detail::destroyFunctor<FNoRef>;
+    // ~Node does not run if this constructor throws, so return the buffer here if copying or
+    // moving the functor into it throws.
+    struct BufferGuard {
+      char* buf;
+      ~BufferGuard() {
+        if (buf) {
+          deallocSmallBuffer<kFuncSize>(buf);
+        }
+      }
+    } guard{allocSmallBuffer<kFuncSize>()};
+    new (guard.buf) FNoRef(std::forward<F>(f));
+    funcBuffer_ = guard.buf;
+    guard.buf = nullptr;
+    invoke_ = detail::callFunctor<FNoRef>;
+    destroy_ = detail::destroyFunctor<FNoRef>;
   }
 
   void dependsOnOneNode(Node& node) {

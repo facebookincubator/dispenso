@@ -5,9 +5,8 @@
 
 cmake_minimum_required(VERSION 3.18)
 
-### TODO(bbudge): Set up testing with github actions
-# Ideally these tests are all run in (Release, Debug) X (N/A, TSAN, ASAN, -fno-exceptions)
-###
+# TODO: CI runs these tests in Release and Debug, and under TSAN and ASAN, but not yet with
+# -fno-exceptions.
 
 # Try system-installed GTest first, fall back to FetchContent from GitHub.
 find_package(GTest QUIET)
@@ -59,12 +58,15 @@ macro(package_add_test TEST_NAME LABEL TEST_FILE)
     target_compile_options(${TEST_NAME} PRIVATE
       # /wd4316: see dispenso/CMakeLists.txt — over-aligned OnceFunction in
       # make_shared/make_unique (incl. std::thread internals) is benign on MSVC.
-      $<$<CXX_COMPILER_ID:MSVC>:/W3 /WX /wd4316>
+      $<$<CXX_COMPILER_ID:MSVC>:/W3 /wd4316>
       # GCC false positives: stringop-overflow through deeply inlined atomics
       # (seen with GCC 13 on Linux, GCC 14 on macOS ARM64), and
       # maybe-uninitialized through inlined try_pop + gtest macros (GCC 13).
       $<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow -Wno-maybe-uninitialized>
-      $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -pedantic -Wconversion -Wno-sign-conversion -Werror>
+      $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -pedantic -Wconversion -Wno-sign-conversion>
+      # Fatal only under DISPENSO_WERROR, as for the library itself.
+      $<$<AND:$<BOOL:${DISPENSO_WERROR}>,$<CXX_COMPILER_ID:MSVC>>:/WX>
+      $<$<AND:$<BOOL:${DISPENSO_WERROR}>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Werror>
       )
     target_link_libraries(${TEST_NAME} gmock_main dispenso)
     gtest_discover_tests(${TEST_NAME}
@@ -82,7 +84,8 @@ if(NOT DISPENSO_HAS_COROUTINES)
   list(REMOVE_ITEM TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/coroutine_test.cpp)
 endif()
 
-#TODO(elliotsegal, bbudge): Help add the shared_pool_test for CMake
+# shared_pool_test checks that two separate shared libraries see the same globalThreadPool(),
+# which only holds when dispenso itself is a shared library; it is registered below.
 LIST(REMOVE_ITEM TEST_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/shared_pool_test.cpp)
 
@@ -102,6 +105,18 @@ endforeach()
 
 if(DISPENSO_HAS_COROUTINES AND TARGET coroutine_test)
   target_compile_features(coroutine_test PRIVATE cxx_std_20)
+if(DISPENSO_SHARED_LIB)
+  # forward_shared_pool.cpp is compiled twice, each copy exporting globalThreadPool()'s address
+  # under its own name, so the test can compare what two independent libraries see.
+  foreach(SUFFIX A B)
+    set(LIB_NAME shared_pool_${SUFFIX})
+    add_library(${LIB_NAME} SHARED forward_shared_pool.cpp)
+    target_compile_definitions(${LIB_NAME} PRIVATE DISPENSO_EXPORT_NAME=sharedPool${SUFFIX})
+    target_link_libraries(${LIB_NAME} PRIVATE dispenso)
+    set_target_properties(${LIB_NAME} PROPERTIES FOLDER tests)
+  endforeach()
+  package_add_test(shared_pool_test unittest ${CMAKE_CURRENT_SOURCE_DIR}/shared_pool_test.cpp)
+  target_link_libraries(shared_pool_test shared_pool_A shared_pool_B)
 endif()
 
 SET(FLAKY_TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/priority_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/timed_task_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/timing_test.cpp)

@@ -11,9 +11,14 @@ self-contained HTML file with interactive charts, dark/light theme,
 sidebar navigation, platform switching, and suite-specific visualizations.
 
 Usage:
-    python generate_plotly_benchmarks.py results/macos.json
-    python generate_plotly_benchmarks.py results/macos.json results/linux.json
-    python generate_plotly_benchmarks.py results/*.json -o docs/benchmarks/index.html
+    python generate_plotly_benchmarks.py docs/benchmark_results/macos.json
+    python generate_plotly_benchmarks.py docs/benchmark_results/macos.json docs/benchmark_results/linux.json
+
+Published dashboard (input order sets platform order; keep it to reproduce
+docs/benchmarks/index.html byte-for-byte, see scripts/BENCHMARKING.md):
+    python generate_plotly_benchmarks.py docs/benchmark_results/linux_x64.json \
+        docs/benchmark_results/windows_x64.json docs/benchmark_results/macos_arm64.json \
+        docs/benchmark_results/android_arm64.json -o docs/benchmarks/index.html
 """
 
 import argparse
@@ -112,13 +117,24 @@ def get_color(name):
 # ─── Benchmark name parsing ────────────────────────────────────────────────
 
 
-def parse_benchmark_name(name):
+def parse_benchmark_name(name, templated_threads=False):
+    """Split a benchmark name into library, thread count and worksize.
+
+    lib/threads/worksize and lib/threads are thread sweeps; lib<worksize> is
+    not. With templated_threads, lib<worksize>/threads is read as a thread
+    sweep too -- only for suites known to use that shape (spmm), since the
+    number after a template argument means something else elsewhere (an
+    element count in small_buffer, threads plus an image size in mandelbrot).
+    """
     result = {"library": name, "threads": None, "worksize": None, "raw": name}
     if "<" in name and ">" in name:
         m = re.match(r"([^<]+)<([^>]+)>", name)
         if m:
             result["library"] = m.group(1)
             result["worksize"] = m.group(2)
+            t = re.match(r"/(\d+)(?:/real_time)?$", name[m.end() :])
+            if templated_threads and t:
+                result["threads"] = int(t.group(1))
         return result
     parts = name.split("/")
     if parts and parts[-1] == "real_time":
@@ -141,6 +157,10 @@ def parse_benchmark_name(name):
 
 
 # ─── Shared helpers ────────────────────────────────────────────────────────
+
+
+# Display labels for worksizes given as template arguments.
+_SYMBOLIC_WORKSIZE_LABELS = {"kMedRows": "64K Rows", "kLargeRows": "1M Rows"}
 
 
 def _format_worksize(ws):
@@ -180,7 +200,7 @@ def select_representative_rows(benchmarks):
     places, and tag the result as an iteration row so they need no changes.
 
     Two things this fixes. Runs recorded with aggregates only -- which is what
-    the Buck runner produces -- previously yielded no charts at all for the
+    the Meta-internal (Buck) runner produces -- previously yielded no charts at all for the
     thread-scaling suites, because every builder filtered for iteration rows.
     And where repetitions *were* present, the builders indexed rows by case
     into a dict, so the chart silently showed whichever repetition happened to
@@ -207,6 +227,12 @@ def select_representative_rows(benchmarks):
             iterations.sort(key=lambda e: e.get("real_time", 0))
             chosen = iterations[len(iterations) // 2]
         row = dict(chosen)
+        # An aggregate row's `iterations` is its repetition count. Keep the
+        # per-repetition iteration count instead, which is what totals such as
+        # the rusage counters (one total per repetition) are divided by.
+        per_rep = [e for e in entries if e.get("run_type") == "iteration"]
+        if row.get("run_type") == "aggregate" and per_rep:
+            row["iterations"] = per_rep[0].get("iterations")
         # Aggregate rows suffix `name` with e.g. "_median"; builders parse that
         # field, so restore the plain case name.
         row["name"] = case
@@ -216,16 +242,83 @@ def select_representative_rows(benchmarks):
     return rows
 
 
-def _parse_line_benchmarks(benchmarks):
-    """Parse benchmarks into grouped thread-scaling data and serial baselines."""
-    size_map = {
-        "kSmallSize": "1000",
-        "kMediumSize": "1000000",
-        "kLargeSize": "100000000",
-        "100": "100",
+_SYMBOLIC_SIZES = ["kSmallSize", "kMediumSize", "kLargeSize"]
+
+
+def _serial_baseline_key(name):
+    """Return the worksize key of a serial baseline row, or None.
+
+    Serial baselines take no thread count and come in three shapes:
+    BM_serial<kSmallSize> (template), BM_serial/100000 (one argument, the
+    worksize) and plain BM_serial (single-worksize suites, key "default").
+    """
+    m = re.match(r"BM_serial<([^>]+)>", name)
+    if m:
+        return m.group(1)
+    parts = name.replace("BM_", "", 1).split("/")
+    if parts and parts[-1] == "real_time":
+        parts = parts[:-1]
+    if parts[0] != "serial":
+        return None
+    if len(parts) == 1:
+        return "default"
+    if len(parts) == 2 and parts[1].isdigit():
+        return parts[1]
+    return None
+
+
+def _resolve_serial_sizes(serial_points, worksizes):
+    """Map symbolic serial<kXxxSize> keys onto the suite's numeric worksizes.
+
+    Each benchmark defines its own kSmallSize/kMediumSize/kLargeSize (e.g.
+    1000/1M/100M in simple_for, 10/500/2500 in nested_for), so match them by
+    rank against the numeric worksizes the parallel cases ran with.
+    """
+    symbolic = [k for k in _SYMBOLIC_SIZES if k in serial_points]
+    numeric = sorted((ws for ws in worksizes if ws.isdigit()), key=int)
+    resolved = {k: v for k, v in serial_points.items() if k not in symbolic}
+    if symbolic and len(symbolic) == len(numeric):
+        for key, ws in zip(symbolic, numeric):
+            resolved[ws] = serial_points[key]
+    return resolved
+
+
+def _serial_baseline_trace(serial_points, ws, thread_set):
+    """Dashed horizontal serial reference line for worksize `ws`, or None."""
+    if ws not in serial_points:
+        return None
+    max_t = max(thread_set) if thread_set else 1
+    return {
+        "name": "serial",
+        "x": [1, max_t],
+        "y": [serial_points[ws], serial_points[ws]],
+        "color": get_color("serial"),
+        "dash": "dash",
+        "baseline": True,
     }
+
+
+# The benchmark each competitive thread-scaling suite publishes as its
+# "dispenso" line: the dispenso method we recommend for that workload, chosen
+# by measurement (the benchmark says why). Any other dispenso benchmark in
+# these suites exists to compare dispenso methods during development and is
+# not charted. Suites not listed here chart every dispenso benchmark under its
+# own name, so their variants should be ones worth showing users (static vs
+# adaptive chunking, bulk scheduling); see "Which dispenso benchmarks to
+# publish" in scripts/BENCHMARKING.md.
+_OFFICIAL_DISPENSO = {
+    "simple_for": "dispenso_static_chunk",
+    "summing_for": "dispenso",
+    "nested_for": "dispenso_auto",
+}
+
+
+def _parse_line_benchmarks(benchmarks, suite):
+    """Parse benchmarks into grouped thread-scaling data and serial baselines."""
     grouped = defaultdict(dict)
     serial_points = {}
+    official = _OFFICIAL_DISPENSO.get(suite)
+    found_official = False
 
     for bm in benchmarks:
         if bm.get("run_type") != "iteration":
@@ -234,30 +327,34 @@ def _parse_line_benchmarks(benchmarks):
         parsed = parse_benchmark_name(name)
         lib = parsed["library"]
 
-        # Filter out auto_chunk, static_chunk, and other variants (auto, static)
-        # to keep charts clean
-        lib_lower = lib.lower()
-        if "auto" in lib_lower or "static" in lib_lower:
-            continue
+        if official is not None and lib.lower().startswith("dispenso"):
+            if lib.lower() != official:
+                continue
+            lib = "dispenso"
+            found_official = True
 
-        if parsed.get("worksize") and "<" not in bm["name"]:
+        serial_key = _serial_baseline_key(bm["name"])
+        if serial_key is not None:
+            serial_points[serial_key] = bm["real_time"]
+        elif parsed.get("worksize") and "<" not in bm["name"]:
             # Slash-delimited: lib/threads/worksize
             threads = parsed["threads"]
             if threads is not None:
                 grouped[parsed["worksize"]][(lib, threads)] = bm["real_time"]
-        elif "<" in bm["name"]:
-            # Template: serial<kSmallSize>
-            m = re.match(r"BM_([^<]+)<([^>]+)>", bm["name"])
-            if m:
-                ws_key = m.group(2)
-                serial_points[size_map.get(ws_key, ws_key)] = bm["real_time"]
 
-    return grouped, serial_points
+    if official is not None and grouped and not found_official:
+        # Fail rather than publish a chart without dispenso: the benchmark
+        # was renamed or removed, and _OFFICIAL_DISPENSO needs updating.
+        raise SystemExit(
+            f"{suite}: no {official} results to chart as dispenso; "
+            "update _OFFICIAL_DISPENSO in generate_plotly_benchmarks.py"
+        )
+    return grouped, _resolve_serial_sizes(serial_points, grouped)
 
 
 def build_line_charts(benchmarks, suite):
     """Thread-scaling line charts for simple_for, summing_for, nested_for."""
-    grouped, serial_points = _parse_line_benchmarks(benchmarks)
+    grouped, serial_points = _parse_line_benchmarks(benchmarks, suite)
 
     charts = []
     for ws in sorted(grouped.keys(), key=lambda x: int(x) if x.isdigit() else 0):
@@ -269,18 +366,9 @@ def build_line_charts(benchmarks, suite):
 
         traces = []
         # Add serial baseline first (acts as reference point)
-        if ws in serial_points:
-            max_t = max(thread_set) if thread_set else 1
-            traces.append(
-                {
-                    "name": "serial",
-                    "x": [1, max_t],
-                    "y": [serial_points[ws], serial_points[ws]],
-                    "color": get_color("serial"),
-                    "dash": "dash",
-                    "baseline": True,
-                }
-            )
+        baseline = _serial_baseline_trace(serial_points, ws, thread_set)
+        if baseline:
+            traces.append(baseline)
 
         for lib in sorted(by_lib.keys(), key=_lib_sort_key):
             points = sorted(by_lib[lib])
@@ -314,11 +402,6 @@ def build_line_charts(benchmarks, suite):
             "xaxis": "Threads",
             "yaxis_unit": "ns",
         }
-        # simple_for has extreme outliers (taskflow ~7000x slower) where
-        # auto-zoom hides the comparison entirely.  Show full range so the
-        # user can see where taskflow sits, then zoom in interactively.
-        if suite == "simple_for":
-            chart_cfg["no_auto_zoom"] = True
         charts.append(chart_cfg)
     return charts
 
@@ -364,7 +447,7 @@ def _build_cv_group_chart(data, suite, group_name, ops_list, suffix, title_suffi
 
     group_data = []
     for lib in libs:
-        values = [data.get((op, lib), 0) for op in ops]
+        values = [data.get((op, lib)) for op in ops]
         group_data.append({"name": lib, "values": values, "color": get_color(lib)})
 
     label = "Serial/Access" if group_name == "serial" else "Parallel"
@@ -414,101 +497,207 @@ def build_concurrent_vector_charts(benchmarks, suite):
     return charts
 
 
-def _parse_future_benchmarks(benchmarks, impl_map, sizes):
-    """Parse future benchmarks into data dict and error set."""
-    data = {}
-    error_set = set()
-    for bm in benchmarks:
-        clean = bm["name"].replace("BM_", "").replace("/real_time", "")
-        size = None
-        for sz in ["kSmallSize", "kMediumSize", "kLargeSize"]:
-            if sz in clean:
-                size = sz.replace("k", "").replace("Size", "")
-                clean = clean.replace(f"<{sz}>", "")
-                break
-        impl = impl_map.get(clean, clean.replace("_", " "))
-        if bm.get("error_occurred"):
-            if size:
-                error_set.add((impl, size))
-            continue
-        if bm.get("run_type") != "iteration":
-            continue
-        if size:
-            data[(impl, size)] = bm["real_time"]
-    return data, error_set
-
-
-def _build_error_aware_groups(impls, available_sizes, data, error_set):
-    """Build grouped bar data with error placeholders at max category height."""
-    cat_maxes = {}
-    for s in available_sizes:
-        vals = [data.get((i, s), 0) for i in impls]
-        cat_maxes[s] = max(vals) if vals else 0
-
-    groups = []
-    for impl in impls:
-        values = []
-        error_indices = []
-        for idx, s in enumerate(available_sizes):
-            if (impl, s) in error_set:
-                values.append(cat_maxes[s])
-                error_indices.append(idx)
-            else:
-                values.append(data.get((impl, s), 0))
-        group = {"name": impl, "values": values, "color": get_color(impl)}
-        if error_indices:
-            group["error_indices"] = error_indices
-        groups.append(group)
-    return groups
+_FUTURE_SPEC_IMPLS = [
+    ("dispenso", "dispenso::when_any"),
+    ("folly", "folly::collectAny"),
+]
+_FUTURE_KV_IMPLS = [
+    ("kv_no_cache", "no cache (recompute)"),
+    ("kv_std_shared_future", "std::shared_future"),
+    ("kv_folly", "folly::SharedPromise"),
+    ("kv_dispenso", "dispenso::Future"),
+]
 
 
 def build_future_charts(benchmarks, suite):
-    """Grouped bar chart by tree size for future benchmark."""
-    impl_map = {
-        "serial_tree": "serial",
-        "std_tree": "std::async",
-        "folly_tree": "folly::Future",
-        "dispenso_tree": "dispenso::Future",
-        "dispenso_tree_when_all": "dispenso::when_all",
-        "dispenso_taskset_tree": "dispenso::TaskSet",
-        "dispenso_taskset_tree_bulk": "dispenso::TaskSet (bulk)",
-    }
-    impl_order = [
-        "serial",
-        "std::async",
-        "folly::Future",
-        "dispenso::Future",
-        "dispenso::TaskSet",
-        "dispenso::TaskSet (bulk)",
-        "dispenso::when_all",
-    ]
-    sizes = ["Small", "Medium", "Large"]
+    """Charts for future_benchmark's two workloads.
 
-    data, error_set = _parse_future_benchmarks(benchmarks, impl_map, sizes)
+    Speculative search (BM_speculative_<impl><K>): time to the first of K
+    candidates, grouped by K, with the single-candidate serial run repeated
+    in each group as the reference.  A case with no result is left as a gap
+    (null), and a case that failed is drawn as a "cannot complete" bar, so
+    neither reads as a zero time.  KV-cache memoization (BM_kv_<impl>): one
+    bar per implementation.
+    """
+    spec = {}
+    spec_failed = set()
+    kv = {}
+    for bm in benchmarks:
+        if bm.get("run_type") != "iteration":
+            continue
+        clean = bm["name"].replace("BM_", "").replace("/real_time", "")
+        m = re.match(r"speculative_([a-z]+)(?:<(\d+)>)?$", clean)
+        if m:
+            if bm.get("error_occurred"):
+                spec_failed.add((m.group(1), m.group(2)))
+            else:
+                spec[(m.group(1), m.group(2))] = bm["real_time"]
+        elif clean.startswith("kv_") and not bm.get("error_occurred"):
+            kv[clean] = bm["real_time"]
 
-    impls = [
-        i
-        for i in impl_order
-        if any((i, s) in data or (i, s) in error_set for s in sizes)
-    ]
-    available_sizes = [
-        s for s in sizes if any((i, s) in data or (i, s) in error_set for i in impls)
-    ]
-
-    groups = _build_error_aware_groups(impls, available_sizes, data, error_set)
-
-    return [
-        {
-            "id": "future",
-            "suite": suite,
-            "type": "grouped_bar_v",
-            "title": "Future/Async Tree Build Benchmark",
-            "categories": available_sizes,
-            "groups": groups,
-            "yaxis_unit": "ns",
-            "xaxis": "Tree Size",
+    charts = []
+    ks = sorted(
+        {k for _, k in list(spec) + list(spec_failed) if k is not None}, key=int
+    )
+    if ks:
+        groups = []
+        serial = spec.get(("serial", None))
+        if serial is not None:
+            groups.append(
+                {
+                    "name": "serial (1 candidate)",
+                    "values": [serial] * len(ks),
+                    "color": get_color("serial"),
+                }
+            )
+        # A failed case needs a visible bar to carry its marker: the tallest
+        # measured bar in its category (the renderer leaves it out of zoom).
+        tallest = {
+            k: max((t for (_, kk), t in spec.items() if kk == k), default=None)
+            for k in ks
         }
+        overall = max(spec.values(), default=1)
+        for key, display in _FUTURE_SPEC_IMPLS:
+            if not any((key, k) in spec or (key, k) in spec_failed for k in ks):
+                continue
+            values = []
+            failed = []
+            for i, k in enumerate(ks):
+                if (key, k) in spec:
+                    values.append(spec[(key, k)])
+                elif (key, k) in spec_failed:
+                    values.append(tallest[k] or overall)
+                    failed.append(i)
+                else:
+                    values.append(None)
+            group = {"name": display, "values": values, "color": get_color(key)}
+            if failed:
+                group["error_indices"] = failed
+            groups.append(group)
+        charts.append(
+            {
+                "id": "future_speculative",
+                "suite": suite,
+                "type": "grouped_bar_v",
+                "title": "Speculative Search: Time to First Result",
+                "categories": [f"{k} candidates" for k in ks],
+                "groups": groups,
+                "yaxis_unit": "ns",
+                "xaxis": "Candidates launched",
+            }
+        )
+
+    items = [
+        {"name": display, "time_ns": kv[key], "color": get_color(key[3:])}
+        for key, display in _FUTURE_KV_IMPLS
+        if key in kv
     ]
+    if items:
+        charts.append(
+            {
+                "id": "future_kv",
+                "suite": suite,
+                "type": "bar_h_colored",
+                "title": "KV Cache Memoization (shared futures)",
+                "items": items,
+                "xaxis_unit": "ns",
+            }
+        )
+    return charts
+
+
+# tree_benchmark measures each tree workload with the same dispenso
+# programming models (see the comment at the top of tree_benchmark.cpp). Each
+# published benchmark maps to (chart, implementation); a tree benchmark not
+# listed here stops generation, so a new one is classified deliberately.
+_TREE_PI = "dispenso::parallel_invoke"
+_TREE_TS = "dispenso::TaskSet (inline)"
+_TREE_PF = "dispenso::parallel_for (frontier)"
+_TREE_SERIES = {
+    "BM_serial_tree": ("build", "serial"),
+    "BM_tbb_tree": ("build", "TBB"),
+    "BM_folly_tree": ("build", "folly"),
+    "BM_dispenso_taskset_tree_parallel_invoke": ("build", _TREE_PI),
+    "BM_dispenso_taskset_tree_inline": ("build", _TREE_TS),
+    "BM_dispenso_parfor_tree": ("build", _TREE_PF),
+    "BM_serial_tree_work": ("work", "serial"),
+    "BM_tbb_tree_work": ("work", "TBB"),
+    "BM_dispenso_taskset_tree_parallel_invoke_work": ("work", _TREE_PI),
+    "BM_dispenso_taskset_tree_inline_work": ("work", _TREE_TS),
+    "BM_dispenso_parfor_tree_work": ("work", _TREE_PF),
+    "BM_kdtree_serial": ("kdtree", "serial"),
+    "BM_kdtree_tbb": ("kdtree", "TBB"),
+    "BM_kdtree_dispenso_parallel_invoke": ("kdtree", _TREE_PI),
+    "BM_kdtree_dispenso_taskset_inline": ("kdtree", _TREE_TS),
+    "BM_4ary_serial": ("4ary", "serial"),
+    "BM_4ary_tbb": ("4ary", "TBB"),
+    "BM_4ary_dispenso_parallel_invoke": ("4ary", _TREE_PI),
+    "BM_4ary_dispenso_manual_inline": ("4ary", _TREE_TS),
+}
+_TREE_CHARTS = [
+    # (chart, title, {template arguments: category})
+    (
+        "build",
+        "Binary Tree Build",
+        {"kSmallSize": "8K nodes", "kLargeSize": "512K nodes"},
+    ),
+    (
+        "work",
+        "Binary Tree Build with Per-Node Work (64K nodes)",
+        {"kMediumSize, kLightWork": "light work", "kMediumSize, kHeavyWork": "heavy work"},
+    ),
+    ("kdtree", "KD-Tree Partition (1M points)", {None: "1M points"}),
+    ("4ary", "4-ary Tree with Heavy Work (64K leaves)", {None: "64K leaves"}),
+]
+_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_PI, _TREE_TS, _TREE_PF]
+_TREE_COLORS = {
+    "serial": get_color("serial"),
+    "TBB": get_color("tbb"),
+    "folly": get_color("folly"),
+    _TREE_PI: "#2ecc71",  # green, as dispenso elsewhere
+    _TREE_TS: "#1e8449",  # dark green
+    _TREE_PF: "#00bcd4",  # cyan
+}
+
+
+def build_tree_charts(benchmarks, suite):
+    """One grouped bar chart per tree workload, implementations as groups."""
+    data = {}
+    for bm in benchmarks:
+        if bm.get("run_type") != "iteration" or bm.get("error_occurred"):
+            continue
+        name = bm["name"].replace("/real_time", "")
+        m = re.match(r"([^<]+)(?:<(.+)>)?$", name)
+        function, args = m.group(1), m.group(2)
+        if function not in _TREE_SERIES:
+            raise SystemExit(
+                f"tree: {function} is not in _TREE_SERIES; publish it there or "
+                "name it with the _reference suffix"
+            )
+        chart, impl = _TREE_SERIES[function]
+        data[(chart, args, impl)] = bm["real_time"]
+
+    charts = []
+    for chart, title, categories in _TREE_CHARTS:
+        groups = []
+        for impl in _TREE_IMPL_ORDER:
+            values = [data.get((chart, args, impl)) for args in categories]
+            if any(v is not None for v in values):
+                groups.append({"name": impl, "values": values, "color": _TREE_COLORS[impl]})
+        if groups:
+            charts.append(
+                {
+                    "id": f"tree_{chart}",
+                    "suite": suite,
+                    "type": "grouped_bar_h",
+                    "title": title,
+                    "categories": list(categories.values()),
+                    "groups": groups,
+                    "xaxis_unit": "ns",
+                    "log_scale": True,
+                }
+            )
+    return charts
 
 
 def build_graph_charts(benchmarks, suite):
@@ -611,8 +800,8 @@ def _build_grouped_bar_chart(chart_id, suite, title, categories, mutexes, data, 
     """Build a grouped horizontal bar chart config for a set of mutexes."""
     groups = []
     for mutex in mutexes:
-        values = [data.get(key_fn(mutex, cat), 0) for cat in categories]
-        if any(v > 0 for v in values):
+        values = [data.get(key_fn(mutex, cat)) for cat in categories]
+        if any(v is not None and v > 0 for v in values):
             groups.append({"name": mutex, "values": values, "color": get_color(mutex)})
     if not groups:
         return None
@@ -729,7 +918,7 @@ def build_once_function_charts(benchmarks, suite):
             continue
         groups = []
         for ft in func_types:
-            values = [data.get((op, ft, s), 0) for s in sizes]
+            values = [data.get((op, ft, s)) for s in sizes]
             groups.append(
                 {
                     "name": ft,
@@ -751,15 +940,20 @@ def build_once_function_charts(benchmarks, suite):
     return charts
 
 
-_ALLOC_PREFIXES = [
-    ("mallocfree_threaded", "malloc/free", 19),
-    ("mallocfree", "malloc/free", 10),
-    ("nl_pool_allocator_arena", "NoLock Arena", 23),
-    ("nl_pool_allocator", "NoLock", 17),
-    ("pool_allocator_arena", "Arena", 20),
-    ("pool_allocator_threaded", "PoolAllocator", 23),
-    ("pool_allocator", "PoolAllocator", 14),
-]
+# Benchmark family (name before the template arguments) -> allocator label.
+# The malloc/free families now carry a _baseline suffix; the bare names
+# are kept so older result files still parse.
+_ALLOC_FAMILIES = {
+    "mallocfree_baseline": "malloc/free",
+    "mallocfree_threaded_baseline": "malloc/free",
+    "mallocfree": "malloc/free",
+    "mallocfree_threaded": "malloc/free",
+    "nl_pool_allocator_arena": "NoLock Arena",
+    "nl_pool_allocator": "NoLock",
+    "pool_allocator_arena": "Arena",
+    "pool_allocator_threaded": "PoolAllocator",
+    "pool_allocator": "PoolAllocator",
+}
 
 
 def _parse_pool_allocator_benchmarks(benchmarks):
@@ -769,31 +963,15 @@ def _parse_pool_allocator_benchmarks(benchmarks):
         if bm.get("run_type") != "iteration":
             continue
         clean = bm["name"].replace("BM_", "").replace("/real_time", "")
-        at = None
-        rest = ""
-        for prefix, alloc_type, prefix_len in _ALLOC_PREFIXES:
-            if clean.startswith(prefix):
-                at = alloc_type
-                rest = clean[prefix_len:]
-                break
-        if at is None:
+        # family<size[,threads]>[/iters]
+        m = re.match(r"([a-z_]+)<([^>]*)>(?:/(\d+))?$", clean)
+        if not m or m.group(1) not in _ALLOC_FAMILIES:
             continue
-
-        size = "unknown"
-        threads = 1
-        iters = 0
-        if "<" in rest:
-            params, iters_str = rest.split(">")
-            params = params.lstrip("<")
-            if "," in params:
-                size, threads = params.split(",")
-                threads = int(threads)
-            else:
-                size = params
-            if "/" in iters_str:
-                iters = int(iters_str.lstrip("/"))
-        elif "/" in rest:
-            iters = int(rest.lstrip("/"))
+        at = _ALLOC_FAMILIES[m.group(1)]
+        params = [p.strip() for p in m.group(2).split(",")]
+        size = params[0]
+        threads = int(params[1]) if len(params) > 1 else 1
+        iters = int(m.group(3)) if m.group(3) else 0
         data[(at, size, threads, iters)] = bm["real_time"]
     return data
 
@@ -827,7 +1005,7 @@ def _build_pool_allocator_chart(data, suite, tc):
     groups = []
     for at in alloc_types:
         values = [
-            data.get((at, size, tc, it), 0)
+            data.get((at, size, tc, it))
             for size in _PA_SIZE_ORDER
             for it in iters_list
         ]
@@ -981,8 +1159,8 @@ def build_timed_task_charts(benchmarks, suite):
                 values.append(match[0]["mean_us"])
                 errors.append(match[0]["stddev_us"])
             else:
-                values.append(0)
-                errors.append(0)
+                values.append(None)
+                errors.append(None)
         groups.append(
             {
                 "name": lib,
@@ -1048,22 +1226,198 @@ def build_pipeline_charts(benchmarks, suite):
     ]
 
 
-def _parse_generic_line_benchmarks(benchmarks):
+# idle_pool's scenarios, in chart order: (benchmark suffix, chart title for a
+# worksize, whether wall time means anything). very_idle's wall time is its
+# fixed 100 ms sleep, so only its CPU is charted.
+_IDLE_SCENARIOS = [
+    ("mostly_idle", "Chain of {} Tasks, One Runnable at a Time", True),
+    ("periodic_burst", "Burst After 5 ms Idle (1M-Element Dot Product)", True),
+    ("very_idle", "CPU Used Across a 100 ms Idle Period", False),
+]
+# Counters the benchmark records with getrusage(RUSAGE_SELF): the whole
+# process's user and system CPU seconds over a repetition. POSIX only.
+_RUSAGE_COUNTERS = ("\t0 User", "\t1 System")
+
+
+def _process_cpu_ns(bm):
+    """Process CPU per iteration in ns from the rusage counters, or None.
+
+    google-benchmark's own cpu_time covers only the thread running the
+    benchmark loop, so it misses everything the pool's workers do -- which is
+    what idle_pool measures.
+    """
+    if not all(k in bm for k in _RUSAGE_COUNTERS) or not bm.get("iterations"):
+        return None
+    return sum(bm[k] for k in _RUSAGE_COUNTERS) * 1e9 / bm["iterations"]
+
+
+def build_idle_pool_charts(benchmarks, suite):
+    """One chart per idle_pool scenario and worksize: wall time and process CPU.
+
+    Benchmarks are named BM_<lib>_<scenario>/<threads>[/<worksize>]. The pool
+    is meant to be both responsive and cheap while idle, so each library gets
+    a solid wall-time line and a dotted line for the CPU the whole process
+    used per iteration. Platforms without the rusage counters get no CPU line.
+    """
+    wall = defaultdict(lambda: defaultdict(list))  # (scenario, ws) -> lib -> points
+    cpu = defaultdict(lambda: defaultdict(list))
+    for bm in benchmarks:
+        if bm.get("run_type") != "iteration" or bm.get("error_occurred"):
+            continue
+        parsed = parse_benchmark_name(bm["name"].replace("BM_", ""))
+        threads = parsed.get("threads")
+        for scenario, _, _ in _IDLE_SCENARIOS:
+            if parsed["library"].endswith("_" + scenario):
+                lib = parsed["library"][: -len(scenario) - 1]
+                break
+        else:
+            raise SystemExit(f"idle_pool: unknown scenario in {bm['name']}")
+        if threads is None:
+            continue
+        key = (scenario, parsed["worksize"])
+        wall[key][lib].append((threads, bm["real_time"]))
+        process_cpu = _process_cpu_ns(bm)
+        if process_cpu is not None:
+            cpu[key][lib].append((threads, process_cpu))
+
+    charts = []
+    for scenario, title_fmt, show_wall in _IDLE_SCENARIOS:
+        sizes = sorted(
+            {ws for (sc, ws) in wall if sc == scenario},
+            key=lambda ws: int(ws) if ws.isdigit() else 0,
+        )
+        for ws in sizes:
+            key = (scenario, ws)
+            traces = []
+            for lib in sorted(wall[key], key=_lib_sort_key):
+                series = [(lib, wall[key][lib], "solid")] if show_wall else []
+                if cpu[key].get(lib):
+                    name = f"{lib} (process CPU)" if show_wall else lib
+                    series.append((name, cpu[key][lib], "dot" if show_wall else "solid"))
+                for name, points, dash in series:
+                    points = sorted(points)
+                    traces.append(
+                        {
+                            "name": name,
+                            "x": [p[0] for p in points],
+                            "y": [p[1] for p in points],
+                            "color": get_color(lib),
+                            "dash": dash,
+                        }
+                    )
+            if not traces:
+                continue
+            label = _format_worksize(ws) if ws != "default" else ""
+            charts.append(
+                {
+                    "id": f"{suite}_{scenario}_{ws}",
+                    "suite": suite,
+                    "type": "line",
+                    "title": f"Idle Pool - {title_fmt.format(label)}",
+                    "traces": traces,
+                    "xaxis": "Threads",
+                    "yaxis_unit": "ns",
+                }
+            )
+    return charts
+
+
+_MANDELBROT_REGIONS = {"Region::kFullSet": "Full Set", "Region::kBoundary": "Seahorse Valley"}
+# Displayed library names. dispenso's only case uses kAdaptive chunking, the
+# method for this deliberately uneven workload.
+_MANDELBROT_LIBS = {"dispenso_auto": "dispenso", "omp_guided": "omp", "tbb": "tbb"}
+
+
+def build_mandelbrot_charts(benchmarks, suite):
+    """One thread-scaling chart per viewport and image size.
+
+    Parallel cases are named BM_<lib><Region::kX>/<threads>/<dim> and serial
+    ones BM_serial<Region::kX, kMediumDim>, which is drawn as the baseline on
+    that size's chart.
+    """
+    points = defaultdict(lambda: defaultdict(list))  # (region, dim) -> lib -> points
+    serial = {}
+    for bm in benchmarks:
+        if bm.get("run_type") != "iteration" or bm.get("error_occurred"):
+            continue
+        name = bm["name"].replace("/real_time", "")
+        m = re.match(r"BM_serial<(Region::\w+), (\w+)>$", name)
+        if m:
+            serial[(m.group(1), m.group(2))] = bm["real_time"]
+            continue
+        m = re.match(r"BM_(\w+)<(Region::\w+)>/(\d+)/(\d+)$", name)
+        if not m or m.group(1) not in _MANDELBROT_LIBS:
+            raise SystemExit(f"mandelbrot: cannot chart {bm['name']}")
+        lib = _MANDELBROT_LIBS[m.group(1)]
+        points[(m.group(2), m.group(4))][lib].append((int(m.group(3)), bm["real_time"]))
+
+    # The serial cases name their size symbolically; match by rank, as
+    # _resolve_serial_sizes does for the other suites.
+    dims = sorted({dim for (_, dim) in points}, key=int)
+    symbolic = {"kMediumDim": dims[0] if dims else None}
+    if len(dims) > 1:
+        symbolic["kLargeDim"] = dims[1]
+
+    charts = []
+    for region, region_label in _MANDELBROT_REGIONS.items():
+        for dim in dims:
+            by_lib = points.get((region, dim))
+            if not by_lib:
+                continue
+            threads = {t for pts in by_lib.values() for t, _ in pts}
+            traces = []
+            for sym, value in serial.items():
+                if sym[0] == region and symbolic.get(sym[1]) == dim:
+                    traces.append(_serial_baseline_trace({dim: value}, dim, threads))
+            for lib in sorted(by_lib, key=_lib_sort_key):
+                pts = sorted(by_lib[lib])
+                traces.append(
+                    {
+                        "name": lib,
+                        "x": [p[0] for p in pts],
+                        "y": [p[1] for p in pts],
+                        "color": get_color(lib),
+                    }
+                )
+            charts.append(
+                {
+                    "id": f"{suite}_{region.split('::k')[1].lower()}_{dim}",
+                    "suite": suite,
+                    "type": "line",
+                    "title": f"Mandelbrot - {region_label}, {dim}x{dim} Pixels",
+                    "traces": traces,
+                    "xaxis": "Threads",
+                    "yaxis_unit": "ns",
+                }
+            )
+    return charts
+
+
+# Suites named lib<worksize>/threads; see parse_benchmark_name.
+_TEMPLATED_THREAD_SUITES = {"spmm"}
+
+
+def _parse_generic_line_benchmarks(benchmarks, templated_threads=False):
     """Parse benchmarks into thread-scaling data and error tracking.
 
-    Returns (grouped, errored, grouped_cpu) where:
+    Returns (grouped, errored, serial_points) where:
     - grouped: {worksize: {(lib, threads): real_time}}
     - errored: {worksize: set of libs with error_occurred}
-    - grouped_cpu: {worksize: {(lib, threads): cpu_time}}
+    - serial_points: {worksize: real_time} serial baselines
     """
     grouped = defaultdict(dict)
-    grouped_cpu = defaultdict(dict)
     errored = defaultdict(set)
+    serial_points = {}
 
     for bm in benchmarks:
         if bm.get("run_type") != "iteration":
             continue
-        parsed = parse_benchmark_name(bm["name"].replace("BM_", ""))
+        serial_key = _serial_baseline_key(bm["name"])
+        if serial_key is not None:
+            if not bm.get("error_occurred"):
+                serial_points[serial_key] = bm["real_time"]
+            continue
+        parsed = parse_benchmark_name(bm["name"].replace("BM_", ""), templated_threads)
         lib = parsed["library"]
         threads = parsed.get("threads")
         ws = parsed.get("worksize")
@@ -1072,9 +1426,9 @@ def _parse_generic_line_benchmarks(benchmarks):
                 errored[ws].add(lib)
                 continue
             grouped[ws][(lib, threads)] = bm["real_time"]
-            grouped_cpu[ws][(lib, threads)] = bm.get("cpu_time", bm["real_time"])
 
-    return grouped, errored, grouped_cpu
+    serial_points = _resolve_serial_sizes(serial_points, grouped)
+    return grouped, errored, serial_points
 
 
 def _skipped_libs_list(errored_libs, valid_libs):
@@ -1087,18 +1441,21 @@ def _skipped_libs_list(errored_libs, valid_libs):
 
 def build_generic_line_charts(benchmarks, suite):
     """Generic line charts for suites with thread/worksize structure."""
-    grouped, errored, grouped_cpu = _parse_generic_line_benchmarks(benchmarks)
+    grouped, errored, serial_points = _parse_generic_line_benchmarks(
+        benchmarks, suite in _TEMPLATED_THREAD_SUITES
+    )
 
     charts = []
     for ws in sorted(grouped.keys(), key=lambda x: int(x) if x.isdigit() else 0):
         by_lib = defaultdict(list)
         for (lib, threads), t in grouped[ws].items():
             by_lib[lib].append((threads, t))
-        by_lib_cpu = defaultdict(list)
-        for (lib, threads), t in grouped_cpu.get(ws, {}).items():
-            by_lib_cpu[lib].append((threads, t))
 
         traces = []
+        thread_set = {threads for (_, threads) in grouped[ws]}
+        baseline = _serial_baseline_trace(serial_points, ws, thread_set)
+        if baseline:
+            traces.append(baseline)
         for lib in sorted(by_lib.keys(), key=_lib_sort_key):
             points = sorted(by_lib[lib])
             trace = {
@@ -1111,31 +1468,18 @@ def build_generic_line_charts(benchmarks, suite):
                 trace["dash"] = "dash"
             traces.append(trace)
 
-            # idle_pool is dual-objective: low burst latency (real_time) AND low
-            # CPU spent staying responsive. Show cpu_time as a dotted companion so
-            # the latency-vs-CPU tradeoff (e.g. a runtime that wins wall time by
-            # spinning/burning cores) is visible rather than hidden.
-            if suite == "idle_pool" and lib in by_lib_cpu:
-                cpu_points = sorted(by_lib_cpu[lib])
-                traces.append(
-                    {
-                        "name": f"{lib} (CPU)",
-                        "x": [p[0] for p in cpu_points],
-                        "y": [p[1] for p in cpu_points],
-                        "color": get_color(lib),
-                        "dash": "dot",
-                    }
-                )
-
-        label = _format_worksize(ws)
-        suite_display = suite.replace("_", " ").title()
+        suite_display = "SpMM" if suite == "spmm" else suite.replace("_", " ").title()
+        if ws == "default":
+            title = suite_display
+        elif ws in _SYMBOLIC_WORKSIZE_LABELS:
+            title = f"{suite_display} - {_SYMBOLIC_WORKSIZE_LABELS[ws]}"
+        else:
+            title = f"{suite_display} - {_format_worksize(ws)} Elements"
         chart_cfg = {
             "id": f"{suite}_{ws}",
             "suite": suite,
             "type": "line",
-            "title": suite_display
-            if ws == "default"
-            else f"{suite_display} - {label} Elements",
+            "title": title,
             "traces": traces,
             "xaxis": "Threads",
             "yaxis_unit": "ns",
@@ -1244,6 +1588,14 @@ def build_charts_for_suite(benchmarks, suite):
         return build_future_charts(benchmarks, suite)
     if suite in ("graph", "graph_scene"):
         return build_graph_charts(benchmarks, suite)
+    if suite == "tree":
+        return build_tree_charts(benchmarks, suite)
+    if suite in _TEMPLATED_THREAD_SUITES:
+        return build_generic_line_charts(benchmarks, suite)
+    if suite == "idle_pool":
+        return build_idle_pool_charts(benchmarks, suite)
+    if suite == "mandelbrot":
+        return build_mandelbrot_charts(benchmarks, suite)
     if suite == "rw_lock":
         return build_rw_lock_charts(benchmarks, suite)
     if suite == "once_function":
@@ -1400,6 +1752,21 @@ function autoUnit(maxNs) {{
   return {{ scale: 1, label: 'ns' }};
 }}
 
+// A time in ns as text in its own unit, e.g. 1500000 -> "1.5 ms".
+function timeLabel(ns) {{
+  const u = autoUnit(ns);
+  return +(ns / u.scale).toPrecision(3) + ' ' + u.label;
+}}
+
+// Log time axis in ns with a labelled tick at each power of ten.
+function logTimeAxis(values) {{
+  const lo = Math.floor(Math.log10(Math.min(...values)));
+  const hi = Math.ceil(Math.log10(Math.max(...values)));
+  const tickvals = [];
+  for (let e = lo; e <= hi; e++) tickvals.push(Math.pow(10, e));
+  return {{ type: 'log', tickvals, ticktext: tickvals.map(timeLabel) }};
+}}
+
 // ─── Theme ─────────────────────────────────────────────────────
 function themeLayout() {{
   const dark = currentTheme === 'dark';
@@ -1416,8 +1783,9 @@ function themeLayout() {{
 
 const plotlyConfig = {{ responsive: true, scrollZoom: true, displayModeBar: true, modeBarButtonsToRemove: ['lasso2d','select2d'], displaylogo: false }};
 
-// Pin the time axis lower bound to zero on any zoom/pan.
-// Preserves the zoom span so repeated zoom in/out doesn't drift.
+// Keep the time axis from going below zero on a zoom or pan. Only a range
+// that starts below zero is moved, keeping its span so scrolling and panning
+// past zero don't drift; a range the user selected above zero is left as is.
 function pinZeroAxis(chartId, axis) {{
   const el = document.getElementById('chart-' + chartId);
   if (!el) return;
@@ -1426,8 +1794,7 @@ function pinZeroAxis(chartId, axis) {{
     if (pinning) return;
     const key0 = axis + '.range[0]';
     const key1 = axis + '.range[1]';
-    // Check if the lower bound moved away from zero
-    if (key0 in ed && ed[key0] !== 0) {{
+    if (key0 in ed && ed[key0] < 0) {{
       const lo = ed[key0];
       const hi = key1 in ed ? ed[key1] : el.layout[axis].range[1];
       const span = hi - lo;  // preserve intended zoom level
@@ -1438,30 +1805,40 @@ function pinZeroAxis(chartId, axis) {{
 }}
 
 // ─── Renderers ─────────────────────────────────────────────────
+// A horizontal legend at the bottom of the figure, under the axis title. Above
+// the plot, a legend that wraps to a second row grows up into the chart title
+// and covers it. Positioned against the whole figure ('container') rather than
+// the plot area, so its distance from the axis title doesn't vary with chart
+// height; LEGEND_BELOW_MARGIN leaves room for two rows of entries.
+const LEGEND_BELOW_MARGIN = 110;
+// Max/min time ratio above which a line chart uses a log time axis.
+const LOG_SPREAD = 30;
+function legendBelow(tl) {{
+  return {{ ...tl.legend, orientation: 'h', xanchor: 'center', x: 0.5,
+            yref: 'container', yanchor: 'bottom', y: 0.01 }};
+}}
+
 function renderLine(cfg) {{
   const allY = cfg.traces.flatMap(t => t.baseline ? [] : t.y);  // exclude serial baseline
   const maxY = allY.length > 0 ? Math.max(...allY) : 1;
   const u = autoUnit(maxY);
-  const scaledAll = allY.map(v => v / u.scale);
 
-  // Auto-zoom: compare per-trace medians to detect when one trace dominates
-  const traceMedians = cfg.traces.filter(t => !t.baseline).map(t => {{
-    const sv = [...t.y].filter(v => v > 0).sort((a,b) => a - b);
-    return sv.length > 0 ? sv[Math.floor(sv.length / 2)] / u.scale : 0;
-  }}).filter(v => v > 0).sort((a,b) => a - b);
-  const maxTraceMedian = traceMedians.length > 0 ? traceMedians[traceMedians.length - 1] : 1;
-  const minTraceMedian = traceMedians.length > 0 ? traceMedians[0] : 1;
-  const autoZoom = !cfg.no_auto_zoom && traceMedians.length >= 2 && maxTraceMedian / minTraceMedian > 5;
-  // Zoom to show the competitive traces: 3x the second-highest trace median
-  const secondMax = traceMedians.length >= 2 ? traceMedians[traceMedians.length - 2] : maxTraceMedian;
-  const zoomMax = secondMax * 3;
+  // When the times on a chart span more than LOG_SPREAD, a linear axis either
+  // squashes the fast lines against zero or has to clip the slow ones off the
+  // top (as an earlier auto-zoom did, hiding TBB entirely in summing_for 1K).
+  // Use a log axis instead, which keeps every line visible and readable.
+  const positive = cfg.traces.flatMap(t => t.y).filter(v => v > 0);
+  const useLog = positive.length > 0 && Math.max(...positive) / Math.min(...positive) > LOG_SPREAD;
 
+  // A log axis is in ns with its own tick labels; hover text names each point's unit.
   const traces = cfg.traces.map(t => ({{
-    x: t.x, y: t.y.map(v => v / u.scale), name: t.name,
+    x: t.x, y: useLog ? t.y : t.y.map(v => v / u.scale), name: t.name,
     type: 'scatter', mode: t.baseline ? 'lines' : 'lines+markers',
     line: {{ color: t.color, width: t.baseline ? 1.5 : 2.5, dash: t.dash || 'solid' }},
     marker: {{ size: t.baseline ? 0 : 5 }},
-    hovertemplate: '%{{x}} threads: %{{y:.4g}} ' + u.label + '<extra>%{{fullData.name}}</extra>',
+    ...(useLog
+      ? {{ text: t.y.map(timeLabel), hovertemplate: '%{{x}} threads: %{{text}}<extra>%{{fullData.name}}</extra>' }}
+      : {{ hovertemplate: '%{{x}} threads: %{{y:.4g}} ' + u.label + '<extra>%{{fullData.name}}</extra>' }}),
   }}));
 
   // Add invisible legend entries for skipped (cannot-complete) libraries
@@ -1477,28 +1854,24 @@ function renderLine(cfg) {{
   }}
 
   const tl = themeLayout();
-  // Add text annotation when libraries are skipped
-  const annotations = [];
+  // Name libraries that could not complete in a line under the title.
+  let title = cfg.title;
   if (skipped.length > 0) {{
     const names = skipped.map(s => s.name).join(', ');
-    annotations.push({{
-      text: names + ': cannot complete (out of memory)',
-      xref: 'paper', yref: 'paper', x: 0.5, y: -0.12,
-      showarrow: false,
-      font: {{ size: 11, color: skipped.length === 1 ? skipped[0].color : '#e74c3c' }},
-    }});
+    const color = skipped.length === 1 ? skipped[0].color : '#e74c3c';
+    title += `<br><span style="font-size:11px;color:${{color}}">${{names}}: cannot complete (out of memory)</span>`;
   }}
   const layout = {{
-    ...tl, title: {{ text: cfg.title + (autoZoom ? ' (auto-zoomed, double-click to reset)' : ''), font: {{ size: 14 }} }},
+    ...tl, title: {{ text: title, font: {{ size: 14 }} }},
     xaxis: {{ ...tl.xaxis, title: cfg.xaxis || 'Threads', fixedrange: true }},
-    yaxis: {{ ...tl.yaxis, title: 'Time (' + u.label + ')', rangemode: 'tozero',
-              ...(autoZoom ? {{ range: [0, zoomMax] }} : {{}}) }},
-    legend: {{ ...tl.legend, orientation: 'h', yanchor: 'bottom', y: 1.02, xanchor: 'right', x: 1 }},
-    margin: {{ l: 60, r: 20, t: 50, b: skipped.length > 0 ? 70 : 50 }}, hovermode: 'x unified',
-    ...(annotations.length > 0 ? {{ annotations }} : {{}}),
+    yaxis: {{ ...tl.yaxis, ...(useLog
+      ? {{ title: 'Time - log scale', ...logTimeAxis(positive) }}
+      : {{ title: 'Time (' + u.label + ')', rangemode: 'tozero' }}) }},
+    legend: legendBelow(tl),
+    margin: {{ l: 60, r: 20, t: skipped.length > 0 ? 70 : 50, b: LEGEND_BELOW_MARGIN }}, hovermode: 'x unified',
   }};
   Plotly.newPlot('chart-' + cfg.id, traces, layout, plotlyConfig);
-  pinZeroAxis(cfg.id, 'yaxis');
+  if (!useLog) pinZeroAxis(cfg.id, 'yaxis');
 }}
 
 function renderGroupedBarH(cfg) {{
@@ -1510,7 +1883,7 @@ function renderGroupedBarH(cfg) {{
   const cats = [...cfg.categories].reverse();
   const traces = cfg.groups.map(g => ({{
     type: 'bar', orientation: 'h', name: g.name,
-    y: cats, x: [...g.values].reverse().map(v => useLog ? v : v / u.scale),
+    y: cats, x: [...g.values].reverse().map(v => v == null || useLog ? v : v / u.scale),
     marker: {{ color: g.color, opacity: 0.85 }},
     hovertemplate: useLog
       ? '%{{y}}: %{{x:.4g}} ns<extra>%{{fullData.name}}</extra>'
@@ -1525,8 +1898,8 @@ function renderGroupedBarH(cfg) {{
     xaxis: {{ ...tl.xaxis, title: useLog ? 'Time (ns) - log scale' : 'Time (' + u.label + ')',
               type: useLog ? 'log' : 'linear' }},
     yaxis: {{ ...tl.yaxis, automargin: true, fixedrange: true }},
-    legend: {{ ...tl.legend, orientation: 'h', yanchor: 'bottom', y: 1.02, xanchor: 'right', x: 1 }},
-    margin: {{ l: 180, r: 20, t: 60, b: 50 }},
+    legend: legendBelow(tl),
+    margin: {{ l: 180, r: 20, t: 60, b: LEGEND_BELOW_MARGIN }},
   }}, plotlyConfig);
   if (!useLog) pinZeroAxis(cfg.id, 'xaxis');
 }}
@@ -1571,7 +1944,7 @@ function renderGroupedBarV(cfg) {{
 
     return {{
       type: 'bar', name: g.name,
-      x: cfg.categories, y: g.values.map(v => v / u.scale),
+      x: cfg.categories, y: g.values.map(v => v == null ? null : v / u.scale),
       marker: {{ color: colors, opacity: 0.85, ...(patterns ? {{ pattern: patterns }} : {{}}) }},
       customdata, hovertemplate,
       // Text label inside error bars
@@ -1648,7 +2021,7 @@ function renderGroupedBarHError(cfg) {{
     const vals = [...g.values].reverse();
     const errs = [...g.errors].reverse();
     // Clamp lower error bars so they don't go below zero (scheduling error can't be negative)
-    const errMinus = vals.map((v, i) => Math.min(errs[i], v));
+    const errMinus = vals.map((v, i) => v == null ? null : Math.min(errs[i], v));
     return {{
       type: 'bar', orientation: 'h', name: g.name,
       y: cats, x: vals,
@@ -1680,8 +2053,8 @@ function renderChart(cfg) {{
 }}
 
 // ─── Platform switching ────────────────────────────────────────
-// Comparison-library versions. These vary by platform -- Buck-built columns
-// carry noticeably older TBB/Taskflow than the CMake ones -- so a reader
+// Comparison-library versions. These vary by platform -- some platforms'
+// columns were built against noticeably older TBB/Taskflow -- so a reader
 // comparing dispenso against TBB across platforms needs to see them.
 const DEP_LABELS = {{
   tbb: 'TBB', taskflow: 'Taskflow', folly: 'folly',
@@ -1805,6 +2178,64 @@ switchPlatform(0);
 # ─── Main ───────────────────────────────────────────────────────────────────
 
 
+# A benchmark whose function name ends in _reference is kept for development
+# comparisons -- a deliberately weaker choice, say, run to show what the
+# recommended one gains -- and is never published. The suffix ends the
+# function name, before any template or argument part: BM_x_reference,
+# BM_x_reference<...>, BM_x_reference/8.
+_REFERENCE_RE = re.compile(r"^BM_\w*_reference(?=$|[</])")
+
+
+# tree_benchmark variants that were renamed with the _reference suffix after
+# the committed results were recorded. Remove these when the results are next
+# refreshed; main() stops generation once tree results no longer contain them.
+_UNPUBLISHED_BEFORE_RENAME = {
+    "BM_dispenso_tree_naive",
+    "BM_dispenso_taskset_tree_hybrid_work",
+    "BM_kdtree_dispenso_taskset_bulk",
+    "BM_4ary_dispenso_bulk",
+}
+
+# Benchmark functions seen in tree results, across all inputs.
+_tree_functions_seen = set()
+
+
+def benchmark_function(benchmark):
+    """The benchmark's function name, without template or argument parts."""
+    name = benchmark.get("run_name") or benchmark["name"]
+    return re.split(r"[</]", name, maxsplit=1)[0]
+
+
+def is_unpublished(benchmark):
+    """True for a result row of a development-only (_reference) benchmark."""
+    name = benchmark.get("run_name") or benchmark["name"]
+    return (
+        bool(_REFERENCE_RE.match(name))
+        or benchmark_function(benchmark) in _UNPUBLISHED_BEFORE_RENAME
+    )
+
+
+_NS_PER_UNIT = {"ns": 1, "us": 1e3, "ms": 1e6, "s": 1e9}
+
+
+def in_nanoseconds(benchmark):
+    """Return the row with real_time and cpu_time converted to ns.
+
+    google-benchmark reports times in each benchmark's own Unit() (idle_pool,
+    nested_pool and simple_pool use microseconds); every chart builder and
+    the page's renderers assume ns.
+    """
+    unit = benchmark.get("time_unit", "ns")
+    if unit == "ns":
+        return benchmark
+    scale = _NS_PER_UNIT[unit]
+    row = dict(benchmark, time_unit="ns")
+    for key in ("real_time", "cpu_time"):
+        if row.get(key) is not None:  # errored rows may carry null times
+            row[key] *= scale
+    return row
+
+
 def load_platform(json_path):
     """Load a JSON file and build chart configs."""
     with open(json_path) as f:
@@ -1820,7 +2251,7 @@ def load_platform(json_path):
         machine["cpu_model"] = (
             f"{device} ({soc})" if device and soc else (device or soc or "Unknown")
         )
-    # The Buck runner reports cpu_count where the CMake runner reports
+    # The Meta-internal (Buck) runner reports cpu_count where the CMake runner reports
     # cpu_cores; backfill so the label and the info card agree across platforms.
     if not machine.get("cpu_cores"):
         machine["cpu_cores"] = machine.get("cpu_count")
@@ -1831,7 +2262,12 @@ def load_platform(json_path):
         if not result.get("success") or "data" not in result:
             continue
         suite = result["name"].replace(".exe", "").replace("_benchmark", "")
-        benchmarks = select_representative_rows(result["data"].get("benchmarks", []))
+        rows = result["data"].get("benchmarks", [])
+        if suite == "tree":
+            _tree_functions_seen.update(benchmark_function(bm) for bm in rows)
+        benchmarks = select_representative_rows(
+            [in_nanoseconds(bm) for bm in rows if not is_unpublished(bm)]
+        )
         charts.extend(build_charts_for_suite(benchmarks, suite))
 
     return {
@@ -1862,6 +2298,12 @@ def main():
         platforms.append(load_platform(path))
         print(
             f"  Platform: {platforms[-1]['label']}, Charts: {len(platforms[-1]['charts'])}"
+        )
+
+    if _tree_functions_seen and not _tree_functions_seen & _UNPUBLISHED_BEFORE_RENAME:
+        raise SystemExit(
+            "tree results no longer contain the pre-rename benchmarks; delete "
+            "_UNPUBLISHED_BEFORE_RENAME, _tree_functions_seen and this check"
         )
 
     generate_html(platforms, args.output)
