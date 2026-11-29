@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -20,9 +21,11 @@
 #include <utility>
 #include <vector>
 
+#include <dispenso/coroutine/future_awaitable.h>
 #include <dispenso/coroutine/schedule.h>
 #include <dispenso/coroutine/sync_wait.h>
 #include <dispenso/coroutine/task.h>
+#include <dispenso/future.h>
 
 namespace {
 
@@ -122,6 +125,19 @@ nestedSchedule(dispenso::ThreadPool& pool, std::thread::id& first, std::thread::
 Task<int> loadedTask(dispenso::ThreadPool& pool, int v) {
   co_await dispenso::schedule_on(pool);
   co_return v + 1;
+}
+
+Task<int> awaitFuture(dispenso::Future<int> future) {
+  co_return co_await future;
+}
+
+Task<int> awaitReadyFutureRvalue() {
+  co_return co_await dispenso::make_ready_future(6);
+}
+
+Task<void> awaitVoidFuture(dispenso::Future<void> future) {
+  co_await future;
+  co_return;
 }
 
 struct NoDefault {
@@ -241,6 +257,51 @@ TEST(SyncWait, PoolOverload) {
 
   EXPECT_EQ(dispenso::sync_wait(switchThreads(pool, before, after), pool), 1);
   EXPECT_NE(after, std::this_thread::get_id());
+}
+
+TEST(FutureAwaitable, ReadyLvalue) {
+  auto future = dispenso::make_ready_future(5);
+  EXPECT_EQ(runTask(awaitFuture(future)), 5);
+}
+
+TEST(FutureAwaitable, ReadyRvalue) {
+  EXPECT_EQ(runTask(awaitReadyFutureRvalue()), 6);
+}
+
+TEST(FutureAwaitable, Void) {
+  runTask(awaitVoidFuture(dispenso::make_ready_future()));
+}
+
+TEST(FutureAwaitable, ExceptionPropagation) {
+  auto future = dispenso::async([]() -> int { throw std::runtime_error("future boom"); });
+  EXPECT_THROW(runTask(awaitFuture(std::move(future))), std::runtime_error);
+}
+
+TEST(FutureAwaitable, Pending) {
+  std::atomic<int> gate{0};
+  dispenso::Future<int> future(
+      [&gate]() {
+        while (gate.load(std::memory_order_relaxed) < 10) {
+          std::this_thread::yield();
+        }
+        return 77;
+      },
+      dispenso::globalThreadPool(),
+      std::launch::async,
+      dispenso::kNotDeferred);
+
+  ExposedTask<int> exposed(awaitFuture(std::move(future)));
+  auto handle = exposed.handle();
+  handle.resume();
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!handle.done() && std::chrono::steady_clock::now() < deadline) {
+    gate.fetch_add(1, std::memory_order_relaxed);
+    std::this_thread::yield();
+  }
+
+  ASSERT_TRUE(handle.done());
+  EXPECT_EQ(handle.promise().value(), 77);
 }
 
 TEST(ScheduleOn, SwitchesThread) {
