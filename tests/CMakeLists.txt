@@ -105,6 +105,8 @@ endforeach()
 
 if(DISPENSO_HAS_COROUTINES AND TARGET coroutine_test)
   target_compile_features(coroutine_test PRIVATE cxx_std_20)
+endif()
+
 if(DISPENSO_SHARED_LIB)
   # forward_shared_pool.cpp is compiled twice, each copy exporting globalThreadPool()'s address
   # under its own name, so the test can compare what two independent libraries see.
