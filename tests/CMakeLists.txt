@@ -77,6 +77,11 @@ endmacro()
 
 file(GLOB TEST_FILES CONFIGURE_DEPENDS "*test.cpp")
 
+if(NOT DISPENSO_HAS_COROUTINES)
+  message(STATUS "C++20 coroutines unavailable; skipping coroutine_test")
+  list(REMOVE_ITEM TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/coroutine_test.cpp)
+endif()
+
 #TODO(elliotsegal, bbudge): Help add the shared_pool_test for CMake
 LIST(REMOVE_ITEM TEST_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/shared_pool_test.cpp)

@@ -7,25 +7,27 @@
 
 #if defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
+#include <dispenso/completion_event.h>
+#include <dispenso/coroutine/future_awaitable.h>
+#include <dispenso/coroutine/schedule.h>
+#include <dispenso/coroutine/sync_wait.h>
+#include <dispenso/coroutine/task.h>
+#include <dispenso/future.h>
 
 #include <atomic>
 #include <chrono>
 #include <exception>
 #include <future>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-#include <dispenso/coroutine/future_awaitable.h>
-#include <dispenso/coroutine/schedule.h>
-#include <dispenso/coroutine/sync_wait.h>
-#include <dispenso/coroutine/task.h>
-#include <dispenso/future.h>
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -42,25 +44,45 @@ class ExposedTask : public Task<T> {
   }
 };
 
-template <typename Handle>
-void waitUntilDone(Handle handle) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!handle.done() && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::yield();
+template <typename T>
+struct TaskResult {
+  dispenso::CompletionEvent event;
+  std::exception_ptr exception;
+  std::optional<T> value;
+};
+
+template <>
+struct TaskResult<void> {
+  dispenso::CompletionEvent event;
+  std::exception_ptr exception;
+};
+
+template <typename T>
+Task<void> captureResult(Task<T> task, TaskResult<T>& result) {
+  try {
+    if constexpr (std::is_void_v<T>) {
+      co_await std::move(task);
+    } else {
+      result.value.emplace(co_await std::move(task));
+    }
+  } catch (...) {
+    result.exception = std::current_exception();
   }
-  EXPECT_TRUE(handle.done());
+  result.event.notify();
 }
 
 template <typename T>
 auto runTask(Task<T> task) {
-  ExposedTask<T> exposed(std::move(task));
-  auto handle = exposed.handle();
-  handle.resume();
-  waitUntilDone(handle);
+  TaskResult<T> result;
+  ExposedTask<void> exposed(captureResult(std::move(task), result));
+  exposed.handle().resume();
+  result.event.wait();
 
-  handle.promise().rethrowIfFailed();
+  if (result.exception) {
+    std::rethrow_exception(result.exception);
+  }
   if constexpr (!std::is_void_v<T>) {
-    return handle.promise().value();
+    return std::move(*result.value);
   }
 }
 
@@ -133,6 +155,20 @@ Task<int> awaitFuture(dispenso::Future<int> future) {
 
 Task<int> awaitReadyFutureRvalue() {
   co_return co_await dispenso::make_ready_future(6);
+}
+
+Task<int> awaitPendingFuture(std::atomic<int>& gate) {
+  dispenso::Future<int> future(
+      [&gate]() {
+        while (gate.load(std::memory_order_relaxed) < 10) {
+          std::this_thread::yield();
+        }
+        return 77;
+      },
+      dispenso::globalThreadPool(),
+      std::launch::async,
+      dispenso::kNotDeferred);
+  co_return co_await future;
 }
 
 Task<void> awaitVoidFuture(dispenso::Future<void> future) {
@@ -279,29 +315,15 @@ TEST(FutureAwaitable, ExceptionPropagation) {
 
 TEST(FutureAwaitable, Pending) {
   std::atomic<int> gate{0};
-  dispenso::Future<int> future(
-      [&gate]() {
-        while (gate.load(std::memory_order_relaxed) < 10) {
-          std::this_thread::yield();
-        }
-        return 77;
-      },
-      dispenso::globalThreadPool(),
-      std::launch::async,
-      dispenso::kNotDeferred);
+  std::thread feeder([&gate] {
+    for (int i = 0; i < 10; ++i) {
+      gate.fetch_add(1, std::memory_order_relaxed);
+      std::this_thread::yield();
+    }
+  });
 
-  ExposedTask<int> exposed(awaitFuture(std::move(future)));
-  auto handle = exposed.handle();
-  handle.resume();
-
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!handle.done() && std::chrono::steady_clock::now() < deadline) {
-    gate.fetch_add(1, std::memory_order_relaxed);
-    std::this_thread::yield();
-  }
-
-  ASSERT_TRUE(handle.done());
-  EXPECT_EQ(handle.promise().value(), 77);
+  EXPECT_EQ(dispenso::sync_wait(awaitPendingFuture(gate)), 77);
+  feeder.join();
 }
 
 TEST(ScheduleOn, SwitchesThread) {
@@ -327,20 +349,24 @@ TEST(ScheduleOn, NestedScheduling) {
 TEST(ScheduleOn, UnderLoad) {
   dispenso::ThreadPool pool(4);
   constexpr int kCount = 64;
-  std::vector<std::unique_ptr<ExposedTask<int>>> tasks;
+  std::vector<std::unique_ptr<TaskResult<int>>> results;
+  std::vector<std::unique_ptr<ExposedTask<void>>> tasks;
+  results.reserve(static_cast<size_t>(kCount));
   tasks.reserve(static_cast<size_t>(kCount));
 
   for (int i = 0; i < kCount; ++i) {
-    tasks.push_back(std::make_unique<ExposedTask<int>>(loadedTask(pool, i)));
+    results.push_back(std::make_unique<TaskResult<int>>());
+    tasks.push_back(
+        std::make_unique<ExposedTask<void>>(captureResult(loadedTask(pool, i), *results.back())));
   }
   for (auto& task : tasks) {
     task->handle().resume();
   }
-  for (auto& task : tasks) {
-    waitUntilDone(task->handle());
+  for (auto& result : results) {
+    result->event.wait();
   }
   for (int i = 0; i < kCount; ++i) {
-    EXPECT_EQ(tasks[static_cast<size_t>(i)]->handle().promise().value(), i + 1);
+    EXPECT_EQ(*results[static_cast<size_t>(i)]->value, i + 1);
   }
 }
 

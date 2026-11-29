@@ -7,11 +7,11 @@
 
 /**
  * @file sync_wait.h
+ * @ingroup group_coroutine
  * Blocking bridge from non-coroutine code to `Task<T>`.
- */
+ **/
 
-#ifndef DISPENSO_COROUTINE_SYNC_WAIT_H
-#define DISPENSO_COROUTINE_SYNC_WAIT_H
+#pragma once
 
 #if defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
 
@@ -102,7 +102,7 @@ struct SyncWaitEntry;
 template <typename T>
 struct SyncWaitPromise;
 
-/** Notifies the blocking waiter, then destroys the entry coroutine frame. */
+/** Destroys the entry coroutine frame, then notifies the blocking waiter. */
 struct SyncWaitFinalAwaiter {
   bool await_ready() const noexcept {
     return false;
@@ -111,8 +111,8 @@ struct SyncWaitFinalAwaiter {
   template <typename Promise>
   void await_suspend(std::coroutine_handle<Promise> handle) noexcept {
     auto* state = handle.promise().state();
-    state->event().notify();
     handle.destroy();
+    state->event().notify();
   }
 
   void await_resume() const noexcept {}
@@ -244,5 +244,3 @@ T sync_wait(Task<T> task, ThreadPool& pool) {
 } // namespace dispenso
 
 #endif // defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
-
-#endif // DISPENSO_COROUTINE_SYNC_WAIT_H

@@ -7,11 +7,11 @@
 
 /**
  * @file task.h
+ * @ingroup group_coroutine
  * Minimal lazy C++20 coroutine task.
- */
+ **/
 
-#ifndef DISPENSO_COROUTINE_TASK_H
-#define DISPENSO_COROUTINE_TASK_H
+#pragma once
 
 #if defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
 
@@ -269,5 +269,3 @@ auto Task<T>::operator co_await() && noexcept {
 } // namespace dispenso
 
 #endif // defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
-
-#endif // DISPENSO_COROUTINE_TASK_H

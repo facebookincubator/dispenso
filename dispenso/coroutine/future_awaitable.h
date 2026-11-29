@@ -7,11 +7,11 @@
 
 /**
  * @file future_awaitable.h
+ * @ingroup group_coroutine
  * `operator co_await` for `dispenso::Future<T>`.
- */
+ **/
 
-#ifndef DISPENSO_COROUTINE_FUTURE_AWAITABLE_H
-#define DISPENSO_COROUTINE_FUTURE_AWAITABLE_H
+#pragma once
 
 #if defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
 
@@ -19,10 +19,13 @@
 #define DISPENSO_HAS_COROUTINES 1
 #endif
 
+#include <atomic>
 #include <coroutine>
+#include <memory>
 #include <utility>
 
 #include <dispenso/future.h>
+#include <dispenso/schedulable.h>
 
 namespace dispenso {
 namespace detail {
@@ -36,8 +39,21 @@ struct FutureAwaiter {
     return future_m.is_ready();
   }
 
-  void await_suspend(std::coroutine_handle<> handle) {
-    future_m.then([handle](Future<T>&&) { handle.resume(); });
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<> handle) {
+    auto state = std::make_shared<ResumeState>(handle);
+    future_m.then(
+        [state](Future<T>&&) {
+          auto previous = state->status.exchange(kCallbackDone, std::memory_order_acq_rel);
+          if (previous == kSuspended) {
+            state->handle.resume();
+          }
+        },
+        kImmediateInvoker);
+
+    if (state->status.exchange(kSuspended, std::memory_order_acq_rel) == kCallbackDone) {
+      return state->handle;
+    }
+    return std::noop_coroutine();
   }
 
   decltype(auto) await_resume() {
@@ -45,6 +61,15 @@ struct FutureAwaiter {
   }
 
  private:
+  enum Status : int { kSuspending, kSuspended, kCallbackDone };
+
+  struct ResumeState {
+    explicit ResumeState(std::coroutine_handle<> h) : handle(h) {}
+
+    std::atomic<int> status{kSuspending};
+    std::coroutine_handle<> handle;
+  };
+
   Future<T> future_m;
 };
 
@@ -63,5 +88,3 @@ auto operator co_await(Future<T>&& future) {
 } // namespace dispenso
 
 #endif // defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
-
-#endif // DISPENSO_COROUTINE_FUTURE_AWAITABLE_H

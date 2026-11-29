@@ -40,3 +40,8 @@ docs/doxygen/
 # Clang #
 #########
 .cache/
+.clangd
+
+# macOS #
+#########
+.DS_Store

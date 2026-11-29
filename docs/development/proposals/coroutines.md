@@ -96,7 +96,7 @@ Task<int> compute() {
 }
 
 Task<int> t = compute();  // Nothing printed yet
-int x = co_await t;       // NOW "Starting" is printed
+int x = co_await std::move(t);  // NOW "Starting" is printed
 ```
 
 ### schedule_on
@@ -672,11 +672,11 @@ Primitives in implementation order. Check off as completed.
 - [ ] Linux epoll fallback
 - [ ] macOS kqueue backend
 - [ ] Windows IOCP backend
-- [ ] Interleaved Batching 
+- [ ] Interleaved Batching
 - [ ] `read_file` / `write_file`
 
 ### Testing & Benchmarks
-- [ ] Unit tests for all Phase 1 primitives
+- [x] Unit tests for all Phase 1 primitives (excluding optional Generator)
 - [ ] Unit tests for all Phase 2 combinators
 - [ ] Benchmark: Task creation/destruction
 - [ ] Benchmark: Sequential await chain
@@ -685,4 +685,4 @@ Primitives in implementation order. Check off as completed.
 - [ ] Benchmark: Comparison vs cppcoro
 - [ ] Benchmark: Comparison vs libcoro
 - [ ] Benchmark: Comparison vs libfork
-- [ ] Benchmark: folly 
+- [ ] Benchmark: folly
