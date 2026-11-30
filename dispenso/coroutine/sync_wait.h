@@ -35,50 +35,50 @@ namespace dispenso {
 
 /**
  * Handoff between the entry coroutine and the blocking caller. The coroutine
- * writes its result or exception here and notifies event_m; the caller waits on
- * event_m, then takes the stored result.
+ * writes its result or exception here and notifies event_; the caller waits on
+ * event_, then takes the stored result.
  */
 template <typename T>
 struct SyncWaitState {
   void setValue(T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    value_m.emplace(std::move(value));
+    value_.emplace(std::move(value));
   }
 
   void setException(std::exception_ptr exception) noexcept {
-    exception_m = std::move(exception);
+    exception_ = std::move(exception);
   }
 
   void rethrowIfFailed() {
-    if (exception_m) {
-      std::rethrow_exception(exception_m);
+    if (exception_) {
+      std::rethrow_exception(exception_);
     }
   }
 
   T take() {
     rethrowIfFailed();
-    return std::move(*value_m);
+    return std::move(*value_);
   }
 
   CompletionEvent& event() noexcept {
-    return event_m;
+    return event_;
   }
 
  private:
-  CompletionEvent event_m;
-  std::optional<T> value_m{};
-  std::exception_ptr exception_m{};
+  CompletionEvent event_;
+  std::optional<T> value_{};
+  std::exception_ptr exception_{};
 };
 
 /** Void-result handoff; no value member is needed. */
 template <>
 struct SyncWaitState<void> {
   void setException(std::exception_ptr exception) noexcept {
-    exception_m = std::move(exception);
+    exception_ = std::move(exception);
   }
 
   void rethrowIfFailed() {
-    if (exception_m) {
-      std::rethrow_exception(exception_m);
+    if (exception_) {
+      std::rethrow_exception(exception_);
     }
   }
 
@@ -87,12 +87,12 @@ struct SyncWaitState<void> {
   }
 
   CompletionEvent& event() noexcept {
-    return event_m;
+    return event_;
   }
 
  private:
-  CompletionEvent event_m;
-  std::exception_ptr exception_m{};
+  CompletionEvent event_;
+  std::exception_ptr exception_{};
 };
 
 namespace detail {
@@ -122,7 +122,7 @@ struct SyncWaitFinalAwaiter {
 template <typename T>
 struct SyncWaitPromise {
   // Ignore the task parameter; the coroutine frame owns it until the awaiter moves it.
-  SyncWaitPromise(Task<T>&, SyncWaitState<T>& state) noexcept : state_m(&state) {}
+  SyncWaitPromise(Task<T>&, SyncWaitState<T>& state) noexcept : state_(&state) {}
 
   SyncWaitEntry<T> get_return_object() noexcept;
 
@@ -135,25 +135,25 @@ struct SyncWaitPromise {
   }
 
   void return_value(T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    state_m->setValue(std::move(value));
+    state_->setValue(std::move(value));
   }
 
   void unhandled_exception() noexcept {
-    state_m->setException(std::current_exception());
+    state_->setException(std::current_exception());
   }
 
   SyncWaitState<T>* state() const noexcept {
-    return state_m;
+    return state_;
   }
 
  private:
-  SyncWaitState<T>* state_m;
+  SyncWaitState<T>* state_;
 };
 
 template <>
 struct SyncWaitPromise<void> {
   // Ignore the task parameter; the coroutine frame owns it until the awaiter moves it.
-  SyncWaitPromise(Task<void>&, SyncWaitState<void>& state) noexcept : state_m(&state) {}
+  SyncWaitPromise(Task<void>&, SyncWaitState<void>& state) noexcept : state_(&state) {}
 
   SyncWaitEntry<void> get_return_object() noexcept;
 
@@ -168,15 +168,15 @@ struct SyncWaitPromise<void> {
   void return_void() noexcept {}
 
   void unhandled_exception() noexcept {
-    state_m->setException(std::current_exception());
+    state_->setException(std::current_exception());
   }
 
   SyncWaitState<void>* state() const noexcept {
-    return state_m;
+    return state_;
   }
 
  private:
-  SyncWaitState<void>* state_m;
+  SyncWaitState<void>* state_;
 };
 
 template <typename T>

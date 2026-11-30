@@ -21,7 +21,7 @@
 
 #include <atomic>
 #include <coroutine>
-#include <memory>
+#include <type_traits>
 #include <utility>
 
 #include <dispenso/future.h>
@@ -33,44 +33,45 @@ namespace detail {
 /** Awaiter that resumes the coroutine when a Future becomes ready. */
 template <typename T>
 struct FutureAwaiter {
-  explicit FutureAwaiter(Future<T> future) : future_m(std::move(future)) {}
+  explicit FutureAwaiter(Future<T> future) : future_(std::move(future)) {}
 
   bool await_ready() const {
-    return future_m.is_ready();
+    return future_.is_ready();
   }
 
   std::coroutine_handle<> await_suspend(std::coroutine_handle<> handle) {
-    auto state = std::make_shared<ResumeState>(handle);
-    future_m.then(
-        [state](Future<T>&&) {
-          auto previous = state->status.exchange(kCallbackDone, std::memory_order_acq_rel);
+    handle_ = handle;
+    future_.then(
+        [this](Future<T>&&) {
+          auto previous = status_.exchange(kCallbackDone, std::memory_order_acq_rel);
           if (previous == kSuspended) {
-            state->handle.resume();
+            handle_.resume();
           }
         },
         kImmediateInvoker);
 
-    if (state->status.exchange(kSuspended, std::memory_order_acq_rel) == kCallbackDone) {
-      return state->handle;
+    if (status_.exchange(kSuspended, std::memory_order_acq_rel) == kCallbackDone) {
+      return handle_;
     }
     return std::noop_coroutine();
   }
 
-  decltype(auto) await_resume() {
-    return future_m.get();
+  T await_resume() {
+    if constexpr (std::is_void_v<T>) {
+      future_.get();
+    } else if constexpr (std::is_reference_v<T> || std::is_copy_constructible_v<T>) {
+      return future_.get();
+    } else {
+      return future_.take();
+    }
   }
 
  private:
   enum Status : int { kSuspending, kSuspended, kCallbackDone };
 
-  struct ResumeState {
-    explicit ResumeState(std::coroutine_handle<> h) : handle(h) {}
-
-    std::atomic<int> status{kSuspending};
-    std::coroutine_handle<> handle;
-  };
-
-  Future<T> future_m;
+  std::atomic<int> status_{kSuspending};
+  std::coroutine_handle<> handle_{};
+  Future<T> future_;
 };
 
 } // namespace detail

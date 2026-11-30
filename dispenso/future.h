@@ -17,6 +17,7 @@
 #pragma once
 
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include <dispenso/detail/future_impl.h>
@@ -221,6 +222,11 @@ class Future : detail::FutureBase<Result> {
   const Result& get() const {
     wait();
     return this->impl_->result();
+  }
+
+  Result take() {
+    wait();
+    return std::move_if_noexcept(this->impl_->result());
   }
 
   /**

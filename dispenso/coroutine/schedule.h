@@ -23,9 +23,9 @@ namespace dispenso {
 namespace detail {
 
 struct ScheduleOnAwaitable {
-  explicit ScheduleOnAwaitable(ThreadPool& pool) noexcept : pool_m(&pool) {}
+  explicit ScheduleOnAwaitable(ThreadPool& pool) noexcept : pool_(&pool) {}
 
-  // An explicit redistribution point: always yield, even if already on pool_m.
+  // An explicit redistribution point: always yield, even if already on pool_.
   bool await_ready() const noexcept {
     return false;
   }
@@ -33,13 +33,13 @@ struct ScheduleOnAwaitable {
   // Queue the continuation rather than resuming inline. The lambda captures
   // only the handle, so the awaiter is never touched after scheduling.
   void await_suspend(std::coroutine_handle<> h) const {
-    pool_m->schedule([h] { h.resume(); }, ForceQueuingTag());
+    pool_->schedule([h] { h.resume(); }, ForceQueuingTag());
   }
 
   void await_resume() const noexcept {}
 
  private:
-  ThreadPool* pool_m;
+  ThreadPool* pool_;
 };
 
 } // namespace detail

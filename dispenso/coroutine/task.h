@@ -22,6 +22,7 @@
 #include <coroutine>
 #include <exception>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -61,20 +62,20 @@ template <typename T, bool IsVoid = std::is_void_v<T>>
 struct TaskAwaiter;
 
 struct TaskPromiseBase {
-  std::coroutine_handle<> continuation_m{};
-  std::exception_ptr exception_m{};
+  std::coroutine_handle<> continuation_{};
+  std::exception_ptr exception_{};
 
   void continuation(std::coroutine_handle<> handle) noexcept {
-    continuation_m = handle;
+    continuation_ = handle;
   }
 
   void unhandled_exception() noexcept {
-    exception_m = std::current_exception();
+    exception_ = std::current_exception();
   }
 
   void rethrowIfFailed() {
-    if (exception_m) {
-      std::rethrow_exception(exception_m);
+    if (exception_) {
+      std::rethrow_exception(exception_);
     }
   }
 
@@ -90,8 +91,8 @@ struct final_awaitable {
 
   template <typename Promise>
   std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> handle) noexcept {
-    if (handle.promise().continuation_m) {
-      return handle.promise().continuation_m;
+    if (handle.promise().continuation_) {
+      return handle.promise().continuation_;
     }
     return std::noop_coroutine();
   }
@@ -106,11 +107,11 @@ struct TaskPromise : TaskPromiseBase {
   Task<T> get_return_object() noexcept;
 
   void return_value(T value) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    value_m.emplace(std::move(value));
+    value_.emplace(std::move(value));
   }
 
   T value() noexcept(std::is_nothrow_move_constructible_v<T>) {
-    return std::move(*value_m);
+    return std::move(*value_);
   }
 
   final_awaitable final_suspend() noexcept {
@@ -118,7 +119,7 @@ struct TaskPromise : TaskPromiseBase {
   }
 
  private:
-  std::optional<T> value_m{};
+  std::optional<T> value_{};
 };
 
 template <>
@@ -155,26 +156,26 @@ class Task {
   Task(const Task&) = delete;
   Task& operator=(const Task&) = delete;
 
-  Task(Task&& other) noexcept : handle_m(std::exchange(other.handle_m, {})) {}
+  Task(Task&& other) noexcept : handle_(std::exchange(other.handle_, {})) {}
 
   Task& operator=(Task&& other) noexcept {
     if (this != &other) {
-      if (handle_m) {
-        handle_m.destroy();
+      if (handle_) {
+        handle_.destroy();
       }
-      handle_m = std::exchange(other.handle_m, {});
+      handle_ = std::exchange(other.handle_, {});
     }
     return *this;
   }
 
   ~Task() {
-    if (handle_m) {
-      handle_m.destroy();
+    if (handle_) {
+      handle_.destroy();
     }
   }
 
   explicit operator bool() const noexcept {
-    return static_cast<bool>(handle_m);
+    return static_cast<bool>(handle_);
   }
 
   /**
@@ -182,7 +183,7 @@ class Task {
    * terminate the process.
    */
   void detach() noexcept {
-    if (handle_m) {
+    if (handle_) {
       detail::detachEntry(std::move(*this));
     }
   }
@@ -190,9 +191,9 @@ class Task {
   auto operator co_await() && noexcept;
 
  protected:
-  explicit Task(std::coroutine_handle<promise_type> handle) noexcept : handle_m(handle) {}
+  explicit Task(std::coroutine_handle<promise_type> handle) noexcept : handle_(handle) {}
 
-  std::coroutine_handle<promise_type> handle_m{};
+  std::coroutine_handle<promise_type> handle_{};
 
  private:
   friend struct detail::TaskPromise<T>;
@@ -204,45 +205,51 @@ namespace detail {
 
 template <typename T>
 struct TaskAwaiter<T, false> {
-  explicit TaskAwaiter(Task<T>&& task) noexcept : task_m(std::move(task)) {}
+  explicit TaskAwaiter(Task<T>&& task) noexcept : task_(std::move(task)) {}
 
   bool await_ready() const noexcept {
-    return !task_m || task_m.handle_m.done();
+    return !task_ || task_.handle_.done();
   }
 
   std::coroutine_handle<> await_suspend(std::coroutine_handle<> continuation) noexcept {
-    task_m.handle_m.promise().continuation(continuation);
-    return task_m.handle_m;
+    task_.handle_.promise().continuation(continuation);
+    return task_.handle_;
   }
 
   T await_resume() {
-    task_m.handle_m.promise().rethrowIfFailed();
-    return task_m.handle_m.promise().value();
+    if (!task_) {
+      throw std::logic_error("cannot await a moved-from Task");
+    }
+    task_.handle_.promise().rethrowIfFailed();
+    return task_.handle_.promise().value();
   }
 
  private:
-  Task<T> task_m;
+  Task<T> task_;
 };
 
 template <typename T>
 struct TaskAwaiter<T, true> {
-  explicit TaskAwaiter(Task<void>&& task) noexcept : task_m(std::move(task)) {}
+  explicit TaskAwaiter(Task<void>&& task) noexcept : task_(std::move(task)) {}
 
   bool await_ready() const noexcept {
-    return !task_m || task_m.handle_m.done();
+    return !task_ || task_.handle_.done();
   }
 
   std::coroutine_handle<> await_suspend(std::coroutine_handle<> continuation) noexcept {
-    task_m.handle_m.promise().continuation(continuation);
-    return task_m.handle_m;
+    task_.handle_.promise().continuation(continuation);
+    return task_.handle_;
   }
 
   void await_resume() {
-    task_m.handle_m.promise().rethrowIfFailed();
+    if (!task_) {
+      throw std::logic_error("cannot await a moved-from Task");
+    }
+    task_.handle_.promise().rethrowIfFailed();
   }
 
  private:
-  Task<void> task_m;
+  Task<void> task_;
 };
 
 template <typename T>

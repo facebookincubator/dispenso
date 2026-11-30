@@ -120,35 +120,35 @@ struct RacingFutureAwaiter {
       std::atomic<bool>& trigger,
       const std::atomic<bool>& ready,
       bool forceReadyBeforeSuspend)
-      : ready_m(ready),
-        forceReadyBeforeSuspend_m(forceReadyBeforeSuspend),
-        trigger_m(trigger),
-        inner_m(dispenso::operator co_await(std::move(future))) {}
+      : ready_(ready),
+        forceReadyBeforeSuspend_(forceReadyBeforeSuspend),
+        trigger_(trigger),
+        inner_(dispenso::operator co_await(std::move(future))) {}
 
   bool await_ready() {
-    const bool ready = inner_m.await_ready();
-    trigger_m.store(true, std::memory_order_release);
+    const bool ready = inner_.await_ready();
+    trigger_.store(true, std::memory_order_release);
     return ready;
   }
 
   auto await_suspend(std::coroutine_handle<> handle) {
-    if (forceReadyBeforeSuspend_m) {
-      while (!ready_m.load(std::memory_order_acquire)) {
+    if (forceReadyBeforeSuspend_) {
+      while (!ready_.load(std::memory_order_acquire)) {
         std::this_thread::yield();
       }
     }
-    return inner_m.await_suspend(handle);
+    return inner_.await_suspend(handle);
   }
 
   decltype(auto) await_resume() {
-    return inner_m.await_resume();
+    return inner_.await_resume();
   }
 
  private:
-  const std::atomic<bool>& ready_m;
-  bool forceReadyBeforeSuspend_m;
-  std::atomic<bool>& trigger_m;
-  decltype(dispenso::operator co_await(std::declval<dispenso::Future<int>>())) inner_m;
+  const std::atomic<bool>& ready_;
+  bool forceReadyBeforeSuspend_;
+  std::atomic<bool>& trigger_;
+  decltype(dispenso::operator co_await(std::declval<dispenso::Future<int>>())) inner_;
 };
 
 Task<int> awaitRacingFuture(
@@ -178,6 +178,21 @@ Task<int> throwingOnPool(dispenso::ThreadPool& pool) {
 Task<void> awaitVoidFuture(dispenso::Future<void> future) {
   co_await future;
   co_return;
+}
+
+Task<std::unique_ptr<int>> awaitMoveOnlyFuture() {
+  dispenso::Future<std::unique_ptr<int>> future(
+      [] { return std::make_unique<int>(42); },
+      dispenso::globalThreadPool(),
+      std::launch::async,
+      dispenso::kNotDeferred);
+  co_return co_await future;
+}
+
+Task<int> awaitTemporaryFutureResult(dispenso::ThreadPool& pool) {
+  const int& value = co_await dispenso::make_ready_future(99);
+  co_await dispenso::schedule_on(pool);
+  co_return value;
 }
 
 struct NoDefault {
@@ -224,6 +239,20 @@ TEST(Task, BoolAndMovedFrom) {
   EXPECT_FALSE(static_cast<bool>(first));
   EXPECT_TRUE(static_cast<bool>(second));
   EXPECT_EQ(dispenso::sync_wait(std::move(second)), 1);
+}
+
+TEST(Task, AwaitMovedFrom) {
+  Task<int> first = answer(5);
+  Task<int> second = std::move(first);
+  EXPECT_THROW(dispenso::sync_wait(std::move(first)), std::logic_error);
+  EXPECT_EQ(dispenso::sync_wait(std::move(second)), 5);
+
+  std::atomic<bool> flag{false};
+  Task<void> voidFirst = setFlag(flag);
+  Task<void> voidSecond = std::move(voidFirst);
+  EXPECT_THROW(dispenso::sync_wait(std::move(voidFirst)), std::logic_error);
+  dispenso::sync_wait(std::move(voidSecond));
+  EXPECT_TRUE(flag.load(std::memory_order_acquire));
 }
 
 TEST(Task, NonDefaultConstructibleResult) {
@@ -326,6 +355,17 @@ TEST(FutureAwaitable, ReadyLvalue) {
 
 TEST(FutureAwaitable, ReadyRvalue) {
   EXPECT_EQ(dispenso::sync_wait(awaitReadyFutureRvalue()), 6);
+}
+
+TEST(FutureAwaitable, MoveOnlyResult) {
+  auto result = dispenso::sync_wait(awaitMoveOnlyFuture());
+  ASSERT_NE(result, nullptr);
+  EXPECT_EQ(*result, 42);
+}
+
+TEST(FutureAwaitable, TemporaryResultLifetime) {
+  dispenso::ThreadPool pool(1);
+  EXPECT_EQ(dispenso::sync_wait(awaitTemporaryFutureResult(pool)), 99);
 }
 
 TEST(FutureAwaitable, Void) {
