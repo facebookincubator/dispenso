@@ -282,8 +282,8 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
     : poolLoadMultiplier_(poolLoadMultiplier),
       poolLoadFactor_(static_cast<ssize_t>(getAdjustedThreadCount(n) * poolLoadMultiplier)),
       numThreads_(static_cast<ssize_t>(getAdjustedThreadCount(n))),
-      fjPages_(sizeof(ForkJoinState)),
-      fj_(new(fjPages_.data()) ForkJoinState()),
+      fjBlock_(sizeof(ForkJoinState)),
+      fj_(new(fjBlock_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
 #if defined DISPENSO_DEBUG
