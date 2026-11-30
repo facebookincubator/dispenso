@@ -31,8 +31,8 @@
 // it never runs work of the sets enclosing it, and a task's drain runs only what that task pushed.
 // Idle pool threads find the work through the job's hint rather than tokens (see WsJob::hint).
 //
-// Memory: one block from the job descriptor cache (jd_cache.h): the header on a page of its own,
-// then from a page boundary the records, kDestructiveInterferenceSize apart.
+// Memory: one run of isolation blocks from the job descriptor cache (jd_cache.h): the header in
+// blocks of its own, then from a block boundary the records, kDestructiveInterferenceSize apart.
 
 #pragma once
 
@@ -44,8 +44,8 @@
 #include <utility>
 
 #include <dispenso/chase_lev_deque.h>
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/detail/jd_cache.h>
-#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/platform.h>
 #include <dispenso/small_buffer_allocator.h>
 
@@ -170,8 +170,7 @@ struct WsJob {
   static constexpr int32_t kPushArmQueued = 8;
 
   static size_t recordsAt() {
-    const size_t page = MappedPages::pageSize();
-    return (sizeof(WsJob) + page - 1) / page * page;
+    return isolationRoundUp(sizeof(WsJob));
   }
 
   static WsJob* create(size_t numRecords) {

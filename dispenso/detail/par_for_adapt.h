@@ -53,9 +53,9 @@
 
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/detail/jd_cache.h>
 #include <dispenso/detail/job_scratch.h>
-#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/timestamp.h>
@@ -333,13 +333,12 @@ bool parallel_for_adaptForkJoin(
   const size_t stripeBytes = sizeof(AdaptStripe) * numSlots;
   const size_t numMembers =
       static_cast<size_t>(topo.numLeaves) * static_cast<size_t>(topo.leafCapacity);
-  // One block from the job descriptor cache: the descriptor, which every participant reads, on
-  // pages of its own, then from a page boundary the stripes, which every participant writes and
-  // steal scans read: on the stripes' pages the descriptor would be dragged between cores with
-  // them (the L2 streamer prefetches within a page).
+  // One block from the job descriptor cache: the descriptor, which every participant reads, in
+  // isolation blocks of its own, then from a block boundary the stripes, which every participant
+  // writes and steal scans read: in the stripes' blocks the descriptor would be dragged between
+  // cores with them (the L2 streamer prefetches within a 4K block).
   using Desc = AdaptDesc<Job>;
-  const size_t page = MappedPages::pageSize();
-  const size_t descBytes = (sizeof(Desc) + page - 1) / page * page;
+  const size_t descBytes = isolationRoundUp(sizeof(Desc));
   JdHold block(
       JdKind::kAdaptive, descBytes + stripeBytes + sizeof(std::atomic<int32_t>) * numMembers);
   char* buf = block.data() + descBytes;

@@ -9,25 +9,24 @@
 //
 // Every participant in a fork-join job reads its descriptor, and some jobs keep state that every
 // participant writes (kAdaptive's stripes). Kept on the caller's stack, those lines would share a
-// page with whatever else the caller keeps there, and a hot neighbour (a counter every thread
-// bumps, say) drags them between cores with it. So jobs keep that state here instead: pages of
-// the calling thread's own (allocPages), handed out in LIFO order. A caller waiting on its job may
-// run pool work that starts another job on the same thread; that nested job takes the next region
-// instead of the caller's. A thread that runs jobs of a steady size allocates nothing after its
-// first one.
+// 4K block with whatever else the caller keeps there, and a hot neighbour (a counter every thread
+// bumps, say) drags them between cores with it. So jobs keep that state here instead: isolation
+// blocks of the calling thread's own (allocIsolated), handed out in LIFO order. A caller waiting
+// on its job may run pool work that starts another job on the same thread; that nested job takes
+// the next region instead of the caller's. A thread that runs jobs of a steady size allocates
+// nothing after its first one.
 //
-// Each region is a whole number of pages of its own, not just a run of separate cache lines. The
-// L2 streaming prefetcher fetches ahead within a 4 KB page, so threads scanning hot written lines
-// (kAdaptive's steal probes over its stripes) keep pulling in the lines after them; a descriptor
-// that every thread reads, placed 128-byte aligned right behind the stripes, was dragged between
-// cores with them: kAdaptive over 100K elements ran 1.7x slower at 128 threads across two sockets
-// and 1.2x slower at 16 on one, until the descriptor moved to a page of its own. So keep a job's
-// read-mostly descriptor and its written state in separate regions.
+// Each region is a whole number of isolation blocks of its own, not just a run of separate cache
+// lines. The L2 streaming prefetcher fetches ahead within a 4 KB block, so threads scanning hot
+// written lines (kAdaptive's steal probes over its stripes) keep pulling in the lines after them;
+// a descriptor that every thread reads, placed 128-byte aligned right behind the stripes, was
+// dragged between cores with them: kAdaptive over 100K elements ran 1.7x slower at 128 threads
+// across two sockets and 1.2x slower at 16 on one, until the descriptor moved to a block of its
+// own. So keep a job's read-mostly descriptor and its written state in separate regions.
 //
-// Define DISPENSO_NO_JOB_PAGE_ISOLATION (the same way in every translation unit) to size regions
-// in kDestructiveInterferenceSize units instead: less memory where pages are large (64 KB on many
-// Arm servers), at the risk above: descriptors still get lines of their own, but may share a page
-// with written state.
+// Under DISPENSO_NO_REGION_ISOLATION (see isolated_memory.h) regions are sized in
+// kDestructiveInterferenceSize units instead: less memory, at the risk above: descriptors still
+// get lines of their own, but may share a 4K block with written state.
 
 #pragma once
 
@@ -39,7 +38,7 @@
 #include <utility>
 #include <vector>
 
-#include <dispenso/detail/mapped_pages.h>
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/platform.h>
 
 namespace dispenso {
@@ -73,8 +72,8 @@ class JobScratch {
   };
 
   ~JobScratch() {
-    for (PageSpan& b : blocks_) {
-      freePages(b);
+    for (IsolatedSpan& b : blocks_) {
+      freeIsolated(b);
     }
   }
 
@@ -84,13 +83,13 @@ class JobScratch {
     return scratch;
   }
 
-  // A page, or kDestructiveInterferenceSize under DISPENSO_NO_JOB_PAGE_ISOLATION.
-  static size_t granule() {
-#if defined(DISPENSO_NO_JOB_PAGE_ISOLATION)
+  // An isolation block, or kDestructiveInterferenceSize under DISPENSO_NO_REGION_ISOLATION.
+  static constexpr size_t granule() {
+#if defined(DISPENSO_NO_REGION_ISOLATION)
     return kDestructiveInterferenceSize;
 #else
-    return MappedPages::pageSize();
-#endif // DISPENSO_NO_JOB_PAGE_ISOLATION
+    return kIsolationBytes;
+#endif // DISPENSO_NO_REGION_ISOLATION
   }
 
   char* take(size_t bytes) {
@@ -101,12 +100,12 @@ class JobScratch {
       off_ = 0;
     }
     if (block_ == blocks_.size()) {
-      size_t pages = pagesFor(bytes);
+      size_t n = isolationBlocksFor(bytes);
       if (!blocks_.empty()) {
-        pages = std::max(pages, 2 * blocks_.back().numPages);
+        n = std::max(n, 2 * blocks_.back().numBlocks);
       }
       blocks_.reserve(blocks_.size() + 1);
-      blocks_.push_back(allocPages(pages));
+      blocks_.push_back(allocIsolated(n));
       off_ = 0;
     }
     char* p = static_cast<char*>(blocks_[block_].data) + off_;
@@ -114,11 +113,11 @@ class JobScratch {
     return p;
   }
 
-  static size_t blockBytes(const PageSpan& b) {
-    return b.numPages * MappedPages::pageSize();
+  static size_t blockBytes(const IsolatedSpan& b) {
+    return b.numBlocks * kIsolationBytes;
   }
 
-  std::vector<PageSpan> blocks_;
+  std::vector<IsolatedSpan> blocks_;
   size_t block_ = 0;
   size_t off_ = 0;
 };

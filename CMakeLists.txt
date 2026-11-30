@@ -109,6 +109,14 @@ option(DISPENSO_ASYMMETRIC_FENCE "Use process-wide (asymmetric) fences where ava
 # The portable (mutex and condition variable) waits and wakes on every platform, so they are tested
 # where each platform's own (futex, ulock, WaitOnAddress) would otherwise be used.
 option(DISPENSO_PORTABLE_NOTIFIERS "Use the portable mutex-based notifiers instead of the platform's" OFF)
+# Scheduler state that every pool thread polls (task set state and counts, job descriptors, job
+# scratch) gets 4 KB isolation blocks of its own, so a hot neighbour in the caller's memory cannot
+# slow the pool down; ON trades that for memory (see docs/building.md). It changes the layout of
+# types in the headers, so it is a public definition.
+option(DISPENSO_NO_REGION_ISOLATION "Keep scheduler state in ordinary memory instead of 4 KB isolation blocks" OFF)
+# Bytes of free isolation blocks the library keeps per run length (empty: the default, 1 MiB; 0:
+# no cache).
+set(DISPENSO_ISOLATION_CACHE_BYTES "" CACHE STRING "Bytes of free isolation blocks cached per run length")
 # Intel's JCC erratum microcode (Skylake through Comet Lake and Cascade Lake) stops a jump that
 # crosses or ends on a 32-byte boundary from running out of the decoded-uop cache, so where the
 # linker happens to place a tight loop decides whether it runs from that cache or the legacy

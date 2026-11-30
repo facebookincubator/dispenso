@@ -32,11 +32,11 @@
 // docs/development/proposals/work_stealing_jobs.md and
 // docs/development/architecture/scheduling_references.md.
 //
-// Memory: a job is one block of pages of its own from the job descriptor cache (jd_cache.h): its
-// header and leaf membership, then, from a page boundary, a record for every slot, each record's
-// written lines kDestructiveInterferenceSize apart. Nothing a caller keeps nearby (its stack, say)
-// shares a page with the lines every participant polls, and a region of a steady size reuses a
-// block already laid out.
+// Memory: a job is one run of isolation blocks of its own from the job descriptor cache
+// (jd_cache.h, isolated_memory.h): its header and leaf membership, then, from a block boundary, a
+// record for every slot, each record's written lines kDestructiveInterferenceSize apart. Nothing a
+// caller keeps nearby (its stack, say) shares a 4K block with the lines every participant polls,
+// and a region of a steady size reuses a block already laid out.
 
 #pragma once
 
@@ -52,8 +52,8 @@
 #include <dispenso/chase_lev_deque.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/epoch_waiter.h>
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/detail/jd_cache.h>
-#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/module_slot.h>
 #include <dispenso/detail/weyl_probe.h>
 #include <dispenso/platform.h>
@@ -192,7 +192,7 @@ DISPENSO_INLINE RegionContext& regionContext() {
 
 struct RegionJob : JobDescriptor {
   // The block's layout depends only on the topology and the block's capacity, so a reused block
-  // is already laid out: the header and leaf membership, then the records from a page boundary
+  // is already laid out: the header and leaf membership, then the records from a block boundary
   // (records are written by their owners; the header and membership are read by every thief).
   static size_t jobAt() {
     return sizeof(RegionBlockState);
@@ -202,8 +202,7 @@ struct RegionJob : JobDescriptor {
     return (jobAt() + sizeof(RegionJob) + kAlign - 1) / kAlign * kAlign;
   }
   static size_t recordsAt(size_t numMembers) {
-    const size_t page = MappedPages::pageSize();
-    return (membersAt() + sizeof(std::atomic<int32_t>) * numMembers + page - 1) / page * page;
+    return isolationRoundUp(membersAt() + sizeof(std::atomic<int32_t>) * numMembers);
   }
 
   static RegionJob* create(ThreadPool& p, size_t n) {

@@ -14,8 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/detail/job_region.h>
-#include <dispenso/detail/mapped_pages.h>
 
 #include <gtest/gtest.h>
 
@@ -25,26 +25,26 @@ using dispenso::detail::jdCacheStats;
 using dispenso::detail::JdKind;
 using dispenso::detail::jdRelease;
 
-TEST(JdCache, BlocksArePageAlignedAndBigEnough) {
-  const size_t page = dispenso::detail::MappedPages::pageSize();
-  for (size_t bytes : {size_t{1}, page, page + 1, 5 * page, 17 * page, 100 * page + 3}) {
+TEST(JdCache, BlocksAreAlignedAndBigEnough) {
+  const size_t block = dispenso::detail::kIsolationBytes;
+  for (size_t bytes : {size_t{1}, block, block + 1, 5 * block, 17 * block, 100 * block + 3}) {
     JdBlock b = jdAcquire(JdKind::kRegion, bytes);
     ASSERT_NE(b.data, nullptr);
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(b.data) % page, 0u);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(b.data) % block, 0u);
     EXPECT_GE(b.bytes, bytes);
-    // At most a quarter over, rounded up to whole pages.
-    EXPECT_LE(b.bytes, (bytes + page - 1) / page * page * 5 / 4 + page);
+    // At most a quarter over, rounded up to whole isolation blocks.
+    EXPECT_LE(b.bytes, (bytes + block - 1) / block * block * 5 / 4 + block);
     std::memset(b.data, 0xab, b.bytes);
     jdRelease(JdKind::kRegion, b);
   }
 }
 
 TEST(JdCache, ReleasedBlockIsReused) {
-  const size_t page = dispenso::detail::MappedPages::pageSize();
-  JdBlock a = jdAcquire(JdKind::kRegion, 3 * page);
+  const size_t block = dispenso::detail::kIsolationBytes;
+  JdBlock a = jdAcquire(JdKind::kRegion, 3 * block);
   a.data[0] = 42;
   jdRelease(JdKind::kRegion, a);
-  JdBlock b = jdAcquire(JdKind::kRegion, 3 * page);
+  JdBlock b = jdAcquire(JdKind::kRegion, 3 * block);
   // The cache holds several blocks per kind; a block of the same class comes back, laid out as it
   // was left.
   EXPECT_FALSE(b.fresh);
@@ -55,26 +55,26 @@ TEST(JdCache, ReleasedBlockIsReused) {
 // Blocks of many other sizes, released once and never asked for again, must not keep a size in
 // steady use from being cached (as after pools of other sizes, or a pool's resize).
 TEST(JdCache, SizeInUseIsCachedAfterManyOtherSizes) {
-  const size_t page = dispenso::detail::MappedPages::pageSize();
+  const size_t block = dispenso::detail::kIsolationBytes;
   std::vector<JdBlock> others;
-  for (size_t pages = 1; pages <= 64; pages *= 2) {
+  for (size_t blocks = 1; blocks <= 64; blocks *= 2) {
     for (size_t extra : {size_t{0}, size_t{1}}) {
-      others.push_back(jdAcquire(JdKind::kRegion, (pages + extra) * page));
+      others.push_back(jdAcquire(JdKind::kRegion, (blocks + extra) * block));
     }
   }
   for (const JdBlock& b : others) {
     jdRelease(JdKind::kRegion, b);
   }
-  JdBlock a = jdAcquire(JdKind::kRegion, 300 * page);
+  JdBlock a = jdAcquire(JdKind::kRegion, 300 * block);
   jdRelease(JdKind::kRegion, a);
-  JdBlock b = jdAcquire(JdKind::kRegion, 300 * page);
+  JdBlock b = jdAcquire(JdKind::kRegion, 300 * block);
   EXPECT_FALSE(b.fresh);
   EXPECT_EQ(b.bytes, a.bytes);
   jdRelease(JdKind::kRegion, b);
 }
 
 TEST(JdCache, ConcurrentAcquireAndReleaseHandOutDistinctBlocks) {
-  const size_t page = dispenso::detail::MappedPages::pageSize();
+  const size_t block = dispenso::detail::kIsolationBytes;
   constexpr int kThreads = 16;
   constexpr int kRounds = 2000;
   std::vector<std::thread> threads;
@@ -82,7 +82,7 @@ TEST(JdCache, ConcurrentAcquireAndReleaseHandOutDistinctBlocks) {
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([&, t]() {
       for (int r = 0; r < kRounds; ++r) {
-        JdBlock b = jdAcquire(JdKind::kRegion, (1 + (r + t) % 3) * page);
+        JdBlock b = jdAcquire(JdKind::kRegion, (1 + (r + t) % 3) * block);
         // Nobody else holds this block: what we write stays.
         const unsigned char mark = static_cast<unsigned char>(t * 7 + r);
         std::memset(b.data, mark, 64);
@@ -152,6 +152,6 @@ TEST(JdCache, ConcurrentAndNestedRegionsReuseBlocks) {
   const uint64_t hits = after.hits - warm.hits;
   const uint64_t misses = after.misses - warm.misses;
   // At most as many regions are open at once as there are opening threads plus the pool's job
-  // slots, which the cache's slots and allocPages' cache cover; most acquisitions are hits.
+  // slots, which the cache's slots and allocIsolated's cache cover; most acquisitions are hits.
   EXPECT_GT(hits, misses);
 }
