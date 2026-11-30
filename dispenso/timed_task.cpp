@@ -189,7 +189,16 @@ void TimedTaskScheduler::timeQueueRunLoop() {
       detail::cpuRelax();
     } else {
       lk.unlock();
+#if defined(__APPLE__)
+      // macOS lets a timed wait end late by an amount that grows with the wait (timer coalescing:
+      // on an M5, 0.07 ms late after 0.24 ms, 0.6 ms after 2.4 ms, 2 ms after 24 ms), so one long
+      // sleep can land past kWakeMargin and past the deadline. Sleeping at most half of what is
+      // left keeps each wait's lateness well inside what remains, and the last one ends in the
+      // spin window: about log2(wait / kSpinWindow) wakes per deadline.
+      curEpoch = sleepFor(curEpoch, std::min(timeRemaining - kWakeMargin, 0.5 * timeRemaining));
+#else
       curEpoch = sleepFor(curEpoch, timeRemaining - kWakeMargin);
+#endif // __APPLE__
     }
   }
 }
