@@ -7,7 +7,6 @@
 
 #if defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
 
-#include <dispenso/completion_event.h>
 #include <dispenso/coroutine/future_awaitable.h>
 #include <dispenso/coroutine/schedule.h>
 #include <dispenso/coroutine/sync_wait.h>
@@ -16,13 +15,10 @@
 
 #include <atomic>
 #include <chrono>
-#include <exception>
 #include <future>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -32,59 +28,6 @@
 namespace {
 
 using dispenso::Task;
-
-template <typename T>
-class ExposedTask : public Task<T> {
- public:
-  explicit ExposedTask(Task<T>&& task) : Task<T>(std::move(task)) {}
-  using Task<T>::handle_m;
-
-  auto handle() const noexcept {
-    return handle_m;
-  }
-};
-
-template <typename T>
-struct TaskResult {
-  dispenso::CompletionEvent event;
-  std::exception_ptr exception;
-  std::optional<T> value;
-};
-
-template <>
-struct TaskResult<void> {
-  dispenso::CompletionEvent event;
-  std::exception_ptr exception;
-};
-
-template <typename T>
-Task<void> captureResult(Task<T> task, TaskResult<T>& result) {
-  try {
-    if constexpr (std::is_void_v<T>) {
-      co_await std::move(task);
-    } else {
-      result.value.emplace(co_await std::move(task));
-    }
-  } catch (...) {
-    result.exception = std::current_exception();
-  }
-  result.event.notify();
-}
-
-template <typename T>
-auto runTask(Task<T> task) {
-  TaskResult<T> result;
-  ExposedTask<void> exposed(captureResult(std::move(task), result));
-  exposed.handle().resume();
-  result.event.wait();
-
-  if (result.exception) {
-    std::rethrow_exception(result.exception);
-  }
-  if constexpr (!std::is_void_v<T>) {
-    return std::move(*result.value);
-  }
-}
 
 Task<int> countRuns(int& runs) {
   ++runs;
@@ -171,6 +114,67 @@ Task<int> awaitPendingFuture(std::atomic<int>& gate) {
   co_return co_await future;
 }
 
+struct RacingFutureAwaiter {
+  RacingFutureAwaiter(
+      dispenso::Future<int> future,
+      std::atomic<bool>& trigger,
+      const std::atomic<bool>& ready,
+      bool forceReadyBeforeSuspend)
+      : ready_m(ready),
+        forceReadyBeforeSuspend_m(forceReadyBeforeSuspend),
+        trigger_m(trigger),
+        inner_m(dispenso::operator co_await(std::move(future))) {}
+
+  bool await_ready() {
+    const bool ready = inner_m.await_ready();
+    trigger_m.store(true, std::memory_order_release);
+    return ready;
+  }
+
+  auto await_suspend(std::coroutine_handle<> handle) {
+    if (forceReadyBeforeSuspend_m) {
+      while (!ready_m.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+    }
+    return inner_m.await_suspend(handle);
+  }
+
+  decltype(auto) await_resume() {
+    return inner_m.await_resume();
+  }
+
+ private:
+  const std::atomic<bool>& ready_m;
+  bool forceReadyBeforeSuspend_m;
+  std::atomic<bool>& trigger_m;
+  decltype(dispenso::operator co_await(std::declval<dispenso::Future<int>>())) inner_m;
+};
+
+Task<int> awaitRacingFuture(
+    dispenso::Future<int> future,
+    std::atomic<bool>& trigger,
+    const std::atomic<bool>& ready,
+    bool forceReadyBeforeSuspend) {
+  co_return co_await RacingFutureAwaiter{
+      std::move(future), trigger, ready, forceReadyBeforeSuspend};
+}
+
+Task<int> awaitThrowingPoolFuture(dispenso::ThreadPool& pool) {
+  dispenso::Future<int> future(
+      []() -> int { throw std::runtime_error("future pool boom"); },
+      pool,
+      std::launch::async,
+      dispenso::kNotDeferred);
+  co_return co_await future;
+}
+
+Task<int> throwingOnPool(dispenso::ThreadPool& pool) {
+  co_await dispenso::schedule_on(pool);
+  throw std::runtime_error("pool boom");
+  co_return 0;
+}
+
 Task<void> awaitVoidFuture(dispenso::Future<void> future) {
   co_await future;
   co_return;
@@ -194,7 +198,7 @@ TEST(Task, LazyStart) {
   int runs = 0;
   Task<int> task = countRuns(runs);
   EXPECT_EQ(runs, 0);
-  EXPECT_EQ(runTask(std::move(task)), 42);
+  EXPECT_EQ(dispenso::sync_wait(std::move(task)), 42);
   EXPECT_EQ(runs, 1);
 }
 
@@ -209,7 +213,7 @@ TEST(Task, NeverAwaitedDoesNotRun) {
 TEST(Task, Move) {
   Task<int> first = answer(3);
   Task<int> second = std::move(first);
-  EXPECT_EQ(runTask(std::move(second)), 3);
+  EXPECT_EQ(dispenso::sync_wait(std::move(second)), 3);
 }
 
 TEST(Task, BoolAndMovedFrom) {
@@ -219,11 +223,11 @@ TEST(Task, BoolAndMovedFrom) {
   Task<int> second = std::move(first);
   EXPECT_FALSE(static_cast<bool>(first));
   EXPECT_TRUE(static_cast<bool>(second));
-  EXPECT_EQ(runTask(std::move(second)), 1);
+  EXPECT_EQ(dispenso::sync_wait(std::move(second)), 1);
 }
 
 TEST(Task, NonDefaultConstructibleResult) {
-  EXPECT_EQ(runTask(noDefault()).value, 9);
+  EXPECT_EQ(dispenso::sync_wait(noDefault()).value, 9);
 }
 
 TEST(Task, DetachRunsToCompletion) {
@@ -238,31 +242,31 @@ TEST(Task, DetachRunsToCompletion) {
 }
 
 TEST(Task, NestedAwait) {
-  EXPECT_EQ(runTask(threeDeep(10)), 12);
+  EXPECT_EQ(dispenso::sync_wait(threeDeep(10)), 12);
 }
 
 TEST(Task, ExceptionPropagation) {
-  EXPECT_THROW(runTask(throwingValue()), std::runtime_error);
+  EXPECT_THROW(dispenso::sync_wait(throwingValue()), std::runtime_error);
 }
 
 TEST(Task, VoidResult) {
   int out = 0;
-  runTask(writeValue(out));
+  dispenso::sync_wait(writeValue(out));
   EXPECT_EQ(out, 7);
 }
 
 TEST(Task, VoidExceptionPropagation) {
-  EXPECT_THROW(runTask(throwingVoid()), std::runtime_error);
+  EXPECT_THROW(dispenso::sync_wait(throwingVoid()), std::runtime_error);
 }
 
 TEST(Task, MoveOnlyResult) {
-  auto result = runTask(moveOnly());
+  auto result = dispenso::sync_wait(moveOnly());
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(*result, 42);
 }
 
 TEST(Task, DeepChainUsesSymmetricTransfer) {
-  EXPECT_EQ(runTask(deep(100000)), 100000);
+  EXPECT_EQ(dispenso::sync_wait(deep(100000)), 100000);
 }
 
 TEST(SyncWait, Value) {
@@ -295,22 +299,42 @@ TEST(SyncWait, PoolOverload) {
   EXPECT_NE(after, std::this_thread::get_id());
 }
 
+TEST(SyncWait, PoolOverloadResults) {
+  dispenso::ThreadPool pool(1);
+
+  EXPECT_EQ(dispenso::sync_wait(answer(11), pool), 11);
+  int out = 0;
+  dispenso::sync_wait(writeValue(out), pool);
+  EXPECT_EQ(out, 7);
+  auto result = dispenso::sync_wait(moveOnly(), pool);
+  ASSERT_NE(result, nullptr);
+  EXPECT_EQ(*result, 42);
+}
+
+TEST(SyncWait, PoolOverloadExceptionPropagation) {
+  dispenso::ThreadPool pool(1);
+
+  EXPECT_THROW(dispenso::sync_wait(throwingValue(), pool), std::runtime_error);
+  EXPECT_THROW(dispenso::sync_wait(throwingVoid(), pool), std::runtime_error);
+  EXPECT_THROW(dispenso::sync_wait(throwingOnPool(pool), pool), std::runtime_error);
+}
+
 TEST(FutureAwaitable, ReadyLvalue) {
   auto future = dispenso::make_ready_future(5);
-  EXPECT_EQ(runTask(awaitFuture(future)), 5);
+  EXPECT_EQ(dispenso::sync_wait(awaitFuture(future)), 5);
 }
 
 TEST(FutureAwaitable, ReadyRvalue) {
-  EXPECT_EQ(runTask(awaitReadyFutureRvalue()), 6);
+  EXPECT_EQ(dispenso::sync_wait(awaitReadyFutureRvalue()), 6);
 }
 
 TEST(FutureAwaitable, Void) {
-  runTask(awaitVoidFuture(dispenso::make_ready_future()));
+  dispenso::sync_wait(awaitVoidFuture(dispenso::make_ready_future()));
 }
 
 TEST(FutureAwaitable, ExceptionPropagation) {
   auto future = dispenso::async([]() -> int { throw std::runtime_error("future boom"); });
-  EXPECT_THROW(runTask(awaitFuture(std::move(future))), std::runtime_error);
+  EXPECT_THROW(dispenso::sync_wait(awaitFuture(std::move(future))), std::runtime_error);
 }
 
 TEST(FutureAwaitable, Pending) {
@@ -326,12 +350,47 @@ TEST(FutureAwaitable, Pending) {
   feeder.join();
 }
 
+TEST(FutureAwaitable, CrossThreadCompletionStress) {
+  constexpr int kIterations = 256;
+  dispenso::ThreadPool pool(4);
+
+  for (int i = 0; i < kIterations; ++i) {
+    const bool forceReadyBeforeSuspend = (i % 2) == 1;
+    std::atomic<bool> trigger{false};
+    std::atomic<bool> ready{false};
+    dispenso::Future<int> future(
+        [&trigger, value = i + 1]() -> int {
+          while (!trigger.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+          }
+          return value;
+        },
+        pool,
+        std::launch::async,
+        dispenso::kNotDeferred);
+    if (forceReadyBeforeSuspend) {
+      future.then(
+          [&ready](dispenso::Future<int>&&) { ready.store(true, std::memory_order_release); },
+          dispenso::kImmediateInvoker);
+    }
+
+    EXPECT_EQ(
+        dispenso::sync_wait(awaitRacingFuture(future, trigger, ready, forceReadyBeforeSuspend)),
+        i + 1);
+  }
+}
+
+TEST(FutureAwaitable, PoolExceptionPropagation) {
+  dispenso::ThreadPool pool(1);
+  EXPECT_THROW(dispenso::sync_wait(awaitThrowingPoolFuture(pool)), std::runtime_error);
+}
+
 TEST(ScheduleOn, SwitchesThread) {
   dispenso::ThreadPool pool(1);
   std::thread::id before;
   std::thread::id after;
 
-  EXPECT_EQ(runTask(switchThreads(pool, before, after)), 1);
+  EXPECT_EQ(dispenso::sync_wait(switchThreads(pool, before, after)), 1);
   EXPECT_EQ(before, std::this_thread::get_id());
   EXPECT_NE(after, std::this_thread::get_id());
 }
@@ -341,7 +400,7 @@ TEST(ScheduleOn, NestedScheduling) {
   std::thread::id first;
   std::thread::id second;
 
-  EXPECT_EQ(runTask(nestedSchedule(pool, first, second)), 2);
+  EXPECT_EQ(dispenso::sync_wait(nestedSchedule(pool, first, second)), 2);
   EXPECT_NE(first, std::this_thread::get_id());
   EXPECT_EQ(second, first);
 }
@@ -349,24 +408,20 @@ TEST(ScheduleOn, NestedScheduling) {
 TEST(ScheduleOn, UnderLoad) {
   dispenso::ThreadPool pool(4);
   constexpr int kCount = 64;
-  std::vector<std::unique_ptr<TaskResult<int>>> results;
-  std::vector<std::unique_ptr<ExposedTask<void>>> tasks;
-  results.reserve(static_cast<size_t>(kCount));
-  tasks.reserve(static_cast<size_t>(kCount));
+  std::vector<int> results(static_cast<size_t>(kCount), 0);
+  std::vector<std::thread> waiters;
+  waiters.reserve(static_cast<size_t>(kCount));
 
   for (int i = 0; i < kCount; ++i) {
-    results.push_back(std::make_unique<TaskResult<int>>());
-    tasks.push_back(
-        std::make_unique<ExposedTask<void>>(captureResult(loadedTask(pool, i), *results.back())));
+    waiters.emplace_back([&pool, &results, i] {
+      results[static_cast<size_t>(i)] = dispenso::sync_wait(loadedTask(pool, i));
+    });
   }
-  for (auto& task : tasks) {
-    task->handle().resume();
-  }
-  for (auto& result : results) {
-    result->event.wait();
+  for (auto& waiter : waiters) {
+    waiter.join();
   }
   for (int i = 0; i < kCount; ++i) {
-    EXPECT_EQ(*results[static_cast<size_t>(i)]->value, i + 1);
+    EXPECT_EQ(results[static_cast<size_t>(i)], i + 1);
   }
 }
 
