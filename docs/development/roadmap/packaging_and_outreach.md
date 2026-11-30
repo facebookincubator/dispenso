@@ -58,15 +58,19 @@ header:
 
 - Integration examples (game engines, scientific computing)
 - **Build times of tests and benchmarks** (a short sprint). A few translation units take far
-  longer than the rest and set the length of a parallel build. On the 112-thread Xeon, during a
-  full parallel build: `tests/chunked_for_test.cpp` about 150 s, `tests/greedy_for_test.cpp` and
-  `tests/greedy_for_ranges_test.cpp` about 85-95 s, `benchmarks/concurrent_vector_benchmark.cpp`
-  about 80 s, the four `concurrent_vector_*_test.cpp` 45-60 s, and
-  `benchmarks/cascading_parallel_for_benchmark.cpp`, `nested_for_benchmark.cpp`,
-  `mixed_workload_benchmark.cpp` and `tree_benchmark.cpp` 30-60 s. Measure each one alone first
-  (`-ftime-trace`), then try explicit template instantiation of the instantiations that repeat
-  (for example the `parallel_for` overloads and `ConcurrentVector` element types the tests use),
-  splitting the largest test files, and trimming header includes.
+  longer than the rest and set the length of a parallel build. Measured alone (GCC 14, -O3, the
+  112-thread Xeon), the 1.7 stack doubled the slowest: `tests/chunked_for_test.cpp` 73 -> 143 s,
+  `tests/greedy_for_test.cpp` 59 -> 116 s, `tests/greedy_for_ranges_test.cpp` 56 -> 83 s,
+  `benchmarks/cascading_parallel_for_benchmark.cpp` 34 -> 91 s. Those three tests are now split by
+  section (the slowest piece about 60 s). Clang's `-ftime-trace` of `chunked_for_test` shows why
+  explicit instantiation would not help: parsing and instantiation are 11 s of 146 s, and the
+  optimizer the rest. Each `parallel_for` call site has its own lambda type, so the scheduler
+  around it is generated and optimized again per call site, about 4 s each (2 s before the
+  stack); nothing repeats across call sites to instantiate once. Users' translation units that
+  call `parallel_for` often pay the same. The fix is less code per call site: only the parts that
+  run the body depend on its type, and the scheduling around them goes through code that does not.
+  Keep one call site of the body and never take its address: a second call site stopped bodies
+  inlining (18-80% slower loops), and taking the address stopped vectorization (4x on FreeBSD).
 - Discord/Slack community channel
 - Benchmark dashboard follow-ups:
   - In every rw_lock chart, on all four platforms, each lock is missing results at some thread counts, and `std::shared_mutex` and `dispenso::RWLock` are missing different ones. The sweeps differ on purpose (the `RWLock` spin lock stops at the small-pool counts; the read-heavy periods of the scalable locks also run the machine's thread count), so the chart should say so or plot each lock's own counts.
