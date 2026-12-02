@@ -196,6 +196,9 @@ class FutureImplBase : private FutureImplResultMember<Result> {
   void decRefCountMaybeDestroy() {
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&refCount_);
     if (refCount_.fetch_sub(1, std::memory_order_release) == 1) {
+      // Every other owner's writes (each released its reference above) must be visible before the
+      // state is destroyed: the release decrements pair with this fence, as in shared_ptr.
+      std::atomic_thread_fence(std::memory_order_acquire);
       DISPENSO_TSAN_ANNOTATE_HAPPENS_AFTER(&refCount_);
       dealloc();
     }
