@@ -238,8 +238,8 @@ class MpmcRingBuffer {
     // At destruction time there must be no concurrent access, so we can
     // read head/tail relaxed and walk forward, destroying elements whose
     // sequence numbers indicate they contain data.
-    size_t head = head_.load(std::memory_order_relaxed);
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    Counter head = head_.load(std::memory_order_relaxed);
+    Counter tail = tail_.load(std::memory_order_relaxed);
     while (head != tail) {
       size_t pos = wrapIndex(head);
       dataPtr(slots_[pos])->~T();
@@ -367,7 +367,7 @@ class MpmcRingBuffer {
         std::is_nothrow_move_assignable<T>::value,
         "MpmcRingBuffer::try_pop(T&) requires a nothrow-move-assignable T; "
         "use try_pop() or try_pop_into() for nothrow-move-constructible-only types");
-    size_t head = head_.load(std::memory_order_relaxed);
+    Counter head = head_.load(std::memory_order_relaxed);
     // Fast empty-check: a relaxed tail load is much cheaper than the acquire
     // slot.seq load below (esp. on weak-memory architectures: ldr vs ldar).
     // Callers that poll many sources for work hit this path constantly.
@@ -375,8 +375,8 @@ class MpmcRingBuffer {
       return false;
     }
     Slot& slot = slots_[wrapIndex(head)];
-    size_t seq = slot.seq.load(std::memory_order_acquire);
-    intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(head + 1);
+    Counter seq = slot.seq.load(std::memory_order_acquire);
+    int64_t diff = static_cast<int64_t>(seq - (head + 1));
     if (diff == 0) {
       if (head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {
         T* elem = dataPtr(slot);
@@ -411,13 +411,13 @@ class MpmcRingBuffer {
    * @endcode
    */
   OpResult<T> try_pop() {
-    size_t head = head_.load(std::memory_order_relaxed);
+    Counter head = head_.load(std::memory_order_relaxed);
     if (head == tail_.load(std::memory_order_relaxed)) {
       return {};
     }
     Slot& slot = slots_[wrapIndex(head)];
-    size_t seq = slot.seq.load(std::memory_order_acquire);
-    intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(head + 1);
+    Counter seq = slot.seq.load(std::memory_order_acquire);
+    int64_t diff = static_cast<int64_t>(seq - (head + 1));
     if (diff == 0) {
       if (head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {
         T* elem = dataPtr(slot);
@@ -446,13 +446,13 @@ class MpmcRingBuffer {
    * @note This operation is lock-free and fail-fast (no retry loop).
    */
   bool try_pop_into(T* storage) {
-    size_t head = head_.load(std::memory_order_relaxed);
+    Counter head = head_.load(std::memory_order_relaxed);
     if (head == tail_.load(std::memory_order_relaxed)) {
       return false;
     }
     Slot& slot = slots_[wrapIndex(head)];
-    size_t seq = slot.seq.load(std::memory_order_acquire);
-    intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(head + 1);
+    Counter seq = slot.seq.load(std::memory_order_acquire);
+    int64_t diff = static_cast<int64_t>(seq - (head + 1));
     if (diff == 0) {
       if (head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {
         T* elem = dataPtr(slot);
@@ -501,14 +501,14 @@ class MpmcRingBuffer {
       count = kBufferSize;
     }
 
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    Counter tail = tail_.load(std::memory_order_relaxed);
 
     // Validate each slot in the reservation range.
     size_t available = 0;
     for (size_t i = 0; i < count; ++i) {
       Slot& slot = slots_[wrapIndex(tail + i)];
-      size_t seq = slot.seq.load(std::memory_order_acquire);
-      intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(tail + i);
+      Counter seq = slot.seq.load(std::memory_order_acquire);
+      int64_t diff = static_cast<int64_t>(seq - (tail + i));
       if (diff != 0) {
         break;
       }
@@ -539,8 +539,8 @@ class MpmcRingBuffer {
    *       from any thread, but the result is only a hint.
    */
   bool empty() const {
-    size_t head = head_.load(std::memory_order_relaxed);
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    Counter head = head_.load(std::memory_order_relaxed);
+    Counter tail = tail_.load(std::memory_order_relaxed);
     return head == tail;
   }
 
@@ -553,8 +553,8 @@ class MpmcRingBuffer {
    *       from any thread, but the result is only a hint.
    */
   bool full() const {
-    size_t head = head_.load(std::memory_order_relaxed);
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    Counter head = head_.load(std::memory_order_relaxed);
+    Counter tail = tail_.load(std::memory_order_relaxed);
     return (tail - head) >= kBufferSize;
   }
 
@@ -568,9 +568,9 @@ class MpmcRingBuffer {
    *       momentarily exceed capacity() under concurrent modification.
    */
   size_type size() const {
-    size_t head = head_.load(std::memory_order_relaxed);
-    size_t tail = tail_.load(std::memory_order_relaxed);
-    return tail - head;
+    Counter head = head_.load(std::memory_order_relaxed);
+    Counter tail = tail_.load(std::memory_order_relaxed);
+    return static_cast<size_type>(tail - head);
   }
 
   /**
@@ -597,8 +597,13 @@ class MpmcRingBuffer {
   static constexpr bool kIsPow2 = (kBufferSize & (kBufferSize - 1)) == 0;
   static constexpr size_t kMask = kBufferSize - 1;
 
-  static size_t wrapIndex(size_t i) {
-    return kIsPow2 ? (i & kMask) : (i % kBufferSize);
+  // Positions and sequence numbers are 64-bit on every target: with a 32-bit size_t they wrapped
+  // after 2^32 operations, which a buffer whose size is not a power of two does not survive (the
+  // position's slot jumps at the wrap and no longer matches the sequence numbers).
+  using Counter = uint64_t;
+
+  static size_t wrapIndex(Counter i) {
+    return static_cast<size_t>(kIsPow2 ? (i & kMask) : (i % kBufferSize));
   }
 
   // Shared single-slot fast path for try_push() and try_emplace(): reserve one slot with a single
@@ -608,10 +613,10 @@ class MpmcRingBuffer {
   // the forwarding adds no runtime cost on the hot path.
   template <typename... Args>
   bool emplaceImpl(Args&&... args) {
-    size_t tail = tail_.load(std::memory_order_relaxed);
+    Counter tail = tail_.load(std::memory_order_relaxed);
     Slot& slot = slots_[wrapIndex(tail)];
-    size_t seq = slot.seq.load(std::memory_order_acquire);
-    intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(tail);
+    Counter seq = slot.seq.load(std::memory_order_acquire);
+    int64_t diff = static_cast<int64_t>(seq - tail);
     if (diff == 0) {
       // ABA-free: tail_ is a monotonic 64-bit counter, so a successful CAS proves no other
       // producer claimed this position since the load (see "Correctness & ABA-freedom" above).
@@ -632,7 +637,7 @@ class MpmcRingBuffer {
   // false sharing between neighbors.
   struct alignas(kCacheLineSize) Slot {
     alignas(T) char data[sizeof(T)];
-    std::atomic<size_t> seq;
+    std::atomic<Counter> seq;
   };
 
   T* dataPtr(Slot& slot) {
@@ -644,10 +649,10 @@ class MpmcRingBuffer {
   }
 
   /// Head index (consumers CAS this forward). Cache-line aligned to avoid false sharing with tail.
-  alignas(kCacheLineSize) std::atomic<size_t> head_{0};
+  alignas(kCacheLineSize) std::atomic<Counter> head_{0};
 
   /// Tail index (producers CAS this forward). Cache-line aligned to avoid false sharing with head.
-  alignas(kCacheLineSize) std::atomic<size_t> tail_{0};
+  alignas(kCacheLineSize) std::atomic<Counter> tail_{0};
 
   /// Per-slot storage with sequence numbers. Each slot is cache-line aligned.
   Slot slots_[kBufferSize];
