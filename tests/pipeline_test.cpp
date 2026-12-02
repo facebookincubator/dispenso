@@ -36,6 +36,16 @@ TEST(Pipeline, SingleStageSerial) {
   EXPECT_EQ(counter, 11);
 }
 
+// A single-stage pipeline on a pool with no threads runs on the caller, as a multi-stage one does.
+TEST(Pipeline, SingleStageOnPoolWithoutThreads) {
+  for (dispenso::ssize_t limit : {dispenso::ssize_t{1}, dispenso::ssize_t{4}}) {
+    dispenso::ThreadPool pool(0);
+    int runs = 0;
+    dispenso::pipeline(pool, dispenso::stage([&runs]() { return ++runs < 10; }, limit));
+    EXPECT_EQ(runs, 10) << "limit " << limit;
+  }
+}
+
 TEST(Pipeline, SingleStageSerialPassRefObject) {
   int counter = 0;
 
