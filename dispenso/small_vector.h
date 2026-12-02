@@ -26,6 +26,7 @@
 #include <functional>
 #include <initializer_list>
 #include <new>
+#include <type_traits>
 #include <utility>
 
 #include <dispenso/platform.h>
@@ -111,16 +112,15 @@ class SmallVector {
     });
   }
 
-  /** Move constructor. Moves elements and leaves @p other empty. **/
-  SmallVector(SmallVector&& other) noexcept : size_(0) {
+  /**
+   * Move constructor. Moves elements and leaves @p other empty. Inline elements are moved one by
+   * one, or copied where T's move constructor can throw (std::move_if_noexcept, as std::vector
+   * does); if that throws, the exception propagates with @p other unchanged and nothing leaked.
+   **/
+  SmallVector(SmallVector&& other) noexcept(std::is_nothrow_move_constructible<T>::value)
+      : size_(0) {
     if (other.isInline()) {
-      // Inline means the heap bit is clear, so size_ is already the count, and
-      // hoisting it keeps the stores below from forcing a reload each pass.
-      const size_type n = other.size_;
-      for (size_type i = 0; i < n; ++i) {
-        new (inlineData() + i) T(std::move(other.inlineData()[i]));
-        other.inlineData()[i].~T();
-      }
+      takeInline(other);
     } else {
       storage_.heap_.ptr = other.storage_.heap_.ptr;
       storage_.heap_.capacity = other.storage_.heap_.capacity;
@@ -147,28 +147,24 @@ class SmallVector {
     return *this;
   }
 
-  /** Move assignment operator. **/
-  SmallVector& operator=(SmallVector&& other) noexcept {
+  /**
+   * Move assignment operator. As the move constructor; if moving an inline element throws, this
+   * vector is left empty and @p other unchanged.
+   **/
+  SmallVector& operator=(SmallVector&& other) noexcept(
+      std::is_nothrow_move_constructible<T>::value) {
     if (this != &other) {
       destroyAll();
+      size_ = 0;
 
       if (other.isInline()) {
-        // Inline means the heap bit is clear, so size_ is already the count,
-        // and hoisting it keeps the stores below from forcing a reload each
-        // pass.
-        const size_type n = other.size_;
-        for (size_type i = 0; i < n; ++i) {
-          new (inlineData() + i) T(std::move(other.inlineData()[i]));
-          other.inlineData()[i].~T();
-        }
+        takeInline(other);
       } else {
         storage_.heap_.ptr = other.storage_.heap_.ptr;
         storage_.heap_.capacity = other.storage_.heap_.capacity;
       }
-      // Count and heap bit both transfer verbatim. Nothing between destroyAll()
-      // and here reads size_: the inline branch goes through inlineData()
-      // rather than data(), and the heap branch overwrites the freed pointer
-      // before anything can observe it.
+      // Count and heap bit both transfer verbatim. size_ was cleared after destroyAll(), so a throw
+      // from takeInline() leaves this vector empty and inline.
       size_ = other.size_;
       other.size_ = 0;
     }
@@ -430,6 +426,21 @@ class SmallVector {
   bool isElement(const T* p) const noexcept {
     const T* begin = data();
     return !std::less<const T*>()(p, begin) && std::less<const T*>()(p, begin + rawSize());
+  }
+
+  // Construct other's inline elements in this vector's inline storage (moved, or copied where T's
+  // move can throw), then destroy them in other. This vector must be inline and hold nothing. If a
+  // construction throws, constructRange destroys what it built and other keeps its elements.
+  // Inline means the heap bit is clear, so other.size_ is the count.
+  void takeInline(SmallVector& other) {
+    const size_type n = other.size_;
+    T* src = other.inlineData();
+    constructRange(inlineData(), 0, n, [src, this](T* p) {
+      new (p) T(std::move_if_noexcept(src[p - inlineData()]));
+    });
+    for (size_type i = 0; i < n; ++i) {
+      src[i].~T();
+    }
   }
 
   // For constructors: run fill(), and if it throws, destroy whatever it built and free any heap
