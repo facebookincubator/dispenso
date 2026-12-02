@@ -21,6 +21,7 @@
 #endif
 #endif // _WIN32
 
+#include <dispenso/detail/priority_impl.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/platform.h>
 #include <dispenso/timed_task.h>
@@ -35,9 +36,11 @@ TimedTaskImpl*& runningTimedTask() {
 
 namespace {
 // The scheduler thread's priority: prio, but kNormal a little above the process's normal threads
-// where the OS allows it without privilege (see raiseTimerThreadPriority).
+// where the OS allows it without privilege (see raiseTimerThreadPriority), and kHigh where the OS
+// refuses kRealtime.
 bool applySchedulerPriority(ThreadPriority prio) {
-  if (!setCurrentThreadPriority(prio)) {
+  if (!detail::setThreadPriority(prio) &&
+      (prio != ThreadPriority::kRealtime || !detail::setThreadPriority(ThreadPriority::kHigh))) {
     return false;
   }
   if (prio == ThreadPriority::kNormal) {
@@ -61,11 +64,9 @@ TimedTaskScheduler::TimedTaskScheduler(ThreadPriority prio) : priority_(prio) {
     }
   }
 #endif // _WIN32
-  thread_ = std::thread([this, prio]() {
+  // The run loop applies priority_ (prio, until setPriority() changes it).
+  thread_ = std::thread([this]() {
     detail::registerFineSchedulerQuanta();
-    if (!applySchedulerPriority(prio)) {
-      std::cerr << "Couldn't set thread priority" << std::endl;
-    }
     timeQueueRunLoop();
   });
 }
@@ -158,11 +159,20 @@ void TimedTaskScheduler::timeQueueRunLoop() {
 
   uint32_t curEpoch = epoch_.current();
 
+  // The priority last asked of the OS, applied once per change: a priority the OS refuses is not
+  // retried on every pass.
+  bool priorityApplied = false;
+  ThreadPriority appliedPriority = ThreadPriority::kNormal;
+
   while (true) {
     {
       std::unique_lock<std::mutex> lk(queueMutex_);
-      if (priority_ != getCurrentThreadPriority()) {
-        applySchedulerPriority(priority_);
+      if (!priorityApplied || priority_ != appliedPriority) {
+        priorityApplied = true;
+        appliedPriority = priority_;
+        if (!applySchedulerPriority(appliedPriority)) {
+          std::cerr << "Couldn't set thread priority" << std::endl;
+        }
       }
 
       if (!running_) {

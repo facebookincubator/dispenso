@@ -136,6 +136,8 @@ class TimedTaskScheduler {
    * Create a TimedTaskScheduler with specified priority
    *
    * @param priority The priority to set.  For highest level of periodicity accuracy, use kRealtime.
+   * Where the OS refuses kRealtime (it needs privilege on Linux and an elevated process on
+   * Windows), the thread runs at kHigh if it can.
    * @note Priorities above kNormal should be used sparingly, and only short-running tasks should be
    * run inline to avoid bad OS responsivity.  When using a ThreadPool Schedulable, tasks can be
    * long running.

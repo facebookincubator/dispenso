@@ -11,6 +11,7 @@ C++ standard level, concepts, coroutines, and API-breaking changes.
 | C++20 concepts | Better error messages with concept constraints | High | [cpp20_concepts](../proposals/cpp20_concepts.md) |
 | Barrier/Semaphore | C++20-style synchronization for C++14/17 | Medium | - |
 | Coroutine integration | Coroutine-based task scheduling | Lower | [coroutines](../proposals/coroutines.md) |
+| Thread priority redesign | Per-thread levels on every platform (no process-wide class changes on Windows), a result that says what was applied, scoped priorities, and real-time as a separate opt-in with period and budget (MMCSS on Windows, QoS and time constraints on macOS, `SCHED_DEADLINE`/`SCHED_FIFO` on Linux). Replaces `setCurrentThreadPriority()`, deprecated in 1.7 | Medium | [thread_priority](../proposals/thread_priority.md) |
 | Single-header amalgamation | Full library in one header | Lower | - |
 
 ## 2.0 (API-breaking changes)
@@ -19,6 +20,7 @@ The following changes require a major version bump due to API breakage:
 
 | Feature | Description |
 |---------|-------------|
+| Remove deprecated thread priority functions | `setCurrentThreadPriority()` and `getCurrentThreadPriority()`, deprecated in 1.7, once their replacement has shipped in a 1.x release. See [thread_priority](../proposals/thread_priority.md). |
 | Remove poll mode | Remove `threadLoopPoll`, the `setSignalingWake(false)` path, and the `DISPENSO_WAKEUP_ENABLE` / `DISPENSO_POLL_PERIOD_US` defines. Signaling wake (futex/WaitOnAddress/ulock) is always-on and well-tested. Poll mode is a legacy fallback that adds code complexity without benefit on any supported platform. |
 | C++17 minimum | Bump minimum standard from C++14 to C++17; 1.8 is the last release that supports C++14. Enables `std::optional` (replacing `OpResult`), `if constexpr`, structured bindings, `[[nodiscard]]`, and `std::string_view`. Simplifies template metaprogramming throughout, and retires dispenso's hand-written over-aligned allocation (see Code TODOs below). |
 | Remove `ConcurrentObjectArena` copying | Copy construction and assignment have no internal users, compile only for trivially copyable `T` (they memcpy whole buffers), and are not safe against a concurrent `grow_by()`. Moving and `swap` stay. They could be deprecated in a 1.x release first, which alters the released stable surface (72h notice, release note). If the comparison in [containers](containers.md) finds no advantage over `ConcurrentVector`, the whole arena is removed instead. |
