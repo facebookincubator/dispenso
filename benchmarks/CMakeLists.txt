@@ -84,8 +84,16 @@ endif()
 
 find_package(folly)
 
-option(BENCHMARK_WITHOUT_LIBCORO "Build benchmarks without libcoro comparison" OFF)
-if(NOT BENCHMARK_WITHOUT_LIBCORO)
+# libcoro is opt-in: it may be cloned from GitHub, and its MSVC support is not
+# something we rely on, so it must not add a network dependency (or a possible
+# build failure) to an ordinary benchmark build.
+option(BENCHMARK_WITH_LIBCORO
+       "Build the libcoro comparison benchmarks (fetches libcoro if not found locally)" OFF)
+# The old negative spelling can still force libcoro off, but never turns it on.
+if(BENCHMARK_WITHOUT_LIBCORO)
+  set(BENCHMARK_WITH_LIBCORO OFF)
+endif()
+if(BENCHMARK_WITH_LIBCORO)
   find_package(libcoro CONFIG QUIET)
   if(NOT libcoro_FOUND)
     if(DEFINED DISPENSO_DEPS_DIR)
@@ -157,7 +165,7 @@ else (FOLLY_LIBRARIES AND NOT ${BENCHMARK_WITHOUT_FOLLY})
   add_compile_definitions(BENCHMARK_WITHOUT_FOLLY)
 endif (FOLLY_LIBRARIES AND NOT ${BENCHMARK_WITHOUT_FOLLY})
 
-if (NOT BENCHMARK_WITHOUT_LIBCORO AND TARGET libcoro)
+if (BENCHMARK_WITH_LIBCORO AND TARGET libcoro)
   if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     # AppleClang's libc++ gates std::stop_token (used by libcoro) behind -fexperimental-library.
     target_compile_options(libcoro PUBLIC -fexperimental-library)
