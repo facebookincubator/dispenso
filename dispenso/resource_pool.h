@@ -14,6 +14,9 @@
 
 #pragma once
 
+#include <cstdio>
+#include <cstdlib>
+
 #include <dispenso/platform.h>
 #include <dispenso/tsan_annotations.h>
 #include <moodycamel/blockingconcurrentqueue.h>
@@ -138,10 +141,20 @@ class ResourcePool {
 
   /**
    * Destruct the ResourcePool.  The user must ensure that all resources are returned to the pool
-   * prior to destroying the pool.
+   * prior to destroying the pool.  If any are still out, it reports how many on stderr and calls
+   * std::abort(), in every build: waiting for them, as it used to in release builds, hung for ever.
    **/
   ~ResourcePool() {
-    assert(pool_.size_approx() == size_);
+    // No other thread may touch the pool now, so the approximate size is exact.
+    const size_t available = pool_.size_approx();
+    if (available != size_) {
+      std::fprintf(
+          stderr,
+          "dispenso::ResourcePool destroyed with %zu of its %zu resources not returned\n",
+          size_ - available,
+          size_);
+      std::abort();
+    }
     for (size_t i = 0; i < size_; ++i) {
       T* t;
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();

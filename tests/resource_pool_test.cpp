@@ -101,3 +101,15 @@ TEST(ResourcePool, ThrowingInitDestroysConstructedResources) {
   EXPECT_EQ(live, 0);
 }
 #endif // __cpp_exceptions
+
+// Destroying a pool while a resource is still out is a user bug; it must fail loudly in every
+// build rather than wait for ever for the resource to come back.
+TEST(ResourcePoolDeathTest, DestroyedWithResourceOut) {
+  EXPECT_DEATH(
+      {
+        auto* pool = new dispenso::ResourcePool<int>(2, []() { return 0; });
+        auto held = pool->acquire();
+        delete pool;
+      },
+      "1 of its 2 resources not returned");
+}
