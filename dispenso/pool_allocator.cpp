@@ -7,6 +7,9 @@
 
 #include <dispenso/pool_allocator.h>
 
+#include <algorithm>
+#include <cassert>
+
 namespace dispenso {
 
 template <bool kThreadSafe>
@@ -16,10 +19,13 @@ PoolAllocatorT<kThreadSafe>::PoolAllocatorT(
     std::function<void*(size_t)> allocFunc,
     std::function<void(void*)> deallocFunc)
     : chunkSize_(chunkSize),
-      allocSize_(allocSize),
-      chunksPerAlloc_(allocSize / chunkSize),
+      // A slab holds at least one chunk: with allocSize below chunkSize, chunksPerAlloc_ was 0 and
+      // alloc() underflowed counting the chunks it pushes.
+      allocSize_(std::max(allocSize, chunkSize)),
+      chunksPerAlloc_(allocSize_ / chunkSize),
       allocFunc_(std::move(allocFunc)),
       deallocFunc_(std::move(deallocFunc)) {
+  assert(chunkSize > 0 && "PoolAllocator needs a chunk size above 0");
   // Start off with at least enough space to store at least one set of chunks.
   chunks_.reserve(chunksPerAlloc_);
 }

@@ -7,8 +7,11 @@
 
 #include <dispenso/pool_allocator.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -20,6 +23,36 @@ TEST(PoolAllocator, SimpleMallocFree) {
   *buf = 'a';
 
   allocator.dealloc(buf);
+}
+
+// A slab size below the chunk size is raised to one chunk: every allocation is its own slab, of
+// at least chunkSize bytes, and the chunks are distinct and reusable.
+TEST(PoolAllocator, SlabSmallerThanChunk) {
+  std::vector<size_t> slabSizes;
+  dispenso::PoolAllocator allocator(
+      64,
+      16,
+      [&slabSizes](size_t bytes) {
+        slabSizes.push_back(bytes);
+        return ::malloc(bytes);
+      },
+      ::free);
+  std::vector<char*> bufs;
+  for (int i = 0; i < 8; ++i) {
+    bufs.push_back(allocator.alloc());
+    std::memset(bufs.back(), i, 64);
+  }
+  EXPECT_EQ(slabSizes.size(), 8u);
+  for (size_t bytes : slabSizes) {
+    EXPECT_GE(bytes, 64u);
+  }
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(bufs[static_cast<size_t>(i)][63], static_cast<char>(i));
+    allocator.dealloc(bufs[static_cast<size_t>(i)]);
+  }
+  char* again = allocator.alloc();
+  EXPECT_NE(again, nullptr);
+  allocator.dealloc(again);
 }
 
 TEST(PoolAllocator, TrackAllocations) {
