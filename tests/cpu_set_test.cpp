@@ -22,6 +22,31 @@
 
 using dispenso::CpuSet;
 
+namespace {
+// One past the highest CPU ID in CpuSet::all(), the bound for scans over CPU IDs. IDs can be
+// sparse and exceed the CPU count, and std::thread::hardware_concurrency() can undercount: on
+// Windows an ID is group * 64 + the CPU's index in its processor group (any number of groups), so
+// e.g. a machine with two groups of 56 has IDs 0-55 and 64-119, and hardware_concurrency() may
+// count only the calling thread's group. (Scans below 1024, the most IDs a CpuSet holds; stops
+// once it has seen every CPU in all().)
+int32_t cpuIdLimit() {
+  static const int32_t limit = []() {
+    constexpr int32_t kCpuSetCapacity = 1024;
+    const auto& allSet = CpuSet::all();
+    int32_t remaining = allSet.count();
+    int32_t end = 0;
+    for (int32_t i = 0; i < kCpuSetCapacity && remaining > 0; ++i) {
+      if (allSet.contains(i)) {
+        --remaining;
+        end = i + 1;
+      }
+    }
+    return end;
+  }();
+  return limit;
+}
+} // namespace
+
 #if defined(__linux__)
 namespace {
 // Whether the kernel reports any cache topology at all.
@@ -570,7 +595,7 @@ TEST(CpuSet, AllSetCoversAllNodeSets) {
   const auto& allSet = CpuSet::all();
   int32_t totalCpus = 0;
   int32_t numNodes = CpuSet::totalNumaNodes();
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
 
   for (int32_t n = 0; n < numNodes; ++n) {
     const auto& nodeSet = CpuSet::node(n);
@@ -676,7 +701,7 @@ TEST(CpuSet, L2GroupsCoverAllCpus) {
   }
 
   // All online CPUs should be covered
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
   const auto& allSet = CpuSet::all();
   for (int32_t i = 0; i < maxCpu; ++i) {
     if (allSet.contains(i)) {
@@ -699,7 +724,7 @@ TEST(CpuSet, L3GroupsCoverAllCpus) {
     }
   }
 
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
   const auto& allSet = CpuSet::all();
   for (int32_t i = 0; i < maxCpu; ++i) {
     if (allSet.contains(i)) {
@@ -716,9 +741,9 @@ TEST(CpuSet, L2GroupsAreSubsetsOfL3Groups) {
   }
 
   // Build L3 membership map: CPU -> L3 group index. Size by the actual max CPU
-  // ID across both group sets — CPU IDs can be sparse or exceed the online
-  // count, so hardware_concurrency() alone can under-size the vector.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // ID in all(), the L3 groups and the L2 groups (see cpuIdLimit), so no CPU indexes
+  // past the end.
+  int32_t maxCpu = cpuIdLimit();
   for (const auto& g : l3Groups) {
     for (int32_t cpu : g.cpus) {
       maxCpu = std::max(maxCpu, cpu + 1);
@@ -814,7 +839,7 @@ TEST_F(CpuSetBindTest, BindToRange) {
 
   // Find the first two online CPUs.
   int32_t cpu0 = -1, cpu1 = -1;
-  const int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  const int32_t maxCpu = cpuIdLimit();
   for (int32_t i = 0; i < maxCpu && cpu1 < 0; ++i) {
     if (allSet.contains(i)) {
       if (cpu0 < 0) {
@@ -892,10 +917,10 @@ TEST(CpuSet, BuildThreadGroupsCoversAllCpus) {
   auto groups = CpuSet::buildThreadGroups();
   const auto& allSet = CpuSet::all();
 
-  // CPU IDs can be sparse and exceed hardware_concurrency() on some platforms
-  // (e.g. Windows processor groups), so derive the scan limit from both the
-  // group data and hardware_concurrency() to cover all possible IDs.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // CPU IDs can be sparse and exceed the CPU count (e.g. Windows processor
+  // groups), so scan every ID in all() and in the thread groups (see cpuIdLimit) to
+  // cover all possible IDs.
+  int32_t maxCpu = cpuIdLimit();
   std::set<int32_t> covered;
   for (const auto& group : groups) {
     for (int32_t cpu : group.cpus) {
@@ -923,9 +948,9 @@ TEST(CpuSet, BuildThreadGroupsNeverSplitsL2) {
   auto groups = CpuSet::buildThreadGroups();
 
   // Build group membership: CPU -> thread group index. Size by the actual max
-  // CPU ID across both group sets — CPU IDs can be sparse or exceed the online
-  // count, so hardware_concurrency() alone can under-size the vector.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // CPU ID in all(), the thread groups and the L2 groups (see cpuIdLimit), so
+  // no CPU indexes past the end.
+  int32_t maxCpu = cpuIdLimit();
   for (const auto& g : groups) {
     for (int32_t cpu : g.cpus) {
       maxCpu = std::max(maxCpu, cpu + 1);
@@ -966,10 +991,10 @@ TEST(CpuSet, BuildThreadGroupsNeverCrossesL3) {
 
   auto groups = CpuSet::buildThreadGroups();
 
-  // Build L3 membership. Size by the actual max CPU ID across both group sets —
-  // CPU IDs can be sparse or exceed the online count, so hardware_concurrency()
-  // alone can under-size the vector.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // Build L3 membership. Size by the actual max CPU ID in all(), the L3 groups
+  // and the thread groups, so no CPU indexes past the end (CPU IDs can be
+  // sparse or exceed the CPU count; see cpuIdLimit).
+  int32_t maxCpu = cpuIdLimit();
   for (const auto& g : l3Groups) {
     for (int32_t cpu : g.cpus) {
       maxCpu = std::max(maxCpu, cpu + 1);
@@ -1068,7 +1093,7 @@ TEST(CpuSet, BuildThreadGroupsClampsBelowL2Atom) {
   for (const auto& g : groups) {
     covered.insert(g.cpus.begin(), g.cpus.end());
   }
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
   const auto& allSet = CpuSet::all();
   for (int32_t i = 0; i < maxCpu; ++i) {
     if (allSet.contains(i)) {

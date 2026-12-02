@@ -18,6 +18,13 @@
 #include <dispenso/task_set.h>
 #include <gtest/gtest.h>
 
+// The threads that run a parallel_for on the global pool: its workers and the caller. Not
+// std::thread::hardware_concurrency(), which on Windows past one processor group (more than 64
+// logical CPUs) may count only the calling thread's group, while the pool spans every group.
+static int loopThreads() {
+  return static_cast<int>(dispenso::globalThreadPool().numThreads()) + 1;
+}
+
 TEST(ChunkedFor, SimpleLoop) {
   int w = 1024;
   int h = 1024;
@@ -76,9 +83,7 @@ TEST(ChunkedFor, SimpleLoopStatic) {
       });
 
   EXPECT_EQ(sum.load(std::memory_order_relaxed), w * h * 7);
-  EXPECT_LE(
-      numCalls.load(std::memory_order_relaxed),
-      static_cast<int>(std::thread::hardware_concurrency()));
+  EXPECT_LE(numCalls.load(std::memory_order_relaxed), loopThreads());
 }
 
 TEST(ChunkedFor, SimpleLoopAuto) {
@@ -103,9 +108,7 @@ TEST(ChunkedFor, SimpleLoopAuto) {
       });
 
   EXPECT_EQ(sum.load(std::memory_order_relaxed), w * h * 7);
-  EXPECT_GT(
-      numCalls.load(std::memory_order_relaxed),
-      static_cast<int>(std::thread::hardware_concurrency()));
+  EXPECT_GT(numCalls.load(std::memory_order_relaxed), loopThreads());
   EXPECT_LE(numCalls.load(std::memory_order_relaxed), 1024);
 }
 

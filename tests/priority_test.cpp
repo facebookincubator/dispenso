@@ -122,8 +122,14 @@ TEST(Priorty, PriorityGetsCycles) {
 
   tasks.wait();
 
-  for (auto& i : info) {
-    EXPECT_TRUE(i.prioOk) << "Failed for " << &i - info.data();
+  // Lowering a thread's priority, or keeping it, is always allowed.
+  EXPECT_TRUE(info[0].prioOk) << "kLow";
+  EXPECT_TRUE(info[1].prioOk) << "kNormal";
+  // Raising it needs permissions many machines do not grant (Linux: CAP_SYS_NICE or an RLIMIT_NICE
+  // / RLIMIT_RTPRIO allowance); without them there is nothing to compare.
+  if (!info[2].prioOk || !info[3].prioOk) {
+    GTEST_SKIP() << "cannot raise thread priority here (kHigh " << info[2].prioOk << ", kRealtime "
+                 << info[3].prioOk << ")";
   }
 
 #if !defined(DISPENSO_HAS_TSAN)

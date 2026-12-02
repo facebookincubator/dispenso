@@ -283,7 +283,10 @@ TEST(TimedTaskTest, RunPeriodicSteadyUnderLoad) {
   std::atomic<size_t> count(0);
   std::atomic<size_t> dummy(0);
 
-  dispenso::ThreadPool& pool = dispenso::globalThreadPool();
+  // The load task below spins until the timed task has run k100Times, and the timed task runs on
+  // this pool, so the pool needs a thread besides the spinning one. The global pool has just one on
+  // a 2-CPU machine, and the test then never finished (2-vCPU Windows VM, 2026-11).
+  dispenso::ThreadPool pool(std::max<size_t>(2, dispenso::globalThreadPool().numThreads()));
   dispenso::ConcurrentTaskSet tasks(pool);
   dispenso::CompletionEvent fin;
 
@@ -346,10 +349,21 @@ TEST(TimedTaskTest, RunDetach) {
   std::atomic<size_t> count(0);
   dispenso::CompletionEvent fin;
 
+  // Warm the global pool first, by running a task on it: this measures the timed task's periods,
+  // not the pool's startup (when this test runs alone, its first period would otherwise include
+  // creating the pool, and with a single pool thread, on a 2-CPU machine, the ~10 ms that thread
+  // spends starting up before it takes work).
+  dispenso::ThreadPool& pool = dispenso::globalThreadPool();
+  {
+    dispenso::CompletionEvent warm;
+    pool.schedule([&warm]() { warm.notify(); }, dispenso::ForceQueuingTag());
+    warm.wait();
+  }
+
   {
     start = dispenso::getTime();
     dispenso::TimedTask task = testScheduler().schedule(
-        dispenso::globalThreadPool(),
+        pool,
         [&calledTimes, &count, &fin]() {
           auto cur = count.fetch_add(1, std::memory_order_release);
           calledTimes[cur] = dispenso::getTime();

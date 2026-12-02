@@ -178,6 +178,53 @@ windows_x64, macos_arm64, android_arm64 -- not `docs/benchmark_results/*.json`,
 whose alphabetical order differs. Regenerating with an unchanged generator and
 unchanged results should leave `git diff docs/benchmarks/index.html` empty.
 
+## Comparing two revisions
+
+`scripts/compare_refs.py` measures a change rather than publishing a platform:
+it builds a baseline revision (default `main`) and a candidate (default
+`HEAD`) side by side, runs both in interleaved rounds (alternating which goes
+first), and writes `summary.md` and a `.zip` bundle of the raw results to bring
+back for analysis. Rerunning the same command resumes where it stopped.
+
+```bash
+python3 scripts/compare_refs.py                          # main vs HEAD, 3 rounds
+python3 scripts/compare_refs.py -B "simple_for|nested_pool" --rounds 5
+```
+
+Both revisions come from `--repo`: this checkout by default, or a path, URL or
+git bundle, so an unpushed branch can be compared on another machine:
+
+```bash
+git bundle create dispenso.bundle main my-branch          # on the dev machine
+python3 compare_refs.py --repo dispenso.bundle --candidate my-branch   # elsewhere
+```
+
+(`compare_refs.py` and `run_benchmarks.py` must sit in the same directory; take
+them from the candidate's `scripts/`.) Only dispenso's own rows run by default,
+since the competitor libraries are the same on both sides; `--all-cases` runs
+every row. The power setup is checked and recorded, never changed: the cpufreq
+governor and per-package thermal throttle counters on Linux, Low Power Mode and
+battery on macOS, the active power plan on Windows. `--summarize WORK_DIR`
+prints the table for an existing work directory.
+
+### One command per platform
+
+Three wrappers run `compare_refs.py` with every row (`--all-cases`), check the
+tools it needs and fetch Taskflow when it is missing. Each compares `main` with
+`HEAD` unless told otherwise (a bundle has no `HEAD`: name the branch with
+`--candidate`) and leaves one `.zip` to bring back; rerun with the same
+work directory to resume. folly rows are left out (`-DBENCHMARK_WITHOUT_FOLLY=ON`),
+since folly is rarely installed off Linux.
+
+| Platform | Command | Notes |
+|---|---|---|
+| macOS, Linux | `scripts/compare_main_tip.sh --repo dispenso.bundle --candidate my-branch` | TBB from `brew install tbb` / `apt install libtbb-dev` |
+| Windows | `powershell -ExecutionPolicy Bypass -File scripts\compare_main_tip.ps1 -Repo dispenso.bundle -Candidate my-branch` | Visual Studio 2022 C++ workload; TBB from vcpkg (`vcpkg install tbb:x64-windows`, `VCPKG_ROOT` set) |
+| Ubuntu cloud VM | `sudo scripts/cloud_compare.sh dispenso.bundle --candidate my-branch` | installs packages, runs as a systemd service that resumes after a reboot or a spot eviction (keep the disk: Azure's Deallocate policy); `--upload CMD` runs `CMD <zip>` when done |
+
+Pass `--baseline` (PowerShell: `-Baseline`) for another baseline and `-B REGEX`
+to run fewer benchmarks.
+
 ## Which dispenso benchmarks to publish
 
 The published dashboard is read by people deciding whether to use dispenso,
