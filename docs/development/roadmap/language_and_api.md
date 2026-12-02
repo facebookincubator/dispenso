@@ -11,7 +11,7 @@ C++ standard level, concepts, coroutines, and API-breaking changes.
 | C++20 concepts | Better error messages with concept constraints | High | [cpp20_concepts](../proposals/cpp20_concepts.md) |
 | Barrier/Semaphore | C++20-style synchronization for C++14/17 | Medium | - |
 | Coroutine integration | Coroutine-based task scheduling | Lower | [coroutines](../proposals/coroutines.md) |
-| Thread priority redesign | Per-thread levels on every platform (no process-wide class changes on Windows), a result that says what was applied, scoped priorities, and real-time as a separate opt-in with period and budget (MMCSS on Windows, QoS and time constraints on macOS, `SCHED_DEADLINE`/`SCHED_FIFO` on Linux). Replaces `setCurrentThreadPriority()`, deprecated in 1.7 | Medium | [thread_priority](../proposals/thread_priority.md) |
+| Thread priority redesign | Per-thread levels on every platform (no process-wide class changes on Windows), a result that says what was applied, a level per pool, thread start/stop hooks and native thread ids as the escape hatch, scoped levels for the user's own threads, no inversion through dispenso's waits, and real-time as a separate opt-in with period and budget (MMCSS on Windows, time constraints and workgroups on macOS, `SCHED_DEADLINE`/`SCHED_FIFO` on Linux). Replaces `setCurrentThreadPriority()`, deprecated in 1.7; the hooks can ship first | Medium | [thread_priority](../proposals/thread_priority.md) |
 | Single-header amalgamation | Full library in one header | Lower | - |
 
 ## 2.0 (API-breaking changes)
