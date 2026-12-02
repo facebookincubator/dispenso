@@ -2219,39 +2219,10 @@ switchPlatform(0);
 _REFERENCE_RE = re.compile(r"^BM_\w*_reference(?=$|[</])")
 
 
-# tree_benchmark variants that were renamed with the _reference suffix after
-# the committed results were recorded. Remove these when the results are next
-# refreshed; main() stops generation once tree results no longer contain them.
-_UNPUBLISHED_BEFORE_RENAME = {
-    "BM_dispenso_tree_naive",
-    "BM_dispenso_taskset_tree_hybrid_work",
-    "BM_kdtree_dispenso_taskset_bulk",
-    "BM_4ary_dispenso_bulk",
-    # The job-region builders (detail:: API), renamed for 1.7 after its results were recorded.
-    "BM_dispenso_rg_tree",
-    "BM_dispenso_rg_tree_work",
-    "BM_kdtree_dispenso_rg",
-    "BM_4ary_dispenso_rg",
-    "BM_8ary_dispenso_rg",
-}
-
-# Benchmark functions seen in tree results, across all inputs.
-_tree_functions_seen = set()
-
-
-def benchmark_function(benchmark):
-    """The benchmark's function name, without template or argument parts."""
-    name = benchmark.get("run_name") or benchmark["name"]
-    return re.split(r"[</]", name, maxsplit=1)[0]
-
-
 def is_unpublished(benchmark):
     """True for a result row of a development-only (_reference) benchmark."""
     name = benchmark.get("run_name") or benchmark["name"]
-    return (
-        bool(_REFERENCE_RE.match(name))
-        or benchmark_function(benchmark) in _UNPUBLISHED_BEFORE_RENAME
-    )
+    return bool(_REFERENCE_RE.match(name))
 
 
 _NS_PER_UNIT = {"ns": 1, "us": 1e3, "ms": 1e6, "s": 1e9}
@@ -2302,8 +2273,6 @@ def load_platform(json_path):
             continue
         suite = result["name"].replace(".exe", "").replace("_benchmark", "")
         rows = result["data"].get("benchmarks", [])
-        if suite == "tree":
-            _tree_functions_seen.update(benchmark_function(bm) for bm in rows)
         benchmarks = select_representative_rows(
             [in_nanoseconds(bm) for bm in rows if not is_unpublished(bm)]
         )
@@ -2337,12 +2306,6 @@ def main():
         platforms.append(load_platform(path))
         print(
             f"  Platform: {platforms[-1]['label']}, Charts: {len(platforms[-1]['charts'])}"
-        )
-
-    if _tree_functions_seen and not _tree_functions_seen & _UNPUBLISHED_BEFORE_RENAME:
-        raise SystemExit(
-            "tree results no longer contain the pre-rename benchmarks; delete "
-            "_UNPUBLISHED_BEFORE_RENAME, _tree_functions_seen and this check"
         )
 
     generate_html(platforms, args.output)
