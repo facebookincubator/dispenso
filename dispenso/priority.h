@@ -13,6 +13,17 @@
  * thread priority usefully across multiple platforms.  For finer control, use platform specific
  * functionality.
  *
+ * @warning Not recommended for new code.  Above kNormal the levels do different, sometimes
+ * harmful, things on each platform: on Windows kHigh and kRealtime raise the priority class of the
+ * whole process (every thread in it, the thread pool's included) and nothing restores it; on Linux
+ * kHigh and kRealtime are refused without privilege, and kRealtime is SCHED_FIFO at the top
+ * priority, level with the kernel's own threads; on macOS kRealtime is a fixed 1 ms-per-10 ms time
+ * constraint.  Until the replacement ships, set a thread's priority with the platform's own API on
+ * threads you create: QoS classes on macOS (pthread_set_qos_class_self_np), SetThreadPriority
+ * (never SetPriorityClass) or MMCSS on Windows, setpriority() or sched_setscheduler() on Linux.
+ * kLow and kNormal are safe to keep using where they are already used, except that on Linux a
+ * thread lowered to kLow cannot return to kNormal without privilege.
+ *
  * @note setCurrentThreadPriority() and getCurrentThreadPriority() are deprecated: one four-level
  * scale cannot express what the platforms offer (CPU share, wake-up latency, real-time deadlines),
  * and on Windows kHigh and kRealtime change the whole process.  They keep working through 1.x; a
