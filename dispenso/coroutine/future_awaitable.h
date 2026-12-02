@@ -25,6 +25,7 @@
 #include <utility>
 
 #include <dispenso/future.h>
+#include <dispenso/platform.h>
 #include <dispenso/schedulable.h>
 
 namespace dispenso {
@@ -76,7 +77,12 @@ struct FutureAwaiter {
 
 } // namespace detail
 
+// Awaiting an lvalue shared Future must not move a move-only result out of the
+// shared state and strand every other copy. Copyable results (and references)
+// can be awaited through an lvalue; a move-only result requires explicitly
+// consuming the future with co_await std::move(future).
 template <typename T>
+DISPENSO_REQUIRES(std::is_void_v<T> || std::is_reference_v<T> || std::is_copy_constructible_v<T>)
 auto operator co_await(Future<T>& future) {
   return detail::FutureAwaiter<T>{future};
 }

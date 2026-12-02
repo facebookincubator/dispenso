@@ -26,6 +26,13 @@
 
 namespace dispenso {
 
+namespace detail {
+// Coroutine awaiter (see dispenso/coroutine/future_awaitable.h); the only
+// friend allowed to move a result out of the shared state via Future::take().
+template <typename T>
+struct FutureAwaiter;
+} // namespace detail
+
 // See https://en.cppreference.com/w/cpp/experimental/future for details on the API.
 
 // TODO(bbudge): Implement ?unwrapping constructor? functionality.
@@ -224,11 +231,6 @@ class Future : detail::FutureBase<Result> {
     return this->impl_->result();
   }
 
-  Result take() {
-    wait();
-    return std::move_if_noexcept(this->impl_->result());
-  }
-
   /**
    * Schedule a functor to be invoked upon reaching <code>is_ready</code> status, and return
    * a future that will hold the result of the functor.
@@ -266,11 +268,21 @@ class Future : detail::FutureBase<Result> {
     this->impl_ = detail::createValueFutureImplReady<Result>(std::forward<T>(t));
   }
 
+  // Internal hook used only by the coroutine awaiter: moves the result out of
+  // the shared state. Not part of the public API; on a shared Future, callers
+  // must ensure no other copy still needs the result.
+  Result take() {
+    wait();
+    return std::move_if_noexcept(this->impl_->result());
+  }
+
   template <typename T>
   friend Future<std::decay_t<T>> make_ready_future(T&& t);
 
   template <typename R>
   friend class Future;
+
+  friend struct detail::FutureAwaiter<Result>;
 };
 
 /**

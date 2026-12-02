@@ -186,7 +186,7 @@ Task<std::unique_ptr<int>> awaitMoveOnlyFuture() {
       dispenso::globalThreadPool(),
       std::launch::async,
       dispenso::kNotDeferred);
-  co_return co_await future;
+  co_return co_await std::move(future);
 }
 
 Task<int> awaitTemporaryFutureResult(dispenso::ThreadPool& pool) {
@@ -361,6 +361,48 @@ TEST(FutureAwaitable, MoveOnlyResult) {
   auto result = dispenso::sync_wait(awaitMoveOnlyFuture());
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(*result, 42);
+}
+
+namespace {
+// Awaiting an lvalue Future requires the result to be copyable; a move-only
+// result must be consumed explicitly with co_await std::move(future).
+template <typename T>
+concept FutureLvalueAwaitable =
+    requires(dispenso::Future<T>& future) { dispenso::operator co_await(future); };
+} // namespace
+
+// Awaits a shared future twice. A copyable result is delivered on both awaits;
+// a move-only result is extracted once and the second await is safe.
+Task<int> awaitSharedCopyableTwice(dispenso::Future<int> future) {
+  const int first = co_await future;
+  const int second = co_await future;
+  co_return first + second;
+}
+
+Task<int> awaitSharedMoveOnlyTwice(
+    dispenso::Future<std::unique_ptr<int>> first,
+    dispenso::Future<std::unique_ptr<int>> second) {
+  auto a = co_await std::move(first);
+  auto b = co_await std::move(second);
+  co_return (a ? *a : 0) + (b ? *b : 0);
+}
+
+TEST(FutureAwaitable, AwaitSharedFutureTwice) {
+  // Copyable T: a shared future can be awaited twice, yielding the value both times.
+  auto sharedCopyable = dispenso::make_ready_future(21);
+  EXPECT_EQ(dispenso::sync_wait(awaitSharedCopyableTwice(sharedCopyable)), 42);
+  // The shared original is still valid and unmodified.
+  EXPECT_EQ(sharedCopyable.get(), 21);
+  static_assert(FutureLvalueAwaitable<int>);
+
+  // Move-only T: awaiting an lvalue is not allowed; explicitly consume with std::move.
+  static_assert(!FutureLvalueAwaitable<std::unique_ptr<int>>);
+  auto sharedMoveOnly = dispenso::make_ready_future(std::make_unique<int>(21));
+  auto sharedMoveOnlyCopy = sharedMoveOnly; // shares the same result
+  EXPECT_EQ(
+      dispenso::sync_wait(
+          awaitSharedMoveOnlyTwice(std::move(sharedMoveOnly), std::move(sharedMoveOnlyCopy))),
+      21);
 }
 
 TEST(FutureAwaitable, TemporaryResultLifetime) {
