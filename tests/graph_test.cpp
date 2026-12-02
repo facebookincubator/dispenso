@@ -1288,3 +1288,41 @@ TEST(GraphJobRegionExecutor, NodesWithNestedParallelFor) {
     }
   }
 }
+
+// Joining two existing bidirectional sets merges them for every member: a graph built in an order
+// that merges sets must propagate exactly as one built node by node.
+TEST(BiPropGraph, MergingTwoSetsJoinsEveryMember) {
+  for (bool mergeOrder : {false, true}) {
+    int ran[4] = {0, 0, 0, 0};
+    dispenso::BiPropGraph g;
+    auto& n0 = g.addNode([&ran]() { ++ran[0]; });
+    auto& n1 = g.addNode([&ran]() { ++ran[1]; });
+    auto& n2 = g.addNode([&ran]() { ++ran[2]; });
+    auto& n3 = g.addNode([&ran]() { ++ran[3]; });
+    if (mergeOrder) {
+      n1.biPropDependsOn(n0); // {n0, n1}
+      n3.biPropDependsOn(n2); // {n2, n3}
+      n2.biPropDependsOn(n0); // merges the two
+    } else {
+      n1.biPropDependsOn(n0);
+      n2.biPropDependsOn(n0);
+      n3.biPropDependsOn(n2);
+    }
+    EXPECT_TRUE(n0.isSameSet(n1)) << "merge order " << mergeOrder;
+    EXPECT_TRUE(n1.isSameSet(n2)) << "merge order " << mergeOrder;
+    EXPECT_TRUE(n1.isSameSet(n3)) << "merge order " << mergeOrder;
+
+    dispenso::SingleThreadExecutor exec;
+    exec(g);
+    for (int& r : ran) {
+      r = 0;
+    }
+    n1.setIncomplete();
+    dispenso::ForwardPropagator propagate;
+    propagate(g);
+    exec(g);
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_EQ(ran[i], 1) << "node " << i << ", merge order " << mergeOrder;
+    }
+  }
+}
