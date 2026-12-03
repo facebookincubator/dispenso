@@ -5,12 +5,15 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <limits>
 #include <list>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <dispenso/concurrent_vector.h>
@@ -1034,4 +1037,208 @@ TEST(ChunkedFor, ThreeLevelNestedAdaptive) {
         }
       });
   expectExactlyOnce(matrix);
+}
+
+// ParForOptions::nestedFanOut: a nested loop that sets it (and is large enough) fans out across the
+// pool; other nested loops still run inline on the calling thread.
+
+namespace {
+
+dispenso::ParForOptions nestedFanOutOptions(bool fanOut, uint32_t minItems) {
+  dispenso::ParForOptions options;
+  options.nestedFanOut = fanOut;
+  options.nestedFanOutMinItems = minItems;
+  return options;
+}
+
+// Runs outerN outer items, each with an inner loop over innerN items (strategy `chunking`) that
+// fans out under `innerOptions`, and checks every (outer, inner) pair runs exactly once.
+void nestedFanOutExactlyOnce(
+    int outerN,
+    int innerN,
+    dispenso::ParForChunking chunking,
+    dispenso::ParForOptions innerOptions) {
+  dispenso::ThreadPool pool(6);
+  std::vector<std::atomic<int>> matrix(static_cast<size_t>(outerN) * innerN);
+  for (auto& a : matrix) {
+    a.store(0, std::memory_order_relaxed);
+  }
+  dispenso::TaskSet outer(pool);
+  dispenso::parallel_for(
+      outer,
+      dispenso::makeChunkedRange(0, outerN, dispenso::ParForChunking::kAdaptive),
+      [&](int o0, int o1) {
+        for (int o = o0; o < o1; ++o) {
+          dispenso::TaskSet inner(pool);
+          dispenso::parallel_for(
+              inner,
+              dispenso::makeChunkedRange(0, innerN, chunking),
+              [&matrix, o, innerN](int i0, int i1) {
+                for (int i = i0; i < i1; ++i) {
+                  matrix[static_cast<size_t>(o) * innerN + i].fetch_add(
+                      1, std::memory_order_relaxed);
+                }
+              },
+              innerOptions);
+        }
+      });
+  expectExactlyOnce(matrix);
+}
+
+// Returns how many distinct threads ran the chunks of one inner loop. With waitForSecond, each
+// inner chunk waits (up to a timeout) until a second thread has joined that loop, so an inner loop
+// that fans out reports at least 2. An inner loop that runs inline always reports exactly 1.
+size_t threadsInNestedLoop(dispenso::ParForOptions innerOptions, int innerN, bool waitForSecond) {
+  dispenso::ThreadPool pool(4);
+  std::mutex mtx;
+  std::set<std::thread::id> ids;
+  std::atomic<int> joined(0);
+  dispenso::TaskSet outer(pool);
+  // Four outer items, so the outer loop really fans out (and its chunks count as nested); only
+  // item 0 runs the inner loop, leaving the other threads free to join it.
+  dispenso::parallel_for(
+      outer,
+      dispenso::makeChunkedRange(0, 4, dispenso::ParForChunking::kStatic),
+      [&](int o0, int o1) {
+        if (o0 > 0 || o1 <= 0) {
+          return;
+        }
+        dispenso::TaskSet inner(pool);
+        dispenso::parallel_for(
+            inner,
+            dispenso::makeChunkedRange(0, innerN, dispenso::ParForChunking::kStatic),
+            [&](int, int) {
+              bool isNew;
+              {
+                std::lock_guard<std::mutex> lk(mtx);
+                isNew = ids.insert(std::this_thread::get_id()).second;
+              }
+              if (isNew) {
+                joined.fetch_add(1, std::memory_order_acq_rel);
+              }
+              auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+              while (waitForSecond && joined.load(std::memory_order_acquire) < 2 &&
+                     std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+              }
+            },
+            innerOptions);
+      });
+  return ids.size();
+}
+
+} // namespace
+
+TEST(ChunkedFor, NestedFanOutAdaptive) {
+  nestedFanOutExactlyOnce(
+      3, 5000, dispenso::ParForChunking::kAdaptive, nestedFanOutOptions(true, 16));
+}
+
+TEST(ChunkedFor, NestedFanOutStatic) {
+  nestedFanOutExactlyOnce(
+      3, 5000, dispenso::ParForChunking::kStatic, nestedFanOutOptions(true, 16));
+}
+
+TEST(ChunkedFor, NestedFanOutStress) {
+  nestedFanOutExactlyOnce(
+      64, 2000, dispenso::ParForChunking::kAdaptive, nestedFanOutOptions(true, 16));
+}
+
+TEST(ChunkedFor, NestedFanOutFansOut) {
+  EXPECT_GE(threadsInNestedLoop(nestedFanOutOptions(true, 16), 64, true), 2u);
+}
+
+TEST(ChunkedFor, NestedFanOutOffRunsInline) {
+  EXPECT_EQ(threadsInNestedLoop(nestedFanOutOptions(false, 16), 64, false), 1u);
+}
+
+TEST(ChunkedFor, NestedFanOutBelowMinItemsRunsInline) {
+  EXPECT_EQ(threadsInNestedLoop(nestedFanOutOptions(true, 1024), 64, false), 1u);
+}
+
+// nestedFanOut applies only to the loop it is passed to: here the second level sets it and fans
+// out, while the third level keeps the default options and runs inline.
+TEST(ChunkedFor, NestedFanOutOnlyWhereSet) {
+  dispenso::ThreadPool pool(6);
+  const int a = 2;
+  const int b = 64;
+  const int c = 64;
+  std::vector<std::atomic<int>> matrix(static_cast<size_t>(a) * b * c);
+  for (auto& v : matrix) {
+    v.store(0, std::memory_order_relaxed);
+  }
+  std::atomic<int> multiThreadInnermost(0);
+  auto options = nestedFanOutOptions(true, 16);
+  dispenso::TaskSet top(pool);
+  dispenso::parallel_for(
+      top,
+      dispenso::makeChunkedRange(0, a, dispenso::ParForChunking::kStatic),
+      [&](int a0, int a1) {
+        for (int ai = a0; ai < a1; ++ai) {
+          dispenso::TaskSet mid(pool);
+          dispenso::parallel_for(
+              mid,
+              dispenso::makeChunkedRange(0, b, dispenso::ParForChunking::kStatic),
+              [&](int b0, int b1) {
+                for (int bi = b0; bi < b1; ++bi) {
+                  const auto caller = std::this_thread::get_id();
+                  std::atomic<bool> other(false);
+                  dispenso::TaskSet low(pool);
+                  dispenso::parallel_for(
+                      low,
+                      dispenso::makeChunkedRange(0, c, dispenso::ParForChunking::kStatic),
+                      [&](int c0, int c1) {
+                        if (std::this_thread::get_id() != caller) {
+                          other.store(true, std::memory_order_relaxed);
+                        }
+                        for (int ci = c0; ci < c1; ++ci) {
+                          matrix[(static_cast<size_t>(ai) * b + bi) * c + ci].fetch_add(
+                              1, std::memory_order_relaxed);
+                        }
+                      });
+                  if (other.load(std::memory_order_relaxed)) {
+                    multiThreadInnermost.fetch_add(1, std::memory_order_relaxed);
+                  }
+                }
+              },
+              options);
+        }
+      });
+  expectExactlyOnce(matrix);
+  EXPECT_EQ(multiThreadInnermost.load(), 0);
+}
+
+// A loop body that blocks (without stealing) on another pool task must not deadlock: the
+// waiting caller runs pending pool work, as TaskSet::wait does. With one pool thread, the
+// pool thread can be the one blocked, so only the caller can run the task.
+TEST(ChunkedFor, StaticBodyBlockedOnPoolTask) {
+  dispenso::ThreadPool pool(1);
+  for (int rep = 0; rep < 200; ++rep) {
+    std::atomic<bool> released(false);
+    bool ok = true;
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(
+        tasks,
+        dispenso::makeChunkedRange(0, 2, dispenso::ParForChunking::kStatic),
+        [&](int start, int) {
+          if (start != 0) {
+            return;
+          }
+          pool.schedule(
+              [&released]() { released.store(true, std::memory_order_release); },
+              dispenso::ForceQueuingTag());
+          auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+          while (!released.load(std::memory_order_acquire)) {
+            if (std::chrono::steady_clock::now() > deadline) {
+              ok = false;
+              return;
+            }
+          }
+        });
+    ASSERT_TRUE(ok) << "blocked chunk was never released, rep " << rep;
+    // The releasing task may still be queued if the blocked chunk timed out; let it drain.
+    while (!released.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  }
 }

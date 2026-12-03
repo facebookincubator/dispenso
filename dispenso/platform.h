@@ -132,6 +132,21 @@ using ssize_t = std::make_signed<std::size_t>::type;
 #endif // PLATFORM
 
 /**
+ * @def DISPENSO_NOINLINE
+ * @brief Keeps a function out of line (for internal use: e.g. to compile a loop body apart from
+ * the scheduling code that calls it).
+ **/
+#if defined(__CUDACC__)
+#define DISPENSO_NOINLINE __noinline__
+#elif defined(__clang__) || defined(__GNUC__)
+#define DISPENSO_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define DISPENSO_NOINLINE __declspec(noinline)
+#else
+#define DISPENSO_NOINLINE
+#endif
+
+/**
  * @var constexpr size_t kCacheLineSize
  * @brief The cache line size: the unit to size and align data that should fit in one line.
  *

@@ -76,7 +76,15 @@ void ParallelForExecutor::operator()(TaskSetT& taskSet, const G& graph) {
         nodesToExecute_.size(),
         [this](ThreadLocalCollector& collector, size_t i) {
           const NodeType* node = static_cast<const NodeType*>(nodesToExecute_[i]);
-          node->run();
+          {
+            // A node is a unit of work of its own, not a slice of this wave's loop: let a
+            // parallel_for inside it fan out across the pool rather than run inline as
+            // parallel_for's recursion rule would have it. A deep or narrow graph has
+            // waves of a few heavy nodes, which otherwise run serially.
+            detail::ParForRecursionSuspend suspend(
+                detail::PerPoolPerThreadInfo::parForRecursionLevel());
+            node->run();
+          }
 
           node->forEachDependent([&](const Node& d) {
             // Relaxed ordering is safe here because the parallel_for wave barrier

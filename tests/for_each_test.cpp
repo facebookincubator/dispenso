@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <deque>
 #include <list>
 #include <numeric>
@@ -434,4 +435,36 @@ TEST(ForEachN, NonDefaultConstructibleIterator) {
   for (auto v : validated) {
     EXPECT_TRUE(v);
   }
+}
+
+namespace {
+// A body that counts its calls in a mutable member of its own: correct only if no two threads call
+// the same copy (every copy's count is added to the total when the copy is destroyed).
+struct PerCopyCounter {
+  explicit PerCopyCounter(std::atomic<int64_t>& t) : total(&t) {}
+  PerCopyCounter(const PerCopyCounter& o) : total(o.total) {}
+  ~PerCopyCounter() {
+    total->fetch_add(count, std::memory_order_relaxed);
+  }
+  template <typename T>
+  void operator()(T&&) const {
+    ++count;
+  }
+  mutable int64_t count = 0;
+  std::atomic<int64_t>* total;
+};
+} // namespace
+
+TEST(ForEach, BodyCopiesAreNotShared) {
+  dispenso::ThreadPool pool(4);
+  std::vector<int> v(1000);
+  std::atomic<int64_t> total(0);
+  {
+    PerCopyCounter body(total);
+    for (int rep = 0; rep < 50; ++rep) {
+      dispenso::TaskSet tasks(pool);
+      dispenso::for_each_n(tasks, v.begin(), v.size(), body);
+    }
+  }
+  EXPECT_EQ(total.load(), 50 * 1000);
 }

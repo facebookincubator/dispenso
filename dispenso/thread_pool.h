@@ -674,6 +674,21 @@ struct ForkJoinAccess {
     FunctionJob job(run, ctx);
     return pool.tryForkJoin(job, numSlots, numOwners, callerOwner, JobOwnership::kOwned);
   }
+  // Bulk-schedules a parallel_for's worker tasks: scheduleBulk with the given pool-recursion load
+  // factor (see detail::scheduleLoopTasks).
+  template <typename TaskSetT, typename Generator>
+  static void scheduleBulkLoop(
+      TaskSetT& taskSet,
+      size_t count,
+      Generator&& gen,
+      float poolRecursiveLoadFactor) {
+    taskSet.scheduleBulkLoop(count, std::forward<Generator>(gen), poolRecursiveLoadFactor);
+  }
+  // See TaskSetBase::runAsTask.
+  template <typename TaskSetT, typename F>
+  static void runAsTask(TaskSetT& taskSet, F&& f) {
+    taskSet.runAsTask(std::forward<F>(f));
+  }
 };
 } // namespace detail
 

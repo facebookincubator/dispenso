@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <list>
 #include <vector>
 
@@ -432,4 +433,55 @@ TEST(GreedyFor, SimpleLoopFewerItemsThanThreads) {
   dispenso::parallel_for(tasks, 0, h, [w, &image, &sum](int y) { simpleInner(w, y, image, sum); });
 
   EXPECT_EQ(sum.load(std::memory_order_relaxed), w * h * 7);
+}
+
+namespace {
+// A body that counts its calls in a mutable member of its own: correct only if no two threads call
+// the same copy (every copy's count is added to the total when the copy is destroyed).
+struct PerCopyCounter {
+  explicit PerCopyCounter(std::atomic<int64_t>& t) : total(&t) {}
+  PerCopyCounter(const PerCopyCounter& o) : total(o.total) {}
+  ~PerCopyCounter() {
+    total->fetch_add(count, std::memory_order_relaxed);
+  }
+  template <typename T>
+  void operator()(T&&) const {
+    ++count;
+  }
+  mutable int64_t count = 0;
+  std::atomic<int64_t>* total;
+};
+// The same for explicit chunks: one call per chunk.
+struct PerCopyChunkCounter : PerCopyCounter {
+  using PerCopyCounter::PerCopyCounter;
+  void operator()(int, int) const {
+    ++count;
+  }
+};
+} // namespace
+
+TEST(GreedyFor, BodyCopiesAreNotShared) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<int64_t> total(0);
+  {
+    PerCopyCounter body(total);
+    for (int rep = 0; rep < 50; ++rep) {
+      dispenso::TaskSet tasks(pool);
+      dispenso::parallel_for(tasks, 0, 1000, body);
+    }
+  }
+  EXPECT_EQ(total.load(), 50 * 1000);
+}
+
+TEST(GreedyFor, ExplicitChunkBodyCopiesAreNotShared) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<int64_t> total(0);
+  {
+    PerCopyChunkCounter body(total);
+    for (int rep = 0; rep < 50; ++rep) {
+      dispenso::TaskSet tasks(pool);
+      dispenso::parallel_for(tasks, dispenso::makeChunkedRange(0, 1000, 7), body);
+    }
+  }
+  EXPECT_EQ(total.load(), 50 * ((1000 + 6) / 7));
 }

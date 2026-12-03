@@ -18,7 +18,7 @@ namespace detail {
 // Per-group range for decoupled-atomic dynamic parallel_for. Each group of
 // threads shares an L3-local atomic index over a contiguous sub-range of
 // chunks, eliminating cross-CCD cache-line bouncing on many-core machines.
-struct alignas(kCacheLineSize) GroupRange {
+struct alignas(kDestructiveInterferenceSize) GroupRange {
   std::atomic<size_t> index{0};
   size_t startChunk{0};
   size_t numGroupChunks{0};
@@ -26,7 +26,7 @@ struct alignas(kCacheLineSize) GroupRange {
 
 // Header stored at the front of a single aligned allocation that holds the
 // exit counter followed by the GroupRange array.
-struct alignas(kCacheLineSize) GroupBlock {
+struct alignas(kDestructiveInterferenceSize) GroupBlock {
   std::atomic<size_t> exitCounter{0};
   size_t numGroups;
   size_t totalWorkers;
@@ -67,7 +67,10 @@ void parallel_for_dynamicMultiGroupImpl(
   // finish frees it. A thread-local buffer-reuse optimization for the wait
   // path was intentionally not used here: it is unsafe under nested multi-group
   // parallel_for on the same thread.
-  void* blockMem = detail::alignedMallocOrThrow(blockBytes, kCacheLineSize);
+  static_assert(
+      sizeof(GroupBlock) % alignof(GroupRange) == 0,
+      "the GroupRange array after the header must keep its alignment");
+  void* blockMem = detail::alignedMallocOrThrow(blockBytes, alignof(GroupBlock));
 
   auto* block = new (blockMem) GroupBlock{};
   block->numGroups = effectiveGroups;
@@ -107,9 +110,9 @@ void parallel_for_dynamicMultiGroupImpl(
           static_cast<typename ChunkedRange<IntegerT>::size_type>(gr.startChunk + cur);
       auto sidx = static_cast<IntegerT>(start + globalChunk * chunkSize);
       if (globalChunk + 1 == numChunks) {
-        f(s, sidx, end);
+        runBody(f, s, sidx, end);
       } else {
-        f(s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+        runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
       }
     }
     // The acq_rel increment orders every worker's prior block accesses
@@ -125,8 +128,8 @@ void parallel_for_dynamicMultiGroupImpl(
 
   {
     auto stateBegin = states.begin();
-    taskSet.scheduleBulk(
-        numToLaunch, [stateBegin, worker, effectiveGroups, totalWorkers](size_t i) {
+    detail::scheduleLoopTasks(
+        taskSet, numToLaunch, [stateBegin, worker, effectiveGroups, totalWorkers](size_t i) {
           auto stateIt = stateBegin;
           std::advance(stateIt, static_cast<ptrdiff_t>(i));
           size_t gIdx = (i * effectiveGroups) / totalWorkers;
@@ -146,9 +149,14 @@ void parallel_for_dynamicMultiGroupImpl(
   }
 }
 
-// Dynamic (work-stealing) parallel_for implementation.
+// Dynamic (explicit-chunk) parallel_for implementation.
 //
-// Workers are partitioned into groups of ~16 threads, each with its own
+// A blocking loop runs as kAdaptive's fork-join job with the chunk as its unit (see
+// par_for_adapt.h): claims of a time quantum's worth of chunks, range-halving steals in
+// topology order, and one call of the body per chunk. The task-based path below runs the
+// loop when it cannot (a non-blocking loop, a busy job slot, 2^32 chunks or more).
+//
+// In the task-based path workers are partitioned into groups of ~16 threads, each with its own
 // atomic index over a contiguous sub-range of chunks. When the total
 // worker count is below 16, there is exactly one group and the behavior
 // is equivalent to the original single-atomic approach.
@@ -175,6 +183,33 @@ void parallel_for_dynamicImpl(
     IndexRef& index,
     ExitAction exitAction,
     bool wait) {
+  if (wait && numToLaunch >= 1) {
+    // The job claims whole chunks (its unit), several at a time; split each claim back into
+    // chunks, so every call of the body still gets exactly one. A body of its own, so the
+    // kAdaptive instantiation for f (if any) is untouched.
+    auto chunked = [f, chunkSize](auto& s, IntegerT b, IntegerT e) {
+      for (IntegerT c = b; c < e;) {
+        IntegerT ce =
+            e - c > static_cast<IntegerT>(chunkSize) ? static_cast<IntegerT>(c + chunkSize) : e;
+        runBody(f, s, c, ce);
+        c = ce;
+      }
+    };
+    if (parallel_for_adaptForkJoin<true>(
+            taskSet,
+            states,
+            start,
+            end,
+            chunked,
+            static_cast<uint32_t>(numToLaunch + 1),
+            static_cast<size_t>(chunkSize),
+            1,
+            1,
+            static_cast<size_t>(chunkSize))) {
+      return;
+    }
+  }
+
   size_t totalWorkers = numToLaunch + (wait ? 1 : 0);
 
   // Use the L3 cache group count (one per CCD on AMD, one per tile/SNC
@@ -219,20 +254,21 @@ void parallel_for_dynamicImpl(
       }
       auto sidx = static_cast<IntegerT>(start + cur * chunkSize);
       if (cur + 1 == numChunks) {
-        f(s, sidx, end);
+        runBody(f, s, sidx, end);
       } else {
-        f(s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+        runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
       }
     }
   };
 
   {
     auto stateBegin = states.begin();
-    taskSet.scheduleBulk(static_cast<size_t>(numToLaunch), [stateBegin, worker](size_t i) {
-      auto stateIt = stateBegin;
-      std::advance(stateIt, static_cast<ptrdiff_t>(i));
-      return [&s = *stateIt, worker]() { worker(s); };
-    });
+    detail::scheduleLoopTasks(
+        taskSet, static_cast<size_t>(numToLaunch), [stateBegin, worker](size_t i) {
+          auto stateIt = stateBegin;
+          std::advance(stateIt, static_cast<ptrdiff_t>(i));
+          return [&s = *stateIt, worker]() { worker(s); };
+        });
   }
 
   if (wait) {

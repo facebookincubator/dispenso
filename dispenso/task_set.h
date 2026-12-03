@@ -165,6 +165,15 @@ class TaskSet : public TaskSetBase {
     scheduleBulkImplForceQueue<true>(count, std::forward<Generator>(gen), &token());
   }
 
+ private:
+  // See detail::ForkJoinAccess::scheduleBulkLoop.
+  template <typename Generator>
+  void scheduleBulkLoop(size_t count, Generator&& gen, float poolRecursiveLoadFactor) {
+    scheduleBulkImpl<true>(count, std::forward<Generator>(gen), &token(), poolRecursiveLoadFactor);
+  }
+  friend struct detail::ForkJoinAccess;
+
+ public:
   /**
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
@@ -415,6 +424,19 @@ class ConcurrentTaskSet : public TaskSetBase {
     scheduleBulkImplForceQueue<false>(count, std::forward<Generator>(gen), nullptr);
   }
 
+ private:
+  // See detail::ForkJoinAccess::scheduleBulkLoop.
+  template <typename Generator>
+  void scheduleBulkLoop(size_t count, Generator&& gen, float poolRecursiveLoadFactor) {
+    if (cost_ == TaskCost::kHeavy) {
+      scheduleBulkImplPlaced<false>(count, std::forward<Generator>(gen), poolRecursiveLoadFactor);
+      return;
+    }
+    scheduleBulkImpl<false>(count, std::forward<Generator>(gen), nullptr, poolRecursiveLoadFactor);
+  }
+  friend struct detail::ForkJoinAccess;
+
+ public:
   /**
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
