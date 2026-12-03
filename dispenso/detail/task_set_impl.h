@@ -40,9 +40,6 @@ class LimitGatedScheduler;
 
 struct SchedulePlacedWrapper;
 
-DISPENSO_DLL_ACCESS void pushThreadTaskSet(TaskSetBase* tasks);
-DISPENSO_DLL_ACCESS void popThreadTaskSet();
-
 // The calling thread's stack of task sets whose tasks it is running (the innermost is
 // parentTaskSet()). Waits run other tasks, so the depth can exceed kMaxSize; past it, size keeps
 // counting but nothing more is stored, and parentTaskSet() reports no parent (see there).

@@ -8,7 +8,6 @@
 #include "task_set.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <new>
 
 #include <dispenso/detail/isolated_memory.h>
@@ -97,20 +96,6 @@ void releaseTaskSetCounters(TaskSetCounters* counters) {
 
 ThreadTaskStack& threadTaskStackImpl() {
   return threadState().taskStack;
-}
-
-void pushThreadTaskSet(TaskSetBase* t) {
-  threadState().taskStack.push(t);
-}
-void popThreadTaskSet() {
-  ThreadTaskStack& stack = threadState().taskStack;
-#ifndef NDEBUG
-  if (stack.size <= 0) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", stack.size);
-    std::abort();
-  }
-#endif // NDEBUG
-  --stack.size;
 }
 } // namespace detail
 
