@@ -280,9 +280,20 @@ void parallel_for_dynamicImpl(
 #if defined(__cpp_exceptions)
       } catch (...) {
         // Leave as a worker that found no chunk does, so the exit count stays exact for whoever
-        // frees index (the no-wait path) and the exit action runs once: claim, without running,
-        // until the index passes the end. The rest of the loop is skipped.
-        while ((cur = index.fetch_add(1, std::memory_order_acq_rel)) < numChunks) {
+        // frees index (the no-wait path) and the exit action runs once. The rest of the loop is
+        // skipped: jump the index past the end in one step, as if this worker had claimed every
+        // remaining chunk and then numChunks, its exit (one add per chunk took 0.7 s for 10^8).
+        cur = index.load(std::memory_order_relaxed);
+        while (true) {
+          if (cur >= numChunks) {
+            cur = index.fetch_add(1, std::memory_order_acq_rel);
+            break;
+          }
+          if (index.compare_exchange_weak(
+                  cur, numChunks + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            cur = numChunks;
+            break;
+          }
         }
         exitAction(cur);
         throw;
