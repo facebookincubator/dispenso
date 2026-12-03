@@ -12,29 +12,31 @@
 namespace dispenso {
 
 namespace detail {
-// 64 depth is pretty ridiculous, but try not to step on anyone's feet.
-constexpr int32_t kMaxTasksStackSize = 64;
+namespace {
+DISPENSO_THREAD_LOCAL ThreadTaskStack g_taskStack;
+} // namespace
 
-DISPENSO_THREAD_LOCAL TaskSetBase* g_taskStack[kMaxTasksStackSize];
-DISPENSO_THREAD_LOCAL int32_t g_taskStackSize = 0;
+ThreadTaskStack& threadTaskStack() {
+  return g_taskStack;
+}
 
 void pushThreadTaskSet(TaskSetBase* t) {
 #ifndef NDEBUG
-  if (g_taskStackSize < 0 || g_taskStackSize >= kMaxTasksStackSize) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when pushing: %d\n", g_taskStackSize);
+  if (g_taskStack.size < 0 || g_taskStack.size >= ThreadTaskStack::kMaxSize) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when pushing: %d\n", g_taskStack.size);
     std::abort();
   }
 #endif // NDEBUG
-  g_taskStack[g_taskStackSize++] = t;
+  g_taskStack.sets[g_taskStack.size++] = t;
 }
 void popThreadTaskSet() {
 #ifndef NDEBUG
-  if (g_taskStackSize <= 0) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", g_taskStackSize);
+  if (g_taskStack.size <= 0) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", g_taskStack.size);
     std::abort();
   }
 #endif // NDEBUG
-  --g_taskStackSize;
+  --g_taskStack.size;
 }
 } // namespace detail
 
@@ -42,13 +44,13 @@ TaskSetBase* parentTaskSet() {
   using namespace detail;
 
 #ifndef NDEBUG
-  if (g_taskStackSize < 0 || g_taskStackSize >= kMaxTasksStackSize) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when accessing: %d\n", g_taskStackSize);
+  if (g_taskStack.size < 0 || g_taskStack.size >= ThreadTaskStack::kMaxSize) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when accessing: %d\n", g_taskStack.size);
     std::abort();
   }
 #endif // NDEBUG
 
-  return g_taskStackSize ? g_taskStack[g_taskStackSize - 1] : nullptr;
+  return g_taskStack.size ? g_taskStack.sets[g_taskStack.size - 1] : nullptr;
 }
 
 void TaskSetBase::trySetCurrentException(std::exception_ptr e) {
@@ -92,7 +94,7 @@ inline bool TaskSetBase::testAndResetException() {
   return canceled_.load(std::memory_order_acquire);
 }
 
-bool ConcurrentTaskSet::wait() {
+bool ConcurrentTaskSet::waitSlow() {
   // Steal work until our set is unblocked.  Note that this is not the
   // fastest possible way to unblock the current set, but it will alleviate
   // deadlock, and should provide decent throughput for all waiters.
@@ -104,7 +106,7 @@ bool ConcurrentTaskSet::wait() {
   // Work may be in the central queue or in per-thread rings (via proactive
   // wake). Drain each source fully before switching to avoid oscillation.
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  while (outstanding()) {
     // Drain central queue
     while (pool_.tryExecuteNext()) {
     }
@@ -112,7 +114,7 @@ bool ConcurrentTaskSet::wait() {
     while (pool_.tryExecuteNextFromRings(startRing)) {
     }
     // If neither had work, yield and retry
-    if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+    if (outstanding()) {
       std::this_thread::yield();
     }
   }
@@ -122,7 +124,7 @@ bool ConcurrentTaskSet::wait() {
 
 bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire) && maxToExecute) {
+  while (outstanding() && maxToExecute) {
     if (pool_.tryExecuteNext()) {
       --maxToExecute;
     } else if (pool_.tryExecuteNextFromRings(startRing)) {
@@ -135,7 +137,7 @@ bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   // Must check completion prior to checking exceptions, otherwise there could be a case where
   // exceptions are checked, then an exception is propagated, and then we return whether all items
   // have been completed, thus dropping the exception.
-  if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  if (outstanding()) {
     return false;
   }
 
@@ -146,24 +148,26 @@ moodycamel::ProducerToken TaskSet::makeToken(moodycamel::ConcurrentQueue<OnceFun
   return moodycamel::ProducerToken(pool);
 }
 
-bool TaskSet::wait() {
+bool TaskSet::waitSlow() {
   // Steal work until our set is unblocked.
   // The deadlock scenario mentioned goes as follows:  N threads in the
   // ThreadPool.  Each thread is running code that is using TaskSets.  No
   // progress could be made without stealing.
 
-  // First drain our own producer token (work we enqueued)
-  while (pool_.tryExecuteNextFromProducerToken(token_)) {
+  // First drain our own producer token (work we enqueued), if we ever enqueued any.
+  if (hasToken_) {
+    while (pool_.tryExecuteNextFromProducerToken(token())) {
+    }
   }
 
   // Then drain central queue, rings, repeat until done.
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  while (outstanding()) {
     while (pool_.tryExecuteNext()) {
     }
     while (pool_.tryExecuteNextFromRings(startRing)) {
     }
-    if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+    if (outstanding()) {
       std::this_thread::yield();
     }
   }
@@ -173,8 +177,8 @@ bool TaskSet::wait() {
 
 bool TaskSet::tryWait(size_t maxToExecute) {
   ssize_t maxToExe = static_cast<ssize_t>(maxToExecute);
-  while (outstandingTaskCount_.load(std::memory_order_acquire) && maxToExe) {
-    if (pool_.tryExecuteNextFromProducerToken(token_)) {
+  while (outstanding() && maxToExe) {
+    if (hasToken_ && pool_.tryExecuteNextFromProducerToken(token())) {
       --maxToExe;
     } else {
       break;
@@ -186,7 +190,7 @@ bool TaskSet::tryWait(size_t maxToExecute) {
   // have been completed, thus dropping the exception.
 
   size_t startRing = 0;
-  while (outstandingTaskCount_.load(std::memory_order_acquire) && maxToExe) {
+  while (outstanding() && maxToExe) {
     if (pool_.tryExecuteNext()) {
       --maxToExe;
     } else if (pool_.tryExecuteNextFromRings(startRing)) {
@@ -196,7 +200,7 @@ bool TaskSet::tryWait(size_t maxToExecute) {
     }
   }
 
-  if (outstandingTaskCount_.load(std::memory_order_acquire)) {
+  if (outstanding()) {
     return false;
   }
 

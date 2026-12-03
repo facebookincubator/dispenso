@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <cassert>
+
 #include <exception>
 
 #include <dispenso/detail/per_thread_info.h>
@@ -27,7 +29,7 @@ namespace dispenso {
  * (good for pipeline data locality), higher values (3.0) favor distribution
  * (good for wide graph parallelism).
  **/
-constexpr float kDefaultPoolRecursiveLoadFactor = 1.5f;
+constexpr float kDefaultPoolRecursiveLoadFactor = 3.0f;
 class TaskSetBase;
 
 namespace detail {
@@ -42,6 +44,40 @@ struct SchedulePlacedWrapper;
 
 DISPENSO_DLL_ACCESS void pushThreadTaskSet(TaskSetBase* tasks);
 DISPENSO_DLL_ACCESS void popThreadTaskSet();
+
+// The calling thread's stack of task sets whose tasks it is running (the innermost is
+// parentTaskSet()). 64 deep is far more than any real nesting needs.
+struct ThreadTaskStack {
+  static constexpr int32_t kMaxSize = 64;
+  int32_t size = 0;
+  TaskSetBase* sets[kMaxSize] = {};
+};
+DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStack();
+
+// Makes a task set the thread's current parent for the scope, unless it already is (a set
+// running its own tasks recursively). One thread-local lookup for the push, the check and the
+// pop: they run around every task, and each out-of-line call costs a call into the library.
+class ParentTaskSetScope {
+ public:
+  explicit ParentTaskSetScope(TaskSetBase* t)
+      : stack_(threadTaskStack()), pushed_(stack_.size == 0 || stack_.sets[stack_.size - 1] != t) {
+    if (pushed_) {
+      assert(stack_.size < ThreadTaskStack::kMaxSize && "TaskSet parent stack overflow");
+      stack_.sets[stack_.size++] = t;
+    }
+  }
+  ~ParentTaskSetScope() {
+    if (pushed_) {
+      --stack_.size;
+    }
+  }
+  ParentTaskSetScope(const ParentTaskSetScope&) = delete;
+  ParentTaskSetScope& operator=(const ParentTaskSetScope&) = delete;
+
+ private:
+  ThreadTaskStack& stack_;
+  bool pushed_;
+};
 
 } // namespace detail
 
@@ -115,33 +151,86 @@ class TaskSetBase {
   }
 
  protected:
-  template <typename F>
+  // Counts n more tasks scheduled through this set. kSingleProducer: at most one thread schedules
+  // through the set at a time (TaskSet), so no read-modify-write is needed; ConcurrentTaskSet
+  // passes false.
+  template <bool kSingleProducer>
+  void notePushed(ssize_t n) {
+    if (kSingleProducer) {
+      // One producer at a time (TaskSet): no read-modify-write needed.
+      pushed_.store(pushed_.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+    } else {
+      pushed_.fetch_add(n, std::memory_order_relaxed);
+    }
+  }
+
+  // Counts one of this set's tasks as finished. Release: a waiter that sees the count sees the
+  // task's effects.
+  void noteCompleted() {
+    completed_.fetch_add(1, std::memory_order_release);
+  }
+
+  // The completion count; futures scheduled through the set count their completion on it too.
+  std::atomic<ssize_t>& completionCounter() {
+    return completed_;
+  }
+
+  // Tasks scheduled and not yet finished, read exactly. Completions are read before pushes: every
+  // counted completion's push then precedes the read of pushed_, so a result of 0 means every
+  // task pushed so far has finished, even with concurrent producers; the acquire makes the
+  // finished tasks' effects visible. Waiters poll this, so it writes nothing.
+  ssize_t outstanding() const {
+    ssize_t done = completed_.load(std::memory_order_acquire);
+    return pushed_.load(std::memory_order_acquire) - done;
+  }
+
+  // outstanding() for producers deciding whether to run inline: also remembers the completions
+  // read in doneSeen_ (when they moved) for outstandingAtMost().
+  ssize_t refreshOutstanding() const {
+    ssize_t done = completed_.load(std::memory_order_acquire);
+    // Completions only grow, so a stale (smaller) value stored by a racing producer is still a
+    // lower bound.
+    if (doneSeen_.load(std::memory_order_relaxed) != done) {
+      doneSeen_.store(done, std::memory_order_relaxed);
+    }
+    return pushed_.load(std::memory_order_acquire) - done;
+  }
+
+  // An upper bound on outstanding() that reads only the line producers write: pushes minus the
+  // completions last read. It never reads the line that finishing threads write.
+  ssize_t outstandingAtMost() const {
+    return pushed_.load(std::memory_order_relaxed) - doneSeen_.load(std::memory_order_relaxed);
+  }
+
+  // Whether more than limit tasks are outstanding. Reads the completion line only when the cheap
+  // bound is over the limit, so a producer scheduling below it never touches that line.
+  bool outstandingOver(ssize_t limit) const {
+    return outstandingAtMost() > limit && refreshOutstanding() > limit;
+  }
+
+  template <bool kSingleProducer, typename F>
   auto packageTask(F&& f) {
-    outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+    notePushed<kSingleProducer>(1);
     return [this, f = std::move(f)]() mutable {
       // Skip push/pop if this TaskSet is already the current parent on this
       // thread. This happens with ConcurrentTaskSet self-recursion (scheduling
       // tasks from within tasks on the same set), which is normal and expected.
       // Only actual nesting of *different* TaskSets needs stack tracking.
-      bool pushed = (parentTaskSet() != this);
-      if (pushed) {
-        detail::pushThreadTaskSet(this);
-      }
-      if (!canceled_.load(std::memory_order_acquire)) {
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
 #if defined(__cpp_exceptions)
-        try {
-          f();
-        } catch (...) {
-          trySetCurrentException(std::current_exception());
-        }
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
 #else
-        f();
+          f();
 #endif // __cpp_exceptions
+        }
       }
-      if (pushed) {
-        detail::popThreadTaskSet();
-      }
-      outstandingTaskCount_.fetch_sub(1, std::memory_order_release);
+      noteCompleted();
     };
   }
 
@@ -152,25 +241,21 @@ class TaskSetBase {
     return [this, f = std::move(f)]() mutable {
       // Same conditional guard as packageTask: skip push/pop if this TaskSet
       // is already the current parent (self-recursive bulk scheduling).
-      bool pushed = (parentTaskSet() != this);
-      if (pushed) {
-        detail::pushThreadTaskSet(this);
-      }
-      if (!canceled_.load(std::memory_order_acquire)) {
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
 #if defined(__cpp_exceptions)
-        try {
-          f();
-        } catch (...) {
-          trySetCurrentException(std::current_exception());
-        }
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
 #else
-        f();
+          f();
 #endif // __cpp_exceptions
+        }
       }
-      if (pushed) {
-        detail::popThreadTaskSet();
-      }
-      outstandingTaskCount_.fetch_sub(1, std::memory_order_release);
+      noteCompleted();
     };
   }
 
@@ -201,7 +286,7 @@ class TaskSetBase {
         curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed);
   }
 
-  template <typename Generator>
+  template <bool kSingleProducer, typename Generator>
   void scheduleBulkImpl(
       size_t count,
       Generator&& gen,
@@ -218,8 +303,8 @@ class TaskSetBase {
     if (count * 4 >= static_cast<size_t>(numPool) && count <= static_cast<size_t>(numPool) &&
         pool_.numRings_.load(std::memory_order_relaxed) >= count &&
         !detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) &&
-        outstandingTaskCount_.load(std::memory_order_relaxed) <= taskSetLoadFactor_) {
-      outstandingTaskCount_.fetch_add(static_cast<ssize_t>(count), std::memory_order_acquire);
+        !outstandingOver(taskSetLoadFactor_)) {
+      notePushed<kSingleProducer>(static_cast<ssize_t>(count));
       pool_.scheduleBulkToRings(
           count, [this, &gen](size_t j) { return packageTaskNoIncrement(gen(j)); }, token);
       return;
@@ -236,9 +321,14 @@ class TaskSetBase {
       if (canceled()) {
         break;
       }
-      ssize_t outstanding = outstandingTaskCount_.load(std::memory_order_relaxed);
+      // The cheap bound overstates what is pending, so use it only while the room it leaves
+      // could not limit this chunk anyway; otherwise read the completions.
+      ssize_t pending = outstandingAtMost();
+      if (taskSetLoadFactor_ - pending < static_cast<ssize_t>(chunkSize)) {
+        pending = refreshOutstanding();
+      }
       ssize_t curWork = pool_.workRemaining_.load(std::memory_order_relaxed);
-      ssize_t room = taskSetLoadFactor_ - outstanding;
+      ssize_t room = taskSetLoadFactor_ - pending;
 
       if ((room <= 0 || shouldInlineBulk(curWork, numPool, poolRecursiveLoadFactor)) &&
           detail::PerPoolPerThreadInfo::canInlineSchedule()) {
@@ -250,7 +340,7 @@ class TaskSetBase {
         // when the task-set load factor says there is no room.
         size_t enqueueLimit = room > 0 ? std::min(chunkSize, static_cast<size_t>(room)) : chunkSize;
         size_t toEnqueue = std::min(count - i, enqueueLimit);
-        outstandingTaskCount_.fetch_add(static_cast<ssize_t>(toEnqueue), std::memory_order_acquire);
+        notePushed<kSingleProducer>(static_cast<ssize_t>(toEnqueue));
         size_t base = i;
         pool_.scheduleBulkEnqueue(
             toEnqueue,
@@ -261,7 +351,7 @@ class TaskSetBase {
     }
   }
 
-  template <typename Generator>
+  template <bool kSingleProducer, typename Generator>
   void scheduleBulkImplPlaced(
       size_t count,
       Generator&& gen,
@@ -281,9 +371,14 @@ class TaskSetBase {
       if (canceled()) {
         break;
       }
-      ssize_t outstanding = outstandingTaskCount_.load(std::memory_order_relaxed);
+      // The cheap bound overstates what is pending, so use it only while the room it leaves
+      // could not limit this chunk anyway; otherwise read the completions.
+      ssize_t pending = outstandingAtMost();
+      if (taskSetLoadFactor_ - pending < static_cast<ssize_t>(chunkSize)) {
+        pending = refreshOutstanding();
+      }
       ssize_t curWork = pool_.workRemaining_.load(std::memory_order_relaxed);
-      ssize_t room = taskSetLoadFactor_ - outstanding;
+      ssize_t room = taskSetLoadFactor_ - pending;
 
       if ((room <= 0 || shouldInlineBulk(curWork, numPool, poolRecursiveLoadFactor)) &&
           detail::PerPoolPerThreadInfo::canInlineSchedule()) {
@@ -294,7 +389,7 @@ class TaskSetBase {
         // when the task-set load factor says there is no room.
         size_t enqueueLimit = room > 0 ? std::min(chunkSize, static_cast<size_t>(room)) : chunkSize;
         size_t toEnqueue = std::min(count - i, enqueueLimit);
-        outstandingTaskCount_.fetch_add(static_cast<ssize_t>(toEnqueue), std::memory_order_acquire);
+        notePushed<kSingleProducer>(static_cast<ssize_t>(toEnqueue));
         size_t base = i;
         pool_.scheduleBulkPlaced(toEnqueue, [this, &gen, base](size_t j) {
           return packageTaskNoIncrement(gen(base + j));
@@ -309,7 +404,7 @@ class TaskSetBase {
   // before the rest are scheduled (e.g. adaptive parallel_for no-wait, where
   // an inline-executed worker would block on liveTasks waiting for peers that
   // haven't been queued yet).
-  template <typename Generator>
+  template <bool kSingleProducer, typename Generator>
   void scheduleBulkImplForceQueue(size_t count, Generator&& gen, moodycamel::ProducerToken* token) {
     if (count == 0) {
       return;
@@ -325,7 +420,7 @@ class TaskSetBase {
         break;
       }
       size_t toEnqueue = std::min(count - i, chunkSize);
-      outstandingTaskCount_.fetch_add(static_cast<ssize_t>(toEnqueue), std::memory_order_acquire);
+      notePushed<kSingleProducer>(static_cast<ssize_t>(toEnqueue));
       size_t base = i;
       pool_.scheduleBulkEnqueue(
           toEnqueue,
@@ -386,7 +481,12 @@ class TaskSetBase {
     }
   }
 
-  alignas(kCacheLineSize) std::atomic<ssize_t> outstandingTaskCount_{0};
+  // Tasks scheduled through this set, and tasks finished, on separate cache lines: producers
+  // write pushed_ (and the doneSeen_ hint beside it) and finishing threads write completed_, so
+  // neither side's writes invalidate the line the other writes. outstanding() is the difference.
+  alignas(kCacheLineSize) std::atomic<ssize_t> pushed_{0};
+  mutable std::atomic<ssize_t> doneSeen_{0};
+  alignas(kCacheLineSize) std::atomic<ssize_t> completed_{0};
   alignas(kCacheLineSize) ThreadPool& pool_;
   alignas(kCacheLineSize) std::atomic<bool> canceled_{false};
   const ssize_t taskSetLoadFactor_;

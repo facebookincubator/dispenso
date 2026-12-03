@@ -68,7 +68,7 @@ constexpr int32_t kDefaultWakeBranchFactor = 4;
 // on the group's EpochWaiter. Wakers may atomically test-and-clear bits to
 // claim exclusive wake responsibility (e.g. for targeted wakes via
 // claimAndWakeOne).
-struct DISPENSO_CACHELINE_ALIGNED GroupWakeState {
+struct DISPENSO_INTERFERENCE_ALIGNED GroupWakeState {
   std::atomic<uint64_t> sleepMask{0};
 };
 
@@ -84,7 +84,7 @@ static constexpr int32_t kMaxThreadsPerWakeGroup = 64;
 // groups via the Pattern C cascade — workers in the seed group each carry a
 // pre-staged lambda that wakes one target group; level-2 cascade hosts in
 // those groups wake the remaining groups in parallel.
-struct DISPENSO_CACHELINE_ALIGNED WaiterBlock {
+struct DISPENSO_INTERFERENCE_ALIGNED WaiterBlock {
   detail::EpochWaiter waiter;
 };
 
@@ -134,6 +134,14 @@ class PoolWakeState {
   // wakes K arbitrary threads from the group with one syscall.
   detail::EpochWaiter& waiterFor(int32_t threadIdx) {
     return waiterBlocks_[static_cast<size_t>(threadIdx / groupSize_)].waiter;
+  }
+
+  // Whether a thread is parked (its sleep bit is set). A hint: the thread may be waking.
+  bool isSleeping(int32_t threadIdx) const {
+    int32_t group = threadIdx / groupSize_;
+    int32_t bit = threadIdx % groupSize_;
+    return (groupStates_[static_cast<size_t>(group)].sleepMask.load(std::memory_order_relaxed) &
+            (uint64_t{1} << bit)) != 0;
   }
 
   // Mark a thread as sleeping. Called before entering EpochWaiter sleep. Sets
@@ -268,14 +276,14 @@ class PoolWakeState {
   // Round-robin hint for single-wake: avoids scanning all groups when only
   // one thread needs waking (schedule, Future). Relaxed — no correctness
   // concern if stale, just a perf hint.
-  alignas(kCacheLineSize) std::atomic<int32_t> nextWakeGroup_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<int32_t> nextWakeGroup_{0};
 
   // Total sleeping threads. Incremented in enterSleep, decremented in
   // exitSleep (always by the sleeping thread itself — never by claimers).
   // Provides O(1) "no sleepers" fast path for claimAndWakeOne /
   // cascadeWakeSeed, avoiding the O(numGroups) sleep mask scan during
   // sustained bursts.
-  alignas(kCacheLineSize) std::atomic<int32_t> totalSleeping_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<int32_t> totalSleeping_{0};
 
   // Precomputed wrap-around table: nextGroupTable_[i] = (i + 1) % numGroups_.
   // Avoids modulo in the hot path.

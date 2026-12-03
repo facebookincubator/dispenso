@@ -56,11 +56,11 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
     return f(std::move(copy));
   };
 
-  sched.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+  sched.template notePushed<true>(1);
   auto* retImpl = createFutureImpl<RetResult>(
       std::move(func),
       (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-      &sched.outstandingTaskCount_);
+      &sched.completionCounter());
   impl_->addToThenChainOrExecute(retImpl, sched.pool(), asyncPolicy);
   return retImpl;
 }
@@ -78,11 +78,11 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
     return f(std::move(copy));
   };
 
-  sched.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+  sched.template notePushed<false>(1);
   auto* retImpl = createFutureImpl<RetResult>(
       std::move(func),
       (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-      &sched.outstandingTaskCount_);
+      &sched.completionCounter());
   impl_->addToThenChainOrExecute(retImpl, sched.pool(), asyncPolicy);
   return retImpl;
 }

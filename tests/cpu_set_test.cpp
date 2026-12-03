@@ -1131,3 +1131,75 @@ TEST(CpuSet, BuildThreadGroupsCpusSortedWithinGroup) {
     }
   }
 }
+
+// =============================================================================
+// CPU -> node / cache group lookups and the current node
+// =============================================================================
+
+TEST(CpuSet, NumaNodeOfMatchesNodeSets) {
+  for (int32_t n = 0; n < CpuSet::totalNumaNodes(); ++n) {
+    const CpuSet& set = CpuSet::node(n);
+    for (int32_t c = 0, found = 0; found < set.count(); ++c) {
+      if (set.contains(c)) {
+        ++found;
+        EXPECT_EQ(CpuSet::numaNodeOf(c), n) << "cpu " << c;
+      }
+    }
+  }
+  EXPECT_EQ(CpuSet::numaNodeOf(-1), -1);
+  EXPECT_EQ(CpuSet::numaNodeOf(1 << 20), -1);
+}
+
+TEST(CpuSet, CacheGroupOfMatchesGroups) {
+  const auto& l2 = CpuSet::l2CacheGroups();
+  for (size_t g = 0; g < l2.size(); ++g) {
+    for (int32_t c : l2[g].cpus) {
+      EXPECT_EQ(CpuSet::l2GroupOf(c), static_cast<int32_t>(g)) << "cpu " << c;
+    }
+  }
+  const auto& l3 = CpuSet::l3CacheGroups();
+  for (size_t g = 0; g < l3.size(); ++g) {
+    for (int32_t c : l3[g].cpus) {
+      EXPECT_EQ(CpuSet::l3GroupOf(c), static_cast<int32_t>(g)) << "cpu " << c;
+    }
+  }
+  EXPECT_EQ(CpuSet::l2GroupOf(-1), -1);
+  EXPECT_EQ(CpuSet::l3GroupOf(1 << 20), -1);
+}
+
+TEST(CpuSet, CurrentNumaNodeIsValid) {
+  int32_t node = CpuSet::currentNumaNode();
+  EXPECT_GE(node, 0);
+  EXPECT_LT(node, CpuSet::totalNumaNodes());
+}
+
+TEST(CpuSet, CurrentNumaNodeMatchesCurrentCpuWhenBound) {
+  // Bound to one CPU, the thread cannot move between the two queries.
+#if defined(__APPLE__)
+  GTEST_SKIP() << "macOS cannot bind a thread to a CPU";
+#endif
+  int32_t cpu = CpuSet::currentHardwareThread();
+  if (cpu < 0 || CpuSet::numaNodeOf(cpu) < 0) {
+    GTEST_SKIP() << "current CPU or its node unknown on this platform";
+  }
+  std::thread t([cpu]() {
+    CpuSet one;
+    one.add(cpu);
+    if (!one.bindCurrentThread()) {
+      return;
+    }
+    EXPECT_EQ(CpuSet::currentHardwareThread(), cpu);
+    EXPECT_EQ(CpuSet::currentNumaNode(), CpuSet::numaNodeOf(cpu));
+  });
+  t.join();
+}
+
+TEST(CpuSet, ProactiveRefreshKeepsApproxValid) {
+  CpuSet::proactiveTryCacheCpuId();
+  int32_t approx = CpuSet::currentHardwareThreadApprox();
+  if (CpuSet::currentHardwareThread() >= 0) {
+    EXPECT_TRUE(CpuSet::all().contains(approx));
+  }
+  // Whether the query is cheap is a fixed property of the platform.
+  EXPECT_EQ(CpuSet::cpuQueryIsCheap(), CpuSet::cpuQueryIsCheap());
+}

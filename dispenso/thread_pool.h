@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <exception>
 #include <iterator>
 #include <mutex>
 #include <thread>
@@ -27,6 +28,8 @@
 
 #include <dispenso/concurrent_object_arena.h>
 #include <dispenso/cpu_set.h>
+#include <dispenso/detail/fork_join_tree.h>
+#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/math.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/thread_pool_wake.h>
@@ -54,6 +57,7 @@ T* consumeLoad(std::atomic<T*>& ptr) {
 } // namespace detail
 
 namespace detail {
+struct ForkJoinAccess;
 template <typename Result>
 class FutureBase;
 template <typename Result>
@@ -105,7 +109,7 @@ struct ForceQueuingTag {};
  * stealing by related types (e.g. TaskSet, Future, etc...), which prevents deadlock when waiting
  * for pool-recursive tasks.
  */
-class DISPENSO_CACHELINE_ALIGNED ThreadPool {
+class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
  public:
   /**
    * Construct a thread pool.
@@ -223,7 +227,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
     ~PerThreadData();
 
-    alignas(kCacheLineSize) std::thread thread_;
+    alignas(kDestructiveInterferenceSize) std::thread thread_;
     std::atomic<bool> running_{true};
   };
 
@@ -401,7 +405,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // Push task i to ring i (linear layout) for fork-join scheduling.
   // Tasks that don't fit in their ring go to central queue via fallbackToken.
   // Handles workRemaining_ accounting and waking (one batch wake at the end).
-  // outstandingTaskCount_ must be managed by the caller.
+  // The TaskSet's task counts must be managed by the caller.
   template <typename Generator>
   void scheduleBulkToRings(size_t count, Generator&& gen, moodycamel::ProducerToken* fallbackToken);
 
@@ -453,7 +457,7 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
 
   // These atomics are read frequently in the hot schedule() path, so they need
   // cache-line alignment to avoid false sharing with the mutex/deque above.
-  alignas(kCacheLineSize) std::atomic<ssize_t> poolLoadFactor_;
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> poolLoadFactor_;
   std::atomic<ssize_t> numThreads_;
 
   moodycamel::ConcurrentQueue<OnceFunction> work_;
@@ -470,11 +474,84 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // and no spinning worker will look at the queue again. Recovery is the
   // timeout-wake probe in threadLoopImpl, which bounds the delay to one sleep
   // period; do not treat a false negative as self-correcting on its own.
-  alignas(kCacheLineSize) std::atomic<bool> centralQueueNonEmpty_{false};
+  alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
 
-  alignas(kCacheLineSize) std::atomic<ssize_t> workRemaining_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> workRemaining_{0};
 
-  alignas(kCacheLineSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
+  // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
+  static constexpr size_t kForkJoinPoolWorkInterval = 256;
+  // Fork-join job slot (see tryForkJoin). gen is the job's 64-bit generation, odd while it is
+  // open; workers poll it. slots is read between two loads of gen so the pair is consistent.
+  // Claims and completions live in tree. The job's function and context are written before gen
+  // is published and are read only after a successful claim, which requires the job to be open.
+  struct ForkJoinState {
+    // Written for every job: the generation (twice), and when the open job started (in fork-join
+    // clock ticks; the steal grace runs from it, see thread_pool.cpp). Workers poll this line.
+    alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> gen{0};
+    std::atomic<size_t> slots{0};
+    std::atomic<int64_t> startTicks{0};
+    // The job's description. Workers read it for every job, so the producer stores a field only
+    // when it changes: a loop run again and again leaves the line shared by every worker.
+    alignas(kDestructiveInterferenceSize) std::atomic<size_t> owners{0};
+    // Set when the job's wake goes through the cascade tree (see tryForkJoin).
+    std::atomic<bool> cascade{false};
+    void (*run)(void*, size_t) = nullptr;
+    void* ctx = nullptr;
+    alignas(kDestructiveInterferenceSize) detail::ForkJoinTree tree;
+    // Warm window, in fork-join clock ticks: how long a worker keeps spinning, instead of parking,
+    // after taking part in a job. The producer sets it from the recent spacing and length of jobs
+    // (see tryForkJoin); it is zero when jobs come far apart, are long, or are further apart than
+    // they are long.
+    alignas(kDestructiveInterferenceSize) std::atomic<int64_t> warmTicks{0};
+    // Producers only: busy holds the job slot, and under it, when the last job ended and moving
+    // averages of the gap between jobs and of their length. Workers never read this line.
+    alignas(kDestructiveInterferenceSize) std::atomic<bool> busy{false};
+    int64_t endTicks = 0;
+    int64_t gapAvgTicks = 0;
+    int64_t lenAvgTicks = 0;
+    // The first exception a slot threw. Present without exceptions too, so the layout does not
+    // depend on the exception mode.
+    alignas(kDestructiveInterferenceSize) std::atomic<bool> failed{false};
+    std::exception_ptr exception;
+  };
+  // In pages of its own, wherever the pool itself lives: the L2 streamer prefetches within a 4K
+  // page, so a hot line of someone else's on the same page (say, a counter next to a pool on the
+  // stack) would be dragged into every core polling gen.
+  detail::MappedPages fjPages_;
+  ForkJoinState* const fj_;
+
+  // The fork-join job primitive behind dispenso's algorithms (reached through
+  // detail::ForkJoinAccess).
+  // Runs run(ctx, slot) exactly once for every slot in [0, numSlots). The slots are split into
+  // numOwners contiguous owner ranges; pool thread i owns range i and the calling thread owns
+  // range callerOwner. Owners run their own range first, and any participant that runs out of
+  // its own (the caller included) takes over slots whose owners are parked or late, so the
+  // job completes even if some owners never wake. Pool threads at or beyond numOwners do not take
+  // part. While every remaining slot is running elsewhere, the caller runs other pool work, as
+  // TaskSet::wait does. The first exception thrown by run is rethrown here once every slot has
+  // finished. Returns false without running anything when another job holds the pool or the
+  // arguments are outside what the job slot supports; the caller then dispatches another way.
+  DISPENSO_DLL_ACCESS bool tryForkJoin(
+      size_t numSlots,
+      size_t numOwners,
+      size_t callerOwner,
+      void (*run)(void*, size_t),
+      void* ctx);
+
+  // Runs slot `slot` of the open job, recording the first exception.
+  void forkJoinRun(size_t slot);
+  // The fork-join tree's policy (see ForkJoinTree): when to take over another owner's slot,
+  // how to run one, and what to do while waiting.
+  struct ForkJoinPolicy;
+  // ws and rings are the worker's own copies of wakeState_ and numRings_, which change only while
+  // every worker is stopped (resizeLocked), so a job does not read those shared lines again.
+  bool forkJoinParticipate(
+      int32_t ringIndex,
+      uint64_t& seenGen,
+      detail::PoolWakeState* ws,
+      size_t rings);
+
+  alignas(kDestructiveInterferenceSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
   std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};
 
   // Wake infrastructure: per-group EpochWaiters and sleep masks, cascade table.
@@ -528,28 +605,45 @@ class DISPENSO_CACHELINE_ALIGNED ThreadPool {
   // aren't tracked in this bitmask, so cross-ring stealing falls back to
   // local-ring-only polling for those rings.
   static constexpr size_t kMaxStealRings = 64;
-  alignas(kCacheLineSize) std::atomic<uint64_t> stealRingsWithWork_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> stealRingsWithWork_{0};
 
   // Threads not currently in their inner work loop (spinning or sleeping).
   // Incremented when a thread exhausts work (exits inner loop with nothing found).
   // Decremented when a thread finds work (enters inner loop) or at thread exit.
   // Updated at burst boundaries (not per-task), so contention is low.
   // Used by schedule paths to skip wake calls when spinners exist.
-  alignas(kCacheLineSize) std::atomic<int32_t> numNotWorking_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<int32_t> numNotWorking_{0};
 
 #if defined DISPENSO_DEBUG
-  alignas(kCacheLineSize) std::atomic<ssize_t> outstandingTaskSets_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> outstandingTaskSets_{0};
 #endif // DISPENSO_DEBUG
 
   friend class ConcurrentTaskSet;
   friend class TaskSet;
   friend class TaskSetBase;
+  friend struct detail::ForkJoinAccess;
 
   template <typename Result>
   friend class detail::FutureBase;
   template <typename Result>
   friend class detail::FutureImplBase;
 };
+
+namespace detail {
+// Internal, not public API: dispenso's algorithms (and tests) reach the pool's fork-join job
+// primitive through here. See ThreadPool::tryForkJoin.
+struct ForkJoinAccess {
+  static bool tryForkJoin(
+      ThreadPool& pool,
+      size_t numSlots,
+      size_t numOwners,
+      size_t callerOwner,
+      void (*run)(void*, size_t),
+      void* ctx) {
+    return pool.tryForkJoin(numSlots, numOwners, callerOwner, run, ctx);
+  }
+};
+} // namespace detail
 
 /**
  * Get access to the global thread pool.
@@ -569,8 +663,7 @@ DISPENSO_DLL_ACCESS void resizeGlobalThreadPool(size_t numThreads);
 
 DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
   ssize_t curWork = workRemaining_.load(std::memory_order_relaxed);
-  ssize_t quickLoadFactor = numThreads_.load(std::memory_order_relaxed);
-  quickLoadFactor += quickLoadFactor / 2;
+  ssize_t quickLoadFactor = 3 * numThreads_.load(std::memory_order_relaxed);
   return (detail::PerPoolPerThreadInfo::isPoolRecursive(this) && curWork > quickLoadFactor) ||
       (curWork > poolLoadFactor_.load(std::memory_order_relaxed));
 }

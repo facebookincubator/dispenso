@@ -220,7 +220,7 @@ class FutureImplBase : private FutureImplResultMember<Result> {
         if (taskSetCounter_) {
           //  If we want TaskSet::wait to imply Future::is_ready(),
           //  we need to signal that *after* setting the Future status to ready.
-          taskSetCounter_->fetch_sub(1, std::memory_order_release);
+          taskSetCounter_->fetch_add(1, std::memory_order_release);
         }
         tryExecuteThenChain();
         return true;
@@ -510,12 +510,11 @@ class FutureBase {
 
   template <typename F>
   FutureBase(F&& f, TaskSet& taskSet, std::launch asyncPolicy, std::launch deferredPolicy)
-      : impl_(
-            createFutureImpl<Result>(
-                std::forward<F>(f),
-                (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-                &taskSet.outstandingTaskCount_)) {
-    taskSet.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+      : impl_(createFutureImpl<Result>(
+            std::forward<F>(f),
+            (deferredPolicy & std::launch::deferred) == std::launch::deferred,
+            &taskSet.completionCounter())) {
+    taskSet.template notePushed<true>(1);
     if ((asyncPolicy & std::launch::async) == std::launch::async) {
       taskSet.pool().schedulePlaced(impl_->makeOnceFunction(), ForceQueuingTag());
     } else {
@@ -525,12 +524,11 @@ class FutureBase {
 
   template <typename F>
   FutureBase(F&& f, ConcurrentTaskSet& taskSet, std::launch asyncPolicy, std::launch deferredPolicy)
-      : impl_(
-            createFutureImpl<Result>(
-                std::forward<F>(f),
-                (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-                &taskSet.outstandingTaskCount_)) {
-    taskSet.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+      : impl_(createFutureImpl<Result>(
+            std::forward<F>(f),
+            (deferredPolicy & std::launch::deferred) == std::launch::deferred,
+            &taskSet.completionCounter())) {
+    taskSet.template notePushed<false>(1);
     if ((asyncPolicy & std::launch::async) == std::launch::async) {
       taskSet.pool().schedulePlaced(impl_->makeOnceFunction(), ForceQueuingTag());
     } else {
@@ -544,12 +542,11 @@ class FutureBase {
       TaskSetInterceptionInvoker<TaskSetType>& invoker,
       std::launch asyncPolicy,
       std::launch deferredPolicy)
-      : impl_(
-            createFutureImpl<Result>(
-                std::forward<F>(f),
-                (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-                &invoker.taskSet.outstandingTaskCount_)) {
-    invoker.taskSet.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+      : impl_(createFutureImpl<Result>(
+            std::forward<F>(f),
+            (deferredPolicy & std::launch::deferred) == std::launch::deferred,
+            &invoker.taskSet.completionCounter())) {
+    invoker.taskSet.template notePushed<std::is_same<TaskSetType, TaskSet>::value>(1);
     if ((asyncPolicy & std::launch::async) == std::launch::async) {
       invoker.schedule(impl_->makeOnceFunction(), ForceQueuingTag());
     } else {
