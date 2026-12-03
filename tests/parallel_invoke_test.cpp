@@ -236,9 +236,10 @@ namespace {
 // that leaked into that call's job would still be queued when body returns.
 template <typename F>
 void inBusyOuterCall(F&& body) {
-  dispenso::ThreadPool outer(1);
+  // The flags outlive the pool: its destructor joins the thread still reading release.
   std::atomic<bool> ready(false);
   std::atomic<bool> release(false);
+  dispenso::ThreadPool outer(1);
   struct Release {
     std::atomic<bool>& flag;
     ~Release() {

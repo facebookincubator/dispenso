@@ -1134,12 +1134,13 @@ TEST(ThreadPool, BulkGeneratorThrowsMidChunk) {
 // until the wait's backstop (here 10 s) timed out.
 TEST(ThreadPool, BulkWakeReachesSleepersBehindBusyThreads) {
   using namespace std::chrono_literals;
-  dispenso::ThreadPool pool(16);
-  pool.setSignalingWake(true, 10s);
+  // The flags outlive the pool: its destructor waits for the tasks still reading them.
   std::atomic<int> started(0);
   std::atomic<int> exited(0);
   std::atomic<bool> releaseSecond(false);
   std::atomic<bool> releaseAll(false);
+  dispenso::ThreadPool pool(16);
+  pool.setSignalingWake(true, 10s);
   // Occupy every thread once, then let the second half go idle and fall asleep.
   pool.scheduleBulk(16, [&](size_t) {
     return [&]() {
