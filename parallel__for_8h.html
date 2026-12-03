@@ -116,6 +116,7 @@ $(function(){initNavTree('parallel__for_8h.html',''); initResizable(true); });
 <code>#include &lt;<a class="el" href="small__buffer__allocator_8h_source.html">dispenso/small_buffer_allocator.h</a>&gt;</code><br />
 <code>#include &lt;<a class="el" href="task__set_8h_source.html">dispenso/task_set.h</a>&gt;</code><br />
 <code>#include &quot;detail/can_invoke.h&quot;</code><br />
+<code>#include &quot;detail/par_for_adapt.h&quot;</code><br />
 <code>#include &quot;detail/par_for_stripe.h&quot;</code><br />
 <code>#include &quot;detail/per_thread_info.h&quot;</code><br />
 <code>#include &quot;detail/par_for_dynamic.h&quot;</code><br />
@@ -194,7 +195,7 @@ Functions</h2></td></tr>
 <p>kAdaptive partitions the iteration space into P contiguous stripes (one per worker), each consumed front-to-back by its owner via fetch_add on a per-stripe atomic cursor. When a worker's own stripe is exhausted, it claims chunks from peers' stripes the same way, preferring same-L3 cache-group victims first to keep stolen data warm in the shared L3 (CCD on AMD, tile/SNC on Intel). Chunk size is fixed per call (auto-derived from range size / worker count).</p>
 <p>kAuto is kept as a compatibility alias for kAdaptive. New code should prefer kAdaptive; kAuto will be deprecated in a future release and removed in 2.0. </p>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00083">83</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00084">84</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -242,7 +243,7 @@ template&lt;typename IntegerA , typename IntegerB , typename IntegerC &gt; </div
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00283">283</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00303">303</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -289,7 +290,7 @@ template&lt;typename IntegerA , typename IntegerB &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00267">267</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00287">287</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -328,7 +329,7 @@ template&lt;typename IntegerT , typename F &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00731">731</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00806">806</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -373,7 +374,7 @@ template&lt;typename IntegerA , typename IntegerB , typename F , std::enable_if_
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00853">853</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00929">929</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -424,7 +425,7 @@ template&lt;typename F , typename IntegerT , typename StateContainer , typename 
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00755">755</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00830">830</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -481,7 +482,7 @@ template&lt;typename IntegerA , typename IntegerB , typename F , typename StateC
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00995">995</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l01072">1072</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -518,7 +519,7 @@ template&lt;typename TaskSetT , typename IntegerT , typename F &gt; </div>
 <p>Execute loop over the range in parallel.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on. </td></tr>
+    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on: a <code>TaskSet</code> or <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported). </td></tr>
     <tr><td class="paramname">range</td><td>The range defining the loop extents as well as chunking strategy. </td></tr>
     <tr><td class="paramname">f</td><td>The functor to execute in parallel. Must have a signature like <code>void(size_t begin, size_t end)</code>. </td></tr>
     <tr><td class="paramname">options</td><td>See ParForOptions for details. </td></tr>
@@ -526,7 +527,7 @@ template&lt;typename TaskSetT , typename IntegerT , typename F &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00705">705</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00780">780</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -568,7 +569,7 @@ template&lt;typename TaskSetT , typename IntegerA , typename IntegerB , typename
 <p>Execute loop over the range in parallel.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on. </td></tr>
+    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on: a <code>TaskSet</code> or <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported). </td></tr>
     <tr><td class="paramname">start</td><td>The start of the loop extents. </td></tr>
     <tr><td class="paramname">end</td><td>The end of the loop extents. </td></tr>
     <tr><td class="paramname">f</td><td>The functor to execute in parallel. Must have a signature like <code>void(size_t index)</code> or <code>void(size_t begin, size_t end)</code>. </td></tr>
@@ -578,7 +579,7 @@ template&lt;typename TaskSetT , typename IntegerA , typename IntegerB , typename
 </dl>
 <p>This is an overloaded member function, provided for convenience. It differs from the above function only in what argument(s) it accepts. </p>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00789">789</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00865">865</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -625,7 +626,7 @@ template&lt;typename TaskSetT , typename IntegerT , typename F , typename StateC
 <p>Execute loop over the range in parallel.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on. </td></tr>
+    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on: a <code>TaskSet</code> or <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported). </td></tr>
     <tr><td class="paramname">states</td><td>A container of <code>State</code> (actual type of State TBD by user). The container will be resized to hold a <code>State</code> object per executing thread. Container must provide emplace_back() and must be forward-iterable. Examples include std::vector, std::deque, and std::list. These are the states passed into <code>f</code>, and states must remain a valid object until work is completed. When <code>options.wait</code> is false, "until
 work is completed" extends beyond the return of this function — the caller must ensure <code>states</code> outlives all scheduled work (e.g. by calling <code>taskSet.wait()</code> before destroying it). </td></tr>
     <tr><td class="paramname">defaultState</td><td>A functor with signature State(). It will be called to initialize the objects for <code>states</code>. </td></tr>
@@ -636,7 +637,7 @@ work is completed" extends beyond the return of this function — the caller mus
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00555">555</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00619">619</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
@@ -688,7 +689,7 @@ template&lt;typename TaskSetT , typename IntegerA , typename IntegerB , typename
 <p>Execute loop over the range in parallel.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on. </td></tr>
+    <tr><td class="paramname">taskSet</td><td>The task set to schedule the loop on: a <code>TaskSet</code> or <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported). </td></tr>
     <tr><td class="paramname">states</td><td>A container of <code>State</code> (actual type of State TBD by user). The container will be resized to hold a <code>State</code> object per executing thread. Container must provide emplace_back() and must be forward-iterable. Examples include std::vector, std::deque, and std::list. These are the states passed into <code>f</code>, and states must remain a valid object until work is completed. </td></tr>
     <tr><td class="paramname">defaultState</td><td>A functor with signature State(). It will be called to initialize the objects for <code>states</code>. </td></tr>
     <tr><td class="paramname">start</td><td>The start of the loop extents. </td></tr>
@@ -700,7 +701,7 @@ template&lt;typename TaskSetT , typename IntegerA , typename IntegerB , typename
 </dl>
 <p>This is an overloaded member function, provided for convenience. It differs from the above function only in what argument(s) it accepts. </p>
 
-<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00900">900</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="parallel__for_8h_source.html#l00977">977</a> of file <a class="el" href="parallel__for_8h_source.html">parallel_for.h</a>.</p>
 
 </div>
 </div>
