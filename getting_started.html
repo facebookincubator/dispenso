@@ -141,7 +141,7 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line">taskSet.schedule([]() { <span class="comment">/* task 2 */</span> });</div>
 <div class="line"> </div>
 <div class="line">taskSet.wait();  <span class="comment">// Block until all tasks complete</span></div>
-<div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00068">task_set.h:68</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00067">task_set.h:67</a></div></div>
 <div class="ttc" id="atask__set_8h_html"><div class="ttname"><a href="task__set_8h.html">task_set.h</a></div></div>
 </div><!-- fragment --><hr  />
 <h1>Your First Parallel Loop</h1>
@@ -175,8 +175,8 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="fragment"><div class="line"><a class="code hl_struct" href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a> options;</div>
 <div class="line">options.<a class="code hl_variable" href="structdispenso_1_1_par_for_options.html#a2cfd7b948697c97874c727940529d1d8">defaultChunking</a> = dispenso::ParForChunking::kAdaptive;</div>
 <div class="line">dispenso::parallel_for(0, kArraySize, [&amp;](<span class="keywordtype">size_t</span> i) { expensiveVariableWork(i); }, options);</div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00094">parallel_for.h:94</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a2cfd7b948697c97874c727940529d1d8"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a2cfd7b948697c97874c727940529d1d8">dispenso::ParForOptions::defaultChunking</a></div><div class="ttdeci">ParForChunking defaultChunking</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00116">parallel_for.h:116</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00095">parallel_for.h:95</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a2cfd7b948697c97874c727940529d1d8"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a2cfd7b948697c97874c727940529d1d8">dispenso::ParForOptions::defaultChunking</a></div><div class="ttdeci">ParForChunking defaultChunking</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00117">parallel_for.h:117</a></div></div>
 </div><!-- fragment --><p>Complete program: <a href="https://github.com/facebookincubator/dispenso/blob/main/examples/parallel_for_example.cpp">examples/parallel_for_example.cpp</a>.</p>
 <p>Key points:</p><ul>
 <li>Use the simple form for independent per-element work</li>
@@ -235,7 +235,7 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line">}</div>
 <div class="line"> </div>
 <div class="line">taskSet.wait();</div>
-<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html">dispenso::ConcurrentTaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00274">task_set.h:274</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html">dispenso::ConcurrentTaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00273">task_set.h:273</a></div></div>
 </div><!-- fragment --><p>Complete program: <a href="https://github.com/facebookincubator/dispenso/blob/main/examples/task_set_example.cpp">examples/task_set_example.cpp</a>.</p>
 <p>Key points:</p><ul>
 <li><code>TaskSet</code> is for single-threaded scheduling</li>
