@@ -20,6 +20,7 @@
 #include <dispenso/small_buffer_allocator.h>
 #include <dispenso/task_set.h>
 #include "detail/can_invoke.h"
+#include "detail/job_scratch.h"
 #include "detail/par_for_adapt.h"
 #include "detail/par_for_stripe.h"
 #include "detail/per_thread_info.h"

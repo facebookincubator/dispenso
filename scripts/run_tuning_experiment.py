@@ -164,29 +164,12 @@ def define_configurations():
         )
 
     # --- Wake group size ---
-    for gs in [8, 16, 32, 64]:
+    for gs in [4, 8, 16, 32, 56]:
         configs.append(
             {
                 "name": f"wake_group_{gs}",
                 "category": "wake_group",
                 "defines": [f"-DDISPENSO_TUNE_WAKE_GROUP_SIZE={gs}"],
-            }
-        )
-
-    # --- Wake group + steal-ring sharing matched pairs ---
-    # The most useful tuning sweep on a new platform: matches group size
-    # to ring sharing (the configuration the production defaults use).
-    # Mirrors the v1_g16/v2_g8s/v3_g8p/v4_g4p variants from the original
-    # Linux sweep.
-    for g in [4, 8, 16, 32]:
-        configs.append(
-            {
-                "name": f"wake_g{g}_sharing",
-                "category": "wake_combo",
-                "defines": [
-                    f"-DDISPENSO_TUNE_WAKE_GROUP_SIZE={g}",
-                    f"-DDISPENSO_TUNE_STEAL_RING_SHARING={g}",
-                ],
             }
         )
 

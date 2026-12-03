@@ -516,14 +516,16 @@ class TaskSetBase {
     }
   }
 
-  // Tasks scheduled through this set, and tasks finished, on separate cache lines: producers
-  // write pushed_ (and the doneSeen_ hint beside it) and finishing threads write completed_, so
-  // neither side's writes invalidate the line the other writes. outstanding() is the difference.
-  alignas(kCacheLineSize) std::atomic<ssize_t> pushed_{0};
+  // Tasks scheduled through this set, and tasks finished, kDestructiveInterferenceSize apart:
+  // producers write pushed_ (and the doneSeen_ hint beside it) and finishing threads write
+  // completed_, so neither side's writes invalidate the lines the other writes. (On x86 the
+  // adjacent-line prefetcher moves 64-byte lines in 128-byte pairs, so kCacheLineSize apart is
+  // not enough.) outstanding() is the difference.
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> pushed_{0};
   mutable std::atomic<ssize_t> doneSeen_{0};
-  alignas(kCacheLineSize) std::atomic<ssize_t> completed_{0};
-  alignas(kCacheLineSize) ThreadPool& pool_;
-  alignas(kCacheLineSize) std::atomic<bool> canceled_{false};
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> completed_{0};
+  alignas(kDestructiveInterferenceSize) ThreadPool& pool_;
+  alignas(kDestructiveInterferenceSize) std::atomic<bool> canceled_{false};
   const ssize_t taskSetLoadFactor_;
   // Always present to ensure stable ABI layout regardless of __cpp_exceptions.
   enum ExceptionState { kUnset, kSetting, kSet };

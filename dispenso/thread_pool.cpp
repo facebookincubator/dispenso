@@ -140,12 +140,7 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       numThreads_(static_cast<ssize_t>(getAdjustedThreadCount(n))),
       fjPages_(sizeof(ForkJoinState)),
       fj_(new(fjPages_.data()) ForkJoinState()),
-      rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)),
-      stealRings_(
-          std::max(
-              (getAdjustedThreadCount(n) + kStealRingSharing - 1) / kStealRingSharing,
-              size_t{1}),
-          (getAdjustedThreadCount(n) + kStealRingSharing - 1) / kStealRingSharing) {
+      rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
 #if defined DISPENSO_DEBUG
   assert(poolLoadMultiplier > 0);
@@ -155,8 +150,6 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
   // Set up per-thread ring counts and wake state.
   if (adjustedN > 0) {
     numRings_.store(adjustedN, std::memory_order_release);
-    numStealRings_.store(
-        (adjustedN + stealRingSharing_ - 1) / stealRingSharing_, std::memory_order_release);
     auto ws = detail::makeAligned<detail::PoolWakeState>(static_cast<int32_t>(adjustedN));
     auto* rawWs = ws.get();
     wakeStateGraveyard_.push_back(std::move(ws));
@@ -240,6 +233,30 @@ void ThreadPool::markWorkDone(bool& isWorking) {
   }
 }
 
+void ThreadPool::chainWake() {
+  // Wake chain after the Go runtime scheduler's spinning threads (runtime/proc.go, "Worker thread
+  // parking/unparking"; see scheduling_references.md).
+  auto* ws = detail::consumeLoad(wakeState_);
+  if (!enableEpochWaiter_.load(std::memory_order_relaxed) || !ws) {
+    return;
+  }
+  int32_t sleeping = ws->totalSleeping();
+  if (sleeping <= 0 || searchingThreads(*ws, sleeping) > 0) {
+    return;
+  }
+  ssize_t pending = workRemaining_.load(std::memory_order_relaxed);
+  ssize_t awake = numThreads_.load(std::memory_order_relaxed) - static_cast<ssize_t>(sleeping);
+  // Branch the chain on a deep backlog: each hop waking two lets a burst reach its threads in
+  // logarithmically many hops rather than one futex wake latency per task.
+  ssize_t backlog = pending - awake;
+  if (backlog > 0) {
+    ws->claimAndWakeOne();
+    if (backlog > 1 && sleeping > 1) {
+      ws->claimAndWakeOne();
+    }
+  }
+}
+
 void ThreadPool::markIdle(bool& isWorking) {
   if (isWorking) {
     numNotWorking_.fetch_add(1, std::memory_order_relaxed);
@@ -262,8 +279,6 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
   uint32_t epoch = ws->waiterFor(ringIndex).current();
   size_t myRingIndex = static_cast<size_t>(ringIndex);
   Ring& myRing = rings_[myRingIndex];
-  size_t myStealIdx = static_cast<size_t>(ringIndex) / stealRingSharing_;
-  StealRing& myStealRing = stealRings_[myStealIdx];
 
   int failCount = 0;
   bool isWorking = false;
@@ -294,8 +309,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     int localWorkDone = 0;
     bool checkQueue = (failCount < kSpinCheckInterval) ||
         (((failCount + ringIndex) & (kQueueCheckInterval - 1)) == 0);
-    while (tryFindAndExecuteWork(
-        myRing, myStealRing, myStealIdx, ctoken, preferRing, failCount, checkQueue)) {
+    while (tryFindAndExecuteWork(myRing, ctoken, preferRing, isWorking, checkQueue)) {
       ++localWorkDone;
       if (localWorkDone >= kWorkBatchSize) {
         workRemaining_.fetch_sub(localWorkDone, std::memory_order_relaxed);
@@ -305,7 +319,6 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       checkQueue = true;
     }
     if (localWorkDone > 0) {
-      markWorkDone(isWorking);
       workRemaining_.fetch_sub(localWorkDone, std::memory_order_relaxed);
       failCount = 0;
       continue;
@@ -316,17 +329,6 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     if (failCount < kSpinCheckInterval) {
       detail::cpuRelax();
       continue;
-    }
-
-    // Steal ring check (deferred from lean phase).
-    {
-      OnceFunction stealTask;
-      if (myStealRing.try_pop(stealTask)) {
-        markWorkDone(isWorking);
-        executeNext(std::move(stealTask));
-        failCount = 0;
-        continue;
-      }
     }
 
     // Intentional second increment: lean-phase failures (above) count once,
@@ -360,7 +362,19 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         for (size_t k = 0; k < kForkJoinSlots; ++k) {
           jobAppeared |= fjs.jobs[k].gen.load(std::memory_order_relaxed) != fjSeen[k];
         }
-        if (jobAppeared) {
+        // Likewise for queued tasks, after the Go scheduler's rule: the last thread to stop
+        // searching looks at the queue once more after it stops counting as searching. A producer
+        // that saw threads searching may have woken nobody, and the queue hint may have been
+        // cleared over its task; it fences after its enqueue (setQueueHint) before reading the
+        // sleep counts, so either it sees us asleep or we see its task here. While others still
+        // search, the last of them looks (size_approx reads every producer's queue, too costly for
+        // every thread that parks).
+        bool queued = false;
+        if (searchingThreads(*ws, ws->totalSleeping()) <= 0 && work_.size_approx() != 0) {
+          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+          queued = true;
+        }
+        if (jobAppeared || queued) {
           ws->exitSleep(ringIndex);
           failCount = 0;
           continue;
@@ -371,17 +385,9 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       if (kUseWakeSleep) {
         ws->exitSleep(ringIndex);
       }
-      // centralQueueNonEmpty_ is a cheap hint and is allowed to be wrong: a
-      // worker clearing it after a failed dequeue can overwrite a concurrent
-      // producer's store, leaving a task queued while the hint reads empty.
-      // Nothing on the normal path looks at the queue once the hint is clear,
-      // so this probe is what bounds how long such a task can sit there.
-      //
-      // An unchanged epoch means no producer signalled us, which is exactly
-      // when the hint may be stale, so consult the queue directly and repair
-      // it. A signalled wake needs no probe -- the producer that signalled also
-      // set the hint -- and confining it to timeout wakes, storing only when
-      // the queue is genuinely non-empty, keeps it off the busy path.
+      // A backstop: the check before sleeping keeps queued work from waiting for
+      // a timeout, but a timeout wake costs little to check, and an unchanged
+      // epoch means no producer signalled us.
       if (epoch == preWaitEpoch && work_.size_approx() != 0) {
         centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
       }
@@ -748,12 +754,6 @@ void ThreadPool::resizeLocked(ssize_t sn) {
       task();
     }
   }
-  for (size_t i = 0; i < stealRings_.size(); ++i) {
-    OnceFunction task;
-    while (stealRings_[i].try_pop(task)) {
-      task();
-    }
-  }
 
   // Rebuild infrastructure for new size — no lock needed.
   // Pool threads are stopped. External schedule() calls use atomic loads
@@ -764,12 +764,6 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     }
     numRings_.store(n, std::memory_order_release);
 
-    size_t newNumSteal = (n + stealRingSharing_ - 1) / stealRingSharing_;
-    if (newNumSteal > stealRings_.size()) {
-      stealRings_.grow_by(newNumSteal - stealRings_.size());
-    }
-    numStealRings_.store(newNumSteal, std::memory_order_release);
-
     auto newWake = detail::makeAligned<detail::PoolWakeState>(static_cast<int32_t>(n));
     auto* rawNewWake = newWake.get();
     // Retained for the lifetime of the pool — never freed here. Freeing a retired
@@ -779,7 +773,6 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&wakeState_);
     wakeState_.store(rawNewWake, std::memory_order_release);
   } else {
-    numStealRings_.store(0, std::memory_order_release);
     wakeState_.store(nullptr, std::memory_order_release);
   }
 
@@ -851,12 +844,6 @@ ThreadPool::~ThreadPool() {
   for (size_t i = 0; i < rings_.size(); ++i) {
     OnceFunction task;
     while (rings_[i].try_pop(task)) {
-      task();
-    }
-  }
-  for (size_t i = 0; i < stealRings_.size(); ++i) {
-    OnceFunction task;
-    while (stealRings_[i].try_pop(task)) {
       task();
     }
   }

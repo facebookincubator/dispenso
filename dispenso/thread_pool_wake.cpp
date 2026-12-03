@@ -15,6 +15,12 @@
 namespace dispenso {
 namespace detail {
 
+#if defined(DISPENSO_TUNE_WAKE_GROUP_SIZE)
+static_assert(
+    DISPENSO_TUNE_WAKE_GROUP_SIZE > 0 && DISPENSO_TUNE_WAKE_GROUP_SIZE <= kMaxThreadsPerWakeGroup,
+    "a wake group's sleep mask holds at most kMaxThreadsPerWakeGroup threads");
+#endif
+
 PoolWakeState::PoolWakeState(int32_t numThreads, int32_t groupSize, int32_t branchFactor)
     : numThreads_(numThreads),
       numGroups_((numThreads + groupSize - 1) / groupSize),
@@ -78,7 +84,7 @@ void PoolWakeState::wakeRange(int32_t count) {
   // immediately without sleeping.
   int32_t lastGroup = (count - 1) / groupSize_;
   for (int32_t g = 0; g <= lastGroup && g < numGroups_; ++g) {
-    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask.load(std::memory_order_relaxed);
+    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask();
     if (g == lastGroup) {
       int32_t bitsInLastGroup = count - g * groupSize_;
       if (bitsInLastGroup < 64) {
@@ -109,18 +115,26 @@ int32_t PoolWakeState::claimAndWakeOne() {
     g = 0;
   }
   for (int32_t gi = 0; gi < numGroups_; ++gi) {
-    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask.load(std::memory_order_relaxed);
-    while (mask) {
-      int bit = detail::countTrailingZeros(mask);
-      int32_t threadIdx = g * groupSize_ + bit;
-      if (threadIdx < numThreads_ && tryClaimSleeper(threadIdx)) {
-        // Wake one thread from this group's shared waiter (the claimed
-        // thread's bit is cleared so other callers see one fewer sleeper).
-        waiterFor(threadIdx).bumpAndWake();
-        nextWakeGroup_.store(nextGroupTable_[static_cast<size_t>(g)], std::memory_order_relaxed);
-        return threadIdx;
+    GroupWakeState& gs = groupStates_[static_cast<size_t>(g)];
+    // Take one of the group's spare wakes, against the exact sleepers we count: the compare and
+    // swap fails if any of them left meanwhile. The futex wakes an arbitrary waiter of the group,
+    // so this claims a wake for the group rather than for one thread (see the invariants above).
+    uint64_t w = gs.word.load(std::memory_order_acquire);
+    for (;;) {
+      const uint64_t mask = w & GroupWakeState::kSleepBits;
+      if (mask == 0 || GroupWakeState::pending(w) >= detail::countSetBits(mask)) {
+        break;
       }
-      mask &= mask - 1;
+      if (gs.word.compare_exchange_weak(
+              w,
+              w + GroupWakeState::kOnePending,
+              std::memory_order_acq_rel,
+              std::memory_order_acquire)) {
+        wakesInFlight_.fetch_add(1, std::memory_order_relaxed);
+        waiterFor(g * groupSize_).bumpAndWake();
+        nextWakeGroup_.store(nextGroupTable_[static_cast<size_t>(g)], std::memory_order_relaxed);
+        return g * groupSize_ + detail::countTrailingZeros(mask);
+      }
     }
     g = nextGroupTable_[static_cast<size_t>(g)];
   }
@@ -154,7 +168,7 @@ bool PoolWakeState::cascadeWakeSeed(int32_t count) {
   // get prompt futex wakes. The extra syscalls are negligible — they only
   // fire when threads are actually sleeping.
   for (int32_t g = 0; g <= lastGroup; ++g) {
-    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask.load(std::memory_order_relaxed);
+    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask();
     if (g == lastGroup) {
       int32_t bitsInLastGroup = count - g * groupSize_;
       if (bitsInLastGroup < 64) {
@@ -179,7 +193,7 @@ void PoolWakeState::wakeAll() {
   // Without the bump, such a thread enters waitFor with a stale epoch and
   // blocks until timeout — causing slow shutdown.
   for (int32_t g = 0; g < numGroups_; ++g) {
-    if (groupStates_[static_cast<size_t>(g)].sleepMask.load(std::memory_order_relaxed)) {
+    if (groupStates_[static_cast<size_t>(g)].sleepMask()) {
       waiterFor(g * groupSize_).bumpAndWakeAll();
     } else {
       waiterFor(g * groupSize_).bump();

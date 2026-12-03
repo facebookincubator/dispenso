@@ -10,6 +10,7 @@
 #include <iostream>
 #include <random>
 
+#include <dispenso/detail/job_region.h>
 #include <dispenso/future.h>
 #include <dispenso/parallel_for.h>
 #include <dispenso/parallel_invoke.h>
@@ -1325,5 +1326,158 @@ void BM_8ary_dispenso_parallel_invoke(benchmark::State& state) {
   }
 }
 BENCHMARK(BM_8ary_dispenso_parallel_invoke)->UseRealTime();
+
+// ============================================================================
+// Job region with non-blocking spawns (dispenso::detail::jobRegion / jobSpawn), structured like
+// the parallel_invoke(ConcurrentTaskSet) builders: children are spawned, the last runs inline,
+// and the region (not each level) waits.
+// ============================================================================
+void rgTree(Node* node, Allocator& allocator, uint32_t depth, uint32_t bitset, uint32_t modulo) {
+  node->setValue(bitset, modulo);
+  --depth;
+  if (!depth) {
+    node->left = nullptr;
+    node->right = nullptr;
+    return;
+  }
+  dispenso::detail::jobSpawn([&allocator, node, depth, bitset, modulo]() {
+    node->left = allocator.alloc();
+    rgTree(node->left, allocator, depth, (bitset << 1), modulo);
+  });
+  node->right = allocator.alloc();
+  rgTree(node->right, allocator, depth, (bitset << 1) | 1, modulo);
+}
+
+template <size_t depth>
+void BM_dispenso_rg_tree(benchmark::State& state) {
+  Allocator alloc;
+  alloc.reset(depth);
+  getModulos();
+  uint32_t modulo = 0;
+  Node root;
+  size_t m = 0;
+  for (auto UNUSED_VAR : state) {
+    alloc.reset(depth);
+    modulo = getModulos()[m];
+    dispenso::detail::jobRegion(
+        dispenso::globalThreadPool(), [&]() { rgTree(&root, alloc, depth, 1, modulo); });
+    m = (m + 1 == getModulos().size()) ? 0 : m + 1;
+  }
+  checkTree(&root, depth, modulo);
+}
+
+void rgTreeWork(
+    Node* node,
+    Allocator& allocator,
+    uint32_t depth,
+    uint32_t bitset,
+    uint32_t modulo,
+    size_t workIters) {
+  node->setValueWithWork(bitset, modulo, workIters);
+  --depth;
+  if (!depth) {
+    node->left = nullptr;
+    node->right = nullptr;
+    return;
+  }
+  dispenso::detail::jobSpawn([&allocator, node, depth, bitset, modulo, workIters]() {
+    node->left = allocator.alloc();
+    rgTreeWork(node->left, allocator, depth, (bitset << 1), modulo, workIters);
+  });
+  node->right = allocator.alloc();
+  rgTreeWork(node->right, allocator, depth, (bitset << 1) | 1, modulo, workIters);
+}
+
+template <size_t depth, size_t workIters>
+void BM_dispenso_rg_tree_work(benchmark::State& state) {
+  Allocator alloc;
+  alloc.reset(depth);
+  getModulos();
+  uint32_t modulo = 0;
+  Node root;
+  size_t m = 0;
+  for (auto UNUSED_VAR : state) {
+    alloc.reset(depth);
+    modulo = getModulos()[m];
+    dispenso::detail::jobRegion(dispenso::globalThreadPool(), [&]() {
+      rgTreeWork(&root, alloc, depth, 1, modulo, workIters);
+    });
+    benchmark::DoNotOptimize(root.workResult);
+    m = (m + 1 == getModulos().size()) ? 0 : m + 1;
+  }
+  checkTree(&root, depth, modulo);
+}
+
+void kdRg(KdPoint* begin, KdPoint* end, int depth) {
+  size_t n = static_cast<size_t>(end - begin);
+  if (n <= kKdMinChunk) {
+    return;
+  }
+  KdPoint* mid = begin + n / 2;
+  kdNodePartition(begin, mid, end, depth % 3);
+  dispenso::detail::jobSpawn([begin, mid, depth]() { kdRg(begin, mid, depth + 1); });
+  kdRg(mid + 1, end, depth + 1);
+}
+
+void BM_kdtree_dispenso_rg(benchmark::State& state) {
+  const auto& master = kdMaster();
+  std::vector<KdPoint> work(master.size());
+  for (auto UNUSED_VAR : state) {
+    std::copy(master.begin(), master.end(), work.begin());
+    dispenso::detail::jobRegion(
+        dispenso::globalThreadPool(), [&]() { kdRg(work.data(), work.data() + work.size(), 0); });
+    benchmark::DoNotOptimize(work.data());
+  }
+}
+
+void rgFourAry(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  benchmark::DoNotOptimize(v);
+  if (depth == 0) {
+    return;
+  }
+  --depth;
+  for (uint32_t i = 0; i < 3; ++i) {
+    dispenso::detail::jobSpawn(
+        [depth, bitset, workIters, i]() { rgFourAry(depth, (bitset << 2) | i, workIters); });
+  }
+  rgFourAry(depth, (bitset << 2) | 3, workIters);
+}
+
+void BM_4ary_dispenso_rg(benchmark::State& state) {
+  for (auto UNUSED_VAR : state) {
+    dispenso::detail::jobRegion(
+        dispenso::globalThreadPool(), [&]() { rgFourAry(k4AryDepth, 1, kHeavyWork); });
+  }
+}
+
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree, kSmallSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree, kLargeSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_work, kMediumSize, kLightWork)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_work, kMediumSize, kHeavyWork)->UseRealTime();
+BENCHMARK(BM_kdtree_dispenso_rg)->UseRealTime();
+BENCHMARK(BM_4ary_dispenso_rg)->UseRealTime();
+
+void rgEightAry(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  benchmark::DoNotOptimize(v);
+  if (depth == 0) {
+    return;
+  }
+  --depth;
+  for (uint32_t i = 0; i < 7; ++i) {
+    dispenso::detail::jobSpawn(
+        [depth, bitset, workIters, i]() { rgEightAry(depth, (bitset << 3) | i, workIters); });
+  }
+  rgEightAry(depth, (bitset << 3) | 7, workIters);
+}
+
+void BM_8ary_dispenso_rg(benchmark::State& state) {
+  for (auto UNUSED_VAR : state) {
+    dispenso::detail::jobRegion(
+        dispenso::globalThreadPool(), [&]() { rgEightAry(k8AryDepth, 1, kHeavyWork); });
+  }
+}
+BENCHMARK(BM_8ary_dispenso_rg)->UseRealTime();
 
 BENCHMARK_MAIN();

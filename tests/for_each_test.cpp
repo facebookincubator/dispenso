@@ -10,6 +10,7 @@
 #include <list>
 #include <numeric>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -292,6 +293,37 @@ TEST(ForEach, Cascade) {
 
   for (int i = 0; i < 100; ++i) {
     EXPECT_EQ(values[i], -i);
+  }
+}
+
+// for_each inside for_each, started from several threads at once: every element of every inner
+// list is visited exactly once.
+TEST(ForEach, NestedFromConcurrentCallers) {
+  constexpr int kCallers = 4;
+  constexpr int kOuter = 64;
+  constexpr int kInner = 200;
+  std::vector<std::vector<std::list<int>>> hits(kCallers);
+  for (auto& outer : hits) {
+    outer.assign(kOuter, std::list<int>(kInner, 0));
+  }
+  std::vector<std::thread> callers;
+  for (int c = 0; c < kCallers; ++c) {
+    callers.emplace_back([c, &hits]() {
+      auto& outer = hits[static_cast<size_t>(c)];
+      dispenso::for_each(outer.begin(), outer.end(), [](std::list<int>& inner) {
+        dispenso::for_each_n(inner.begin(), inner.size(), [](int& hit) { ++hit; });
+      });
+    });
+  }
+  for (std::thread& t : callers) {
+    t.join();
+  }
+  for (const auto& outer : hits) {
+    for (const auto& inner : outer) {
+      for (int hit : inner) {
+        EXPECT_EQ(hit, 1);
+      }
+    }
   }
 }
 

@@ -258,6 +258,18 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   }
 
   void markWorkDone(bool& isWorking);
+  // Count the thread as working before it runs a task it found. Wake decisions read
+  // numNotWorking_ as "threads still searching", so a thread that found work must leave that
+  // count before its task runs, not after its run of tasks ends. A thread that stops searching
+  // for a central-queue task continues the wake chain (chainWake).
+  DISPENSO_INLINE void startWork(bool& isWorking, bool fromQueue) {
+    if (!isWorking) {
+      markWorkDone(isWorking);
+      if (fromQueue) {
+        chainWake();
+      }
+    }
+  }
   void markIdle(bool& isWorking);
 
   bool tryExecuteNext();
@@ -270,7 +282,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Core scheduling: central queue + bulk-like wake (default, throughput-oriented).
   DISPENSO_INLINE void scheduleImpl(OnceFunction task, moodycamel::ProducerToken* token);
 
-  // Placed scheduling: proactive wake → steal ring → central queue.
+  // Placed scheduling: central queue + a proactive wake whenever few spinners are left.
   // Higher per-call cost but better latency for individual tasks (futures, pipelines).
   DISPENSO_INLINE void scheduleImplPlaced(OnceFunction task, moodycamel::ProducerToken* token);
 
@@ -305,7 +317,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   template <bool kPlaced, typename Generator>
   void scheduleBulkImpl(size_t count, Generator&& gen);
 
-  // Bulk placed scheduling: chunked submit through the steal-ring path. Internal only —
+  // Bulk placed scheduling: chunked submit through scheduleImplPlaced. Internal only —
   // exposed via ConcurrentTaskSet's scheduleBulk under TaskCost::kHeavy routing.
   template <typename Generator>
   void scheduleBulkPlaced(size_t count, Generator&& gen);
@@ -317,23 +329,19 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   void
   scheduleBulkEnqueue(size_t count, Generator&& gen, moodycamel::ProducerToken* token = nullptr);
 
-  // Wake enough threads to handle pending work, via PoolWakeState.
-  // Missed wakes are benign: the EpochWaiter's sleep timeout provides a safety
-  // net, so a missed wake only delays wakeup by up to that duration.
-  void conditionallyWake() {
-    auto* ws = detail::consumeLoad(wakeState_);
-    if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
-      int32_t sleeping = ws->totalSleeping();
-      if (sleeping > 0) {
-        ssize_t pending = workRemaining_.load(std::memory_order_relaxed);
-        ssize_t numT = numThreads_.load(std::memory_order_relaxed);
-        ssize_t awake = numT - static_cast<ssize_t>(sleeping);
-        if (pending > awake) {
-          ws->claimAndWakeOne();
-        }
-      }
-    }
+  // Threads looking for work: awake but not working, plus wakes on their way (a woken thread
+  // takes ~10 us to arrive). The placed path and the wake chain wake another thread only while
+  // fewer than kSpinnerWakeThreshold are searching.
+  int32_t searchingThreads(const detail::PoolWakeState& ws, int32_t sleeping) const {
+    return numNotWorking_.load(std::memory_order_relaxed) - sleeping + ws.wakesInFlight();
   }
+
+  // Wake chain, after the Go runtime scheduler (see scheduling_references.md): a thread that
+  // stops searching because it found a queued task wakes another thread if none is left
+  // searching and the queue still holds more work than awake threads. Producers wake only while
+  // few threads search, so a burst ramps up through the threads that find work, and the chain
+  // stops as soon as a woken thread finds nothing.
+  void chainWake();
 
  public:
   // If we are not yet C++17, we provide aligned new/delete to avoid false sharing.
@@ -351,30 +359,6 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // 16 slots matches ChunkedRange::calcChunkSize's default maxDynFactor (at most 16 chunks per
   // working thread, parallel_for.h); tasks that do not fit fall back to the central queue.
   using Ring = MpmcRingBuffer<OnceFunction, 16>;
-
-  // Steal ring configuration.
-  // Slots per thread: base capacity before sharing multiplier.
-  static constexpr size_t kStealSlotsPerThread = 4;
-  // Sharing factor: threads per steal ring (aligned with wake group size).
-#if defined(DISPENSO_TUNE_STEAL_RING_SHARING)
-  static constexpr size_t kStealRingSharing = DISPENSO_TUNE_STEAL_RING_SHARING;
-#else
-  // Matches the wake group-size default (8). See docs/development/architecture/wake_tuning.md.
-  static constexpr size_t kStealRingSharing = 8;
-#endif
-  static constexpr size_t kStealRingCapacity = kStealSlotsPerThread * kStealRingSharing;
-  using StealRing = MpmcRingBuffer<OnceFunction, kStealRingCapacity>;
-
-  // Cross-ring steal gate: workers only probe other rings' has-work bitmask
-  // after `failCount` consecutive empty pops on their own ring. Preserves
-  // placed-scheduling locality during steady-state operation; the threshold
-  // (~kSpinCheckInterval / 2) means we steal cross-ring only after sustained
-  // local idle, by which point our own ring's locality is exhausted anyway.
-#if defined(DISPENSO_TUNE_CROSS_RING_FAIL_THRESHOLD)
-  static constexpr int kCrossRingFailThreshold = DISPENSO_TUNE_CROSS_RING_FAIL_THRESHOLD;
-#else
-  static constexpr int kCrossRingFailThreshold = 32;
-#endif
 
   // Enqueue a task to the central concurrent queue with optional producer token.
   // Handles TSAN annotations. Used by scheduleBulkToRings for overflow tasks.
@@ -400,7 +384,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 #endif
     }
     // Mark queue as possibly-non-empty so spinning workers will try_dequeue.
-    centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+    setQueueHint();
   }
 
   // Push task i to ring i (linear layout) for fork-join scheduling.
@@ -425,19 +409,15 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
       Generator&& gen,
       moodycamel::ProducerToken* fallbackToken);
 
-  // Shared work-finding logic for both loop variants. Checks own ring,
-  // central queue, and steal ring as third tier.
-  // Returns true if work was found and executed.
+  // Shared work-finding logic for both loop variants. Checks the thread's own ring and the
+  // central queue. Returns true if work was found and executed.
   // preferRing: sticky hint — true = try ring first, false = try central queue first.
-  // failCount: consecutive failures finding work — used to gate cross-ring stealing
-  //   so we preserve placed-scheduling locality during steady-state operation.
+  // isWorking: the thread's working flag; set (see startWork) before a found task runs.
   DISPENSO_INLINE bool tryFindAndExecuteWork(
       Ring& myRing,
-      StealRing& myStealRing,
-      size_t myStealIdx,
       moodycamel::ConsumerToken& ctoken,
       bool& preferRing,
-      int failCount,
+      bool& isWorking,
       bool checkQueue = true);
 
   // Number of tasks each thread accumulates before flushing workRemaining_.
@@ -446,9 +426,8 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // must be reduced accordingly for accurate load-shedding in schedule().
   static constexpr int kWorkBatchSize = 8;
 
-  // Minimum spinning threads before we skip waking a sleeper. If fewer than
-  // this many threads are spinning, we wake a sleeper to ensure coverage.
-  // Higher = more aggressive waking; lower = trust spinners more.
+  // Minimum searching threads (see searchingThreads) before a placed schedule or the wake chain
+  // skips waking a sleeper. Higher = more aggressive waking; lower = trust searchers more.
   static constexpr int32_t kSpinnerWakeThreshold = 2;
 
   mutable std::mutex threadsMutex_;
@@ -463,19 +442,32 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 
   moodycamel::ConcurrentQueue<OnceFunction> work_;
 
-  // Approximate flag indicating the central queue may have work. Set (store
-  // true) after enqueue, cleared (store false) when try_dequeue finds the queue
-  // empty. Used to gate try_dequeue in tryFindAndExecuteWork: a relaxed load
-  // replaces the expensive try_dequeue CAS when the queue is known empty,
-  // eliminating CAS contention from idle spinning threads. No atomic RMW —
-  // only plain stores and loads — so no contention on the flag itself.
-  // A clear can race an enqueue and drop it: the clearing worker decides the
-  // queue is empty, a producer enqueues and sets the flag, and the clear then
-  // overwrites that store. The task stays queued with the flag reading empty,
-  // and no spinning worker will look at the queue again. Recovery is the
-  // timeout-wake probe in threadLoopImpl, which bounds the delay to one sleep
-  // period; do not treat a false negative as self-correcting on its own.
+  // Flag indicating the central queue may have work. Set after an enqueue
+  // (setQueueHint), cleared when try_dequeue comes back empty (clearQueueHint).
+  // Used to gate try_dequeue in tryFindAndExecuteWork: a relaxed load replaces
+  // the expensive try_dequeue when the queue is known empty, and one thread
+  // finding the queue empty stops the rest from trying. No atomic RMW, only
+  // plain stores and loads, so producers do not contend with the spinners that
+  // poll it.
+  //
+  // It can read false over a queued task: a clear can overwrite a concurrent
+  // producer's set, or follow a try_dequeue that failed spuriously. The last
+  // thread to stop searching looks at the queue itself before it sleeps (see
+  // threadLoopImpl) and sets the flag again, so such a task waits at most for
+  // the searching threads to give up, never for a sleeping thread's timeout.
   alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
+
+  // After an enqueue. The fence pairs with the one a thread on its way to sleep
+  // issues after it counts itself asleep: either the producer's wake decision
+  // sees that thread asleep, or the thread sees the task.
+  DISPENSO_INLINE void setQueueHint() {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+  }
+  // After a try_dequeue found nothing.
+  DISPENSO_INLINE void clearQueueHint() {
+    centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
+  }
 
   alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> workRemaining_{0};
 
@@ -603,29 +595,6 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // lock on the schedule path. Threads check own ring first in the steal order.
   ConcurrentObjectArena<Ring> rings_;
   std::atomic<size_t> numRings_{0};
-
-  // Steal rings for non-locality work distribution.
-  // Populated by schedule() (both proactive wake and no-sleeper paths).
-  // Consumed in tryFindAndExecuteWork (third tier) and outer thread loop.
-  //
-  // stealRingSharing_: threads per steal ring (default kStealRingSharing).
-  //   Ring capacity = kStealSlotsPerThread * kStealRingSharing.
-  ConcurrentObjectArena<StealRing> stealRings_;
-  std::atomic<size_t> numStealRings_{0};
-  size_t stealRingSharing_{kStealRingSharing};
-
-  // Sparse hint for which steal rings have work. Bit i set means
-  // stealRings_[i] may have work. Set on push (idempotent fetch_or); lazily
-  // cleared by consumers that find a ring empty after popping or that
-  // observe an empty ring at scan time. False positives are benign (just a
-  // wasted try_pop); false negatives are not possible because every
-  // successful push sets the bit before the work is observable.
-  // Pools with >64 steal rings (512+ threads at kStealRingSharing=8) degrade
-  // gracefully: rings beyond index 63 still receive work via try_push, but
-  // aren't tracked in this bitmask, so cross-ring stealing falls back to
-  // local-ring-only polling for those rings.
-  static constexpr size_t kMaxStealRings = 64;
-  alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> stealRingsWithWork_{0};
 
   // Threads not currently in their inner work loop (spinning or sleeping).
   // Incremented when a thread exhausts work (exits inner loop with nothing found).
@@ -818,30 +787,23 @@ DISPENSO_INLINE void ThreadPool::scheduleImpl(OnceFunction task, moodycamel::Pro
 DISPENSO_INLINE void ThreadPool::scheduleImplPlaced(
     OnceFunction task,
     moodycamel::ProducerToken* token) {
-  // Proactive wake: claim a sleeping thread and push to its steal ring.
+  // The task always goes to the central queue, where whichever thread is free first (a spinner,
+  // the producer, or a helper we wake) takes it. Reserving it for the woken thread (on per-group
+  // steal rings, as dispenso once did) made it wait for that thread's futex wake and ramp-up (~10
+  // us) even when the producer or a spinner was free sooner, and serialized every link of a task
+  // chain behind a wake.
+  enqueueToCentralQueue(std::move(task), token);
+
+  // Proactive wake: with few threads searching, claim a wake in a group with sleepers to spare.
+  // Deeper backlogs are left to the wake chain (chainWake): waking on queue depth here woke
+  // threads that arrived ~10 us later to find the work already taken, spun, and parked again.
   auto* ws = detail::consumeLoad(wakeState_);
   if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
     int32_t sleeping = ws->totalSleeping();
-    if (sleeping > 0 &&
-        numNotWorking_.load(std::memory_order_relaxed) - sleeping < kSpinnerWakeThreshold) {
-      int32_t wokeThread = ws->claimAndWakeOne();
-      if (wokeThread >= 0) {
-        size_t stealIdx = static_cast<size_t>(wokeThread) / stealRingSharing_;
-        if (stealIdx < numStealRings_.load(std::memory_order_relaxed) &&
-            stealRings_[stealIdx].try_push(std::move(task))) {
-          if (stealIdx < kMaxStealRings) {
-            stealRingsWithWork_.fetch_or(uint64_t{1} << stealIdx, std::memory_order_release);
-          }
-          return;
-        }
-      }
+    if (sleeping > 0 && searchingThreads(*ws, sleeping) < kSpinnerWakeThreshold) {
+      ws->claimAndWakeOne();
     }
   }
-
-  // Central queue fallback.
-  enqueueToCentralQueue(std::move(task), token);
-
-  conditionallyWake();
 }
 
 inline bool ThreadPool::tryExecuteNext() {
@@ -892,16 +854,15 @@ inline void ThreadPool::executeNext(OnceFunction next) {
 
 DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
     Ring& myRing,
-    StealRing& myStealRing,
-    size_t myStealIdx,
     moodycamel::ConsumerToken& ctoken,
     bool& preferRing,
-    int failCount,
+    bool& isWorking,
     bool checkQueue) {
   OnceFunction task;
   if (preferRing) {
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
+      startWork(isWorking, false);
       task();
       return true;
     }
@@ -911,31 +872,11 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
       if (got) {
         preferRing = false;
+        startWork(isWorking, true);
         task();
         return true;
       }
-      // Empty on observation; clear flag (relaxed, plain store).
-      centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
-    }
-    if (!myStealRing.empty() && myStealRing.try_pop(task)) {
-      task();
-      return true;
-    }
-    if (failCount >= kCrossRingFailThreshold) {
-      uint64_t mask = stealRingsWithWork_.load(std::memory_order_acquire);
-      if (mask != 0) {
-        if (myStealIdx < kMaxStealRings) {
-          mask &= ~(uint64_t{1} << myStealIdx);
-        }
-        if (mask != 0) {
-          int target = detail::countTrailingZeros(mask);
-          if (stealRings_[static_cast<size_t>(target)].try_pop(task)) {
-            task();
-            return true;
-          }
-          stealRingsWithWork_.fetch_and(~(uint64_t{1} << target), std::memory_order_relaxed);
-        }
-      }
+      clearQueueHint();
     }
   } else {
     if (checkQueue && centralQueueNonEmpty_.load(std::memory_order_relaxed)) {
@@ -943,14 +884,16 @@ DISPENSO_INLINE bool ThreadPool::tryFindAndExecuteWork(
       bool got = work_.try_dequeue(ctoken, task);
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
       if (got) {
+        startWork(isWorking, true);
         task();
         return true;
       }
-      centralQueueNonEmpty_.store(false, std::memory_order_relaxed);
+      clearQueueHint();
     }
     bool fromRing = myRing.try_pop(task);
     if (fromRing) {
       preferRing = true;
+      startWork(isWorking, false);
       task();
       return true;
     }
@@ -1128,7 +1071,7 @@ void ThreadPool::scheduleBulkEnqueue(
 #endif
   }
   // Mark queue as possibly-non-empty so spinning workers will try_dequeue.
-  centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+  setQueueHint();
 
   // Wake appropriate threads. Cap by actual sleeping count to avoid over-waking.
   // Spinning threads (numNotWorking - totalSleeping) will find enqueued work

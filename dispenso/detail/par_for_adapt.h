@@ -49,10 +49,11 @@
 #include <iterator>
 #include <new>
 #include <type_traits>
-#include <vector>
+#include <utility>
 
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
+#include <dispenso/detail/job_scratch.h>
 #include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/timestamp.h>
@@ -73,80 +74,6 @@ constexpr float kAdaptStealQuanta = 2.0f;
 // Van der Corput probes over all slots, after the local victims.
 constexpr int kAdaptProbes = 4;
 // Slots registered per L2 group (enough for the SMT siblings of a core, or a small L2 cluster).
-// Smallest block the per-thread scratch arena allocates.
-constexpr size_t kAdaptScratchMinBlock = 16384;
-
-// Per-thread scratch for adapt jobs' stripes and groups. It keeps the blocks it has allocated, so a
-// thread that runs jobs of a steady size allocates nothing after its first one. Regions are taken
-// and returned in LIFO order: a caller waiting on its job may run pool work that starts another
-// kAdaptive loop, and that nested loop takes the next region instead of the caller's.
-class AdaptScratch {
- public:
-  // A region of the calling thread's arena, returned when this goes out of scope.
-  class Region {
-   public:
-    explicit Region(size_t bytes)
-        : arena_(instance()), savedBlock_(arena_.block_), savedOff_(arena_.off_) {
-      data_ = arena_.take(bytes);
-    }
-    Region(const Region&) = delete;
-    Region& operator=(const Region&) = delete;
-    ~Region() {
-      arena_.block_ = savedBlock_;
-      arena_.off_ = savedOff_;
-    }
-    char* data() const {
-      return data_;
-    }
-
-   private:
-    AdaptScratch& arena_;
-    size_t savedBlock_;
-    size_t savedOff_;
-    char* data_;
-  };
-
-  ~AdaptScratch() {
-    for (Block& b : blocks_) {
-      alignedFree(b.data);
-    }
-  }
-
- private:
-  struct Block {
-    char* data;
-    size_t size;
-  };
-
-  static AdaptScratch& instance() {
-    static thread_local AdaptScratch arena;
-    return arena;
-  }
-
-  char* take(size_t bytes) {
-    bytes = (bytes + kCacheLineSize - 1) & ~(kCacheLineSize - 1);
-    while (block_ < blocks_.size() && off_ + bytes > blocks_[block_].size) {
-      ++block_;
-      off_ = 0;
-    }
-    if (block_ == blocks_.size()) {
-      size_t size = std::max(bytes, kAdaptScratchMinBlock);
-      if (!blocks_.empty()) {
-        size = std::max(size, 2 * blocks_.back().size);
-      }
-      blocks_.push_back({static_cast<char*>(alignedMallocOrThrow(size, kCacheLineSize)), size});
-      off_ = 0;
-    }
-    char* p = blocks_[block_].data + off_;
-    off_ += bytes;
-    return p;
-  }
-
-  std::vector<Block> blocks_;
-  size_t block_ = 0;
-  size_t off_ = 0;
-};
-
 struct alignas(kCacheLineSize) AdaptStripe {
   // Unclaimed units: begin in the low 32 bits, end in the high 32.
   std::atomic<uint64_t> range;
@@ -187,8 +114,10 @@ struct AdaptJob {
   const AdaptTopology* topo;
   // The first measured rate of any stripe. A stripe with no rate of its own (not yet claimed
   // from, or just stolen from one that was not) uses it, so thieves arriving together do not halve
-  // unmeasured stripes down to single units. Written once per job.
-  alignas(kCacheLineSize) std::atomic<float> jobRate{0.0f};
+  // unmeasured stripes down to single units. Written as the first chunks finish (by every slot
+  // that finds it still zero), so it keeps a line pair of its own, away from the fields above
+  // that every slot reads.
+  alignas(kDestructiveInterferenceSize) std::atomic<float> jobRate{0.0f};
 
   float rateOr(float rate) const {
     return rate > 0.0f ? rate : jobRate.load(std::memory_order_relaxed);
@@ -332,6 +261,20 @@ struct AdaptJob {
   }
 };
 
+// A kAdaptive job's descriptor. AdaptJob stays an aggregate (C++14 aggregates have no bases), so
+// the descriptor holds it as a member, built in place; a slot runs its stripe and then steals from
+// the others (see AdaptJob::runSlot).
+template <typename Job>
+struct AdaptDesc : JobDescriptor {
+  template <typename... Args>
+  explicit AdaptDesc(Args&&... args) : JobDescriptor{&runSlot}, job{std::forward<Args>(args)...} {}
+  Job job;
+  static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
+    Job& j = static_cast<AdaptDesc&>(d).job;
+    ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() { j.runSlot(slot); });
+  }
+};
+
 // Runs a blocking kAdaptive loop over [start, end) (a whole number of granularity-sized runs) as
 // a fork-join job of numSlots slots, using states[0, numSlots). Returns false without running
 // anything when the loop does not fit (2^32 - 1 units or more) or the pool's job slot is busy;
@@ -371,7 +314,7 @@ bool parallel_for_adaptForkJoin(
   const size_t numMembers =
       static_cast<size_t>(topo.numLeaves) * static_cast<size_t>(topo.leafCapacity);
   const size_t bytes = stripeBytes + sizeof(std::atomic<int32_t>) * numMembers;
-  AdaptScratch::Region scratch(bytes);
+  JobScratch::Region scratch(bytes);
   char* buf = scratch.data();
   auto* stripes = reinterpret_cast<AdaptStripe*>(buf);
   auto* members = reinterpret_cast<std::atomic<int32_t>*>(buf + stripeBytes);
@@ -386,8 +329,16 @@ bool parallel_for_adaptForkJoin(
     new (members + i) std::atomic<int32_t>(-1);
   }
 
+  // The caller takes the slot matching its ring when it is a pool thread, else the last one.
+  int32_t callerRing = PerPoolPerThreadInfo::ringIndex(&taskSet.pool());
+  size_t callerSlot = callerRing >= 0 && static_cast<uint32_t>(callerRing) < numSlots
+      ? static_cast<size_t>(callerRing)
+      : numSlots - 1;
+  // The job's descriptor lives in the calling thread's job scratch rather than on its stack, in a
+  // region of its own: on the stripes' pages, steal scans would drag it between cores (see
+  // JobScratch).
   const double ticksPerNs = timestampTicksPerNs();
-  Job job{
+  ScratchObject<AdaptDesc<Job>> desc(
       &taskSet,
       states.begin(),
       &f,
@@ -400,24 +351,8 @@ bool parallel_for_adaptForkJoin(
       ticksPerNs > 0.0,
       stripes,
       members,
-      &topo};
-
-  // The caller takes the slot matching its ring when it is a pool thread, else the last one.
-  int32_t callerRing = PerPoolPerThreadInfo::ringIndex(&taskSet.pool());
-  size_t callerSlot = callerRing >= 0 && static_cast<uint32_t>(callerRing) < numSlots
-      ? static_cast<size_t>(callerRing)
-      : numSlots - 1;
-  // The job's descriptor. Job stays an aggregate (C++14 aggregates have no bases), so this holds
-  // a pointer to it; a slot runs its stripe and then steals from the others (see Job::runSlot).
-  struct Desc : JobDescriptor {
-    explicit Desc(Job* j) : JobDescriptor{&runSlot}, job(j) {}
-    Job* job;
-    static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
-      Job& j = *static_cast<Desc&>(d).job;
-      ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() { j.runSlot(slot); });
-    }
-  } desc(&job);
-  if (!ForkJoinAccess::runJob(taskSet.pool(), desc, numSlots, numSlots, callerSlot)) {
+      &topo);
+  if (!ForkJoinAccess::runJob(taskSet.pool(), *desc, numSlots, numSlots, callerSlot)) {
     return false;
   }
   taskSet.wait();
