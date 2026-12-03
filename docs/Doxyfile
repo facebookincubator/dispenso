@@ -792,6 +792,7 @@ WARN_LOGFILE           = doxygen_warnings.log
 # Note: If this tag is empty the current directory is searched.
 
 INPUT                  = ../dispenso \
+                         ../dispenso/coroutine \
                          ../dispenso/utils/graph_dot.h \
                          mainpage.md getting_started.md building.md faq.md migrating_from_tbb.md migrating_from_openmp.md groups.dox
 

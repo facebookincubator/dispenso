@@ -96,7 +96,7 @@ Task<int> compute() {
 }
 
 Task<int> t = compute();  // Nothing printed yet
-int x = co_await t;       // NOW "Starting" is printed
+int x = co_await std::move(t);  // NOW "Starting" is printed
 ```
 
 ### schedule_on
@@ -653,11 +653,12 @@ BENCHMARK(BM_FanOutFanIn)->Range(8, 8192);
 Primitives in implementation order. Check off as completed.
 
 ### Phase 1: Core Primitives
-- [ ] `Task<T>` (lazy coroutine type)
-- [ ] `Task<void>` specialization
-- [ ] `schedule_on(ThreadPool&)`
-- [ ] `sync_wait(Task<T>)`
-- [ ] Awaitable `Future<T>`
+- [x] `Task<T>` (lazy coroutine type)
+- [x] `Task<void>` specialization
+- [x] `schedule_on(ThreadPool&)`
+- [x] `sync_wait(Task<T>)`
+- [x] Awaitable `Future<T>`
+- [ ]  Generator<T> and Generator<void> (optional)
 
 ### Phase 2: Parallelism Combinators
 - [ ] `spawn_on(ThreadPool&, Task<T>)`
@@ -671,10 +672,11 @@ Primitives in implementation order. Check off as completed.
 - [ ] Linux epoll fallback
 - [ ] macOS kqueue backend
 - [ ] Windows IOCP backend
+- [ ] Interleaved Batching
 - [ ] `read_file` / `write_file`
 
 ### Testing & Benchmarks
-- [ ] Unit tests for all Phase 1 primitives
+- [x] Unit tests for all Phase 1 primitives (excluding optional Generator)
 - [ ] Unit tests for all Phase 2 combinators
 - [ ] Benchmark: Task creation/destruction
 - [ ] Benchmark: Sequential await chain
@@ -683,3 +685,4 @@ Primitives in implementation order. Check off as completed.
 - [ ] Benchmark: Comparison vs cppcoro
 - [ ] Benchmark: Comparison vs libcoro
 - [ ] Benchmark: Comparison vs libfork
+- [ ] Benchmark: folly

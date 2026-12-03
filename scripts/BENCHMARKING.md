@@ -253,6 +253,10 @@ or an alternative under evaluation -- ends its function name in `_reference`
 - Build directories should be in `/tmp` (or equivalent) to avoid polluting
   the source tree
 - Taskflow must be available locally (FetchContent fallback requires internet)
+- The libcoro comparison is opt-in: pass `-DBENCHMARK_WITH_LIBCORO=ON` to enable
+  it. It is off by default so benchmark builds do not fetch from GitHub, and it
+  uses a locally installed or `DISPENSO_DEPS_DIR`/`~/dispenso_deps` copy when
+  one is available
 - The benchmark runner automatically collects machine info (CPU, cores, memory)
   and includes it in the JSON output
 - Platform identifiers are auto-detected from machine info when not specified
