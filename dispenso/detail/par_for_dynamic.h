@@ -18,7 +18,7 @@ namespace detail {
 // Per-group range for decoupled-atomic dynamic parallel_for. Each group of
 // threads shares an L3-local atomic index over a contiguous sub-range of
 // chunks, eliminating cross-CCD cache-line bouncing on many-core machines.
-struct alignas(kDestructiveInterferenceSize) GroupRange {
+struct DISPENSO_INTERFERENCE_ALIGNED GroupRange {
   std::atomic<size_t> index{0};
   size_t startChunk{0};
   size_t numGroupChunks{0};
@@ -26,7 +26,7 @@ struct alignas(kDestructiveInterferenceSize) GroupRange {
 
 // Header stored at the front of a single aligned allocation that holds the
 // exit counter followed by the GroupRange array.
-struct alignas(kDestructiveInterferenceSize) GroupBlock {
+struct DISPENSO_INTERFERENCE_ALIGNED GroupBlock {
   std::atomic<size_t> exitCounter{0};
   size_t numGroups;
   size_t totalWorkers;

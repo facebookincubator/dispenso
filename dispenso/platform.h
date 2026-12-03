@@ -190,22 +190,21 @@ constexpr size_t kDestructiveInterferenceSize = kCacheLineSize;
  * @def DISPENSO_CACHELINE_ALIGNED
  * @brief Cache-line alignment specifier for use on class/struct definitions.
  *
- * Expands to `alignas(kCacheLineSize)`. Prefer this over a bare
- * `class alignas(kCacheLineSize) Foo` on type definitions: cyclomatic-complexity
- * analyzers (lizard/abacus) misparse `class alignas(...) Foo` as a function named
- * `alignas` and fold the entire class body into one bogus high-CCN "function".
- * Routing through a macro hides the `alignas(...)` token so the type parses
- * normally. (Bare `alignas(kCacheLineSize)` on member variables is fine -- the
- * misparse only happens on type definitions.)
+ * Expands to `alignas(::dispenso::kCacheLineSize)`. dispenso's rule: type definitions use this
+ * macro (or DISPENSO_INTERFERENCE_ALIGNED), never a bare `class alignas(...) Foo`, and members
+ * use a bare `alignas(...)`. Cyclomatic-complexity analyzers (lizard/abacus) misparse
+ * `class alignas(...) Foo` as a function named `alignas` and fold the entire class body into one
+ * bogus high-CCN "function"; routing through a macro hides the `alignas(...)` token so the type
+ * parses normally. The misparse only happens on type definitions, so members need no macro.
  **/
-#define DISPENSO_CACHELINE_ALIGNED alignas(kCacheLineSize)
+#define DISPENSO_CACHELINE_ALIGNED alignas(::dispenso::kCacheLineSize)
 
 /**
  * @def DISPENSO_INTERFERENCE_ALIGNED
  * @brief Destructive-interference alignment for class/struct definitions: expands to
  * `alignas(kDestructiveInterferenceSize)` (see DISPENSO_CACHELINE_ALIGNED for why a macro).
  **/
-#define DISPENSO_INTERFERENCE_ALIGNED alignas(kDestructiveInterferenceSize)
+#define DISPENSO_INTERFERENCE_ALIGNED alignas(::dispenso::kDestructiveInterferenceSize)
 
 /**
  * @def DISPENSO_HAS_INITIAL_EXEC_TLS
@@ -351,7 +350,7 @@ struct AlignedBuffer {
 };
 
 template <typename T>
-struct alignas(kCacheLineSize) AlignedAtomic : public std::atomic<T*> {};
+struct DISPENSO_CACHELINE_ALIGNED AlignedAtomic : public std::atomic<T*> {};
 
 // Returns nullptr if the allocation fails (or bytes + alignment overflows), like malloc.
 inline void* alignedMalloc(size_t bytes, size_t alignment) {

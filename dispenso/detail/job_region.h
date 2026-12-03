@@ -114,7 +114,7 @@ struct RegionTaskOf : RegionTask {
 // A participant's record: its deque, which other participants steal from. Records live in their
 // job's block (see RegionJob::create); a record's deque is empty whenever no region is running in
 // the block, so a reused block needs no reset.
-struct alignas(kDestructiveInterferenceSize) RegionRecord {
+struct DISPENSO_INTERFERENCE_ALIGNED RegionRecord {
   static constexpr size_t kDequeCapacity = 64;
   ChaseLevDeque<RegionTask*, kDequeCapacity> deque;
   // Owner-only: whether the record's thread is inside the region now (a rejoin token it picks up
@@ -134,7 +134,7 @@ struct alignas(kDestructiveInterferenceSize) RegionRecord {
 
 // The part of a region's block that outlives each region in it: a count of the regions it has
 // held, which tells a record whether its owner-only notes are about this region.
-struct alignas(kDestructiveInterferenceSize) RegionBlockState {
+struct DISPENSO_INTERFERENCE_ALIGNED RegionBlockState {
   std::atomic<uint64_t> gen{0};
 };
 
@@ -296,7 +296,7 @@ struct RegionJob : JobDescriptor {
   std::exception_ptr exception;
   // Parked participants (asleep on waiter). Read by every push; written only when someone parks or
   // wakes, so the read stays a cache hit while nobody parks.
-  struct alignas(kDestructiveInterferenceSize) IdleCounts {
+  struct DISPENSO_INTERFERENCE_ALIGNED IdleCounts {
     std::atomic<int32_t> parked{0};
   } idle;
   alignas(kDestructiveInterferenceSize) EpochWaiter waiter;

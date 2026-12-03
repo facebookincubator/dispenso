@@ -635,7 +635,7 @@ class MpmcRingBuffer {
   // tip a slot that would have fit in one cache line over the boundary. The trailing
   // alignas(kCacheLineSize) still rounds the whole slot up to a cache-line multiple to prevent
   // false sharing between neighbors.
-  struct alignas(kCacheLineSize) Slot {
+  struct DISPENSO_CACHELINE_ALIGNED Slot {
     alignas(T) char data[sizeof(T)];
     std::atomic<Counter> seq;
   };

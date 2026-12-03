@@ -102,7 +102,7 @@ class ParentTaskSetScope {
 // pushed (and the doneSeen hint beside it) and finishing threads write completed, so neither
 // side's writes invalidate the lines the other writes. (On x86 the adjacent-line prefetcher moves
 // 64-byte lines in 128-byte pairs, so kCacheLineSize apart is not enough.)
-struct alignas(kDestructiveInterferenceSize) TaskSetCounters {
+struct DISPENSO_INTERFERENCE_ALIGNED TaskSetCounters {
   std::atomic<ssize_t> pushed{0};
   mutable std::atomic<ssize_t> doneSeen{0};
   // A TaskSet's tasks finished on its owner's thread, counted by the owner
