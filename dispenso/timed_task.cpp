@@ -28,8 +28,8 @@
 
 namespace dispenso {
 namespace detail {
-TimedTaskImpl*& runningTimedTask() {
-  static DISPENSO_THREAD_LOCAL TimedTaskImpl* running = nullptr;
+RunningTimedTask*& runningTimedTasks() {
+  static DISPENSO_THREAD_LOCAL RunningTimedTask* running = nullptr;
   return running;
 }
 } // namespace detail
