@@ -675,7 +675,11 @@ class SPSCRingBuffer {
 
   /// Uninitialized storage for elements. Uses Capacity + 1 slots to distinguish empty from full.
   /// Elements are constructed via placement new when pushed and explicitly destroyed when popped.
-  alignas(T) char storage_[sizeof(T) * kBufferSize];
+  /// Starts on a cache line of its own, so the producer's stores to tail_ do not share a line with
+  /// the first slots.
+  alignas(
+      alignof(T) > kCacheLineSize ? alignof(T)
+                                  : kCacheLineSize) char storage_[sizeof(T) * kBufferSize];
 };
 
 } // namespace dispenso
