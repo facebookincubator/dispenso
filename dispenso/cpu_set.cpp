@@ -1119,16 +1119,7 @@ bool CpuSet::contains(int32_t hardwareThread) const {
 int32_t CpuSet::count() const {
   int32_t n = 0;
   for (int32_t i = 0; i < kNumWords; ++i) {
-    // Portable popcount: __builtin_popcountll on GCC/Clang, loop fallback otherwise
-#if defined(__GNUC__) || defined(__clang__)
-    n += __builtin_popcountll(words_[i]);
-#else
-    uint64_t w = words_[i];
-    while (w) {
-      ++n;
-      w &= w - 1;
-    }
-#endif
+    n += detail::countSetBits(words_[i]);
   }
   return n;
 }
