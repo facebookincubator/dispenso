@@ -246,57 +246,59 @@ $(function(){initNavTree('cpu__set_8h_source.html',''); initResizable(true); });
 <div class="line"><a id="l00363" name="l00363"></a><span class="lineno">  363</span> </div>
 <div class="line"><a id="l00376" name="l00376"></a><span class="lineno"><a class="line" href="classdispenso_1_1_cpu_set.html#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f">  376</a></span>  DISPENSO_DLL_ACCESS <span class="keyword">static</span> <span class="keyword">const</span> std::vector&lt;CacheGroup&gt;&amp; <a class="code hl_function" href="classdispenso_1_1_cpu_set.html#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f">l3CacheGroups</a>();</div>
 <div class="line"><a id="l00377" name="l00377"></a><span class="lineno">  377</span> </div>
-<div class="line"><a id="l00406" name="l00406"></a><span class="lineno"><a class="line" href="classdispenso_1_1_cpu_set.html#a910287555785d60395d463320f2d5cf5">  406</a></span>  DISPENSO_DLL_ACCESS <span class="keyword">static</span> std::vector&lt;ThreadGroup&gt; <a class="code hl_function" href="classdispenso_1_1_cpu_set.html#a910287555785d60395d463320f2d5cf5">buildThreadGroups</a>(</div>
-<div class="line"><a id="l00407" name="l00407"></a><span class="lineno">  407</span>      int32_t maxGroupSize = kDefaultMaxGroupSize);</div>
-<div class="line"><a id="l00408" name="l00408"></a><span class="lineno">  408</span> </div>
-<div class="line"><a id="l00409" name="l00409"></a><span class="lineno">  409</span> <span class="keyword">private</span>:</div>
-<div class="line"><a id="l00410" name="l00410"></a><span class="lineno">  410</span>  <span class="comment">// The calling thread&#39;s cached CPU ID for currentHardwareThreadApprox().</span></div>
-<div class="line"><a id="l00411" name="l00411"></a><span class="lineno">  411</span>  <span class="keyword">static</span> int32_t&amp; approxCpu() {</div>
-<div class="line"><a id="l00412" name="l00412"></a><span class="lineno">  412</span>    <span class="keyword">static</span> DISPENSO_THREAD_LOCAL int32_t cpu = -1;</div>
-<div class="line"><a id="l00413" name="l00413"></a><span class="lineno">  413</span>    <span class="keywordflow">return</span> cpu;</div>
-<div class="line"><a id="l00414" name="l00414"></a><span class="lineno">  414</span>  }</div>
-<div class="line"><a id="l00415" name="l00415"></a><span class="lineno">  415</span>  <span class="keyword">static</span> uint32_t&amp; approxCounter() {</div>
-<div class="line"><a id="l00416" name="l00416"></a><span class="lineno">  416</span>    <span class="keyword">static</span> DISPENSO_THREAD_LOCAL uint32_t counter = 0;</div>
-<div class="line"><a id="l00417" name="l00417"></a><span class="lineno">  417</span>    <span class="keywordflow">return</span> counter;</div>
-<div class="line"><a id="l00418" name="l00418"></a><span class="lineno">  418</span>  }</div>
-<div class="line"><a id="l00419" name="l00419"></a><span class="lineno">  419</span> </div>
-<div class="line"><a id="l00420" name="l00420"></a><span class="lineno">  420</span><span class="preprocessor">#if defined(DISPENSO_CPUSET_LINUXY)</span></div>
-<div class="line"><a id="l00421" name="l00421"></a><span class="lineno">  421</span>  detail::CpuSetNative set_;</div>
-<div class="line"><a id="l00422" name="l00422"></a><span class="lineno">  422</span><span class="preprocessor">#else</span></div>
-<div class="line"><a id="l00423" name="l00423"></a><span class="lineno">  423</span>  <span class="comment">// Portable bitset supporting up to kMaxCpus logical processors.</span></div>
-<div class="line"><a id="l00424" name="l00424"></a><span class="lineno">  424</span>  <span class="comment">// 1024 matches Linux cpu_set_t and covers all practical configurations.</span></div>
-<div class="line"><a id="l00425" name="l00425"></a><span class="lineno">  425</span>  <span class="comment">// Windows Server 2025 supports up to 12,288 (192 groups x 64) but</span></div>
-<div class="line"><a id="l00426" name="l00426"></a><span class="lineno">  426</span>  <span class="comment">// no known hardware approaches that limit. Can be increased later;</span></div>
-<div class="line"><a id="l00427" name="l00427"></a><span class="lineno">  427</span>  <span class="comment">// dispenso does not guarantee ABI stability.</span></div>
-<div class="line"><a id="l00428" name="l00428"></a><span class="lineno">  428</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> int32_t kMaxCpus = 1024;</div>
-<div class="line"><a id="l00429" name="l00429"></a><span class="lineno">  429</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> int32_t kBitsPerWord = 64;</div>
-<div class="line"><a id="l00430" name="l00430"></a><span class="lineno">  430</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> int32_t kNumWords = kMaxCpus / kBitsPerWord;</div>
-<div class="line"><a id="l00431" name="l00431"></a><span class="lineno">  431</span>  uint64_t words_[kNumWords];</div>
-<div class="line"><a id="l00432" name="l00432"></a><span class="lineno">  432</span><span class="preprocessor">#endif</span></div>
-<div class="line"><a id="l00433" name="l00433"></a><span class="lineno">  433</span>};</div>
+<div class="line"><a id="l00390" name="l00390"></a><span class="lineno"><a class="line" href="classdispenso_1_1_cpu_set.html#a77a41869d48391a0a47a4211db605d9d">  390</a></span>  DISPENSO_DLL_ACCESS <span class="keyword">static</span> <span class="keyword">const</span> std::vector&lt;CacheGroup&gt;&amp; <a class="code hl_function" href="classdispenso_1_1_cpu_set.html#a77a41869d48391a0a47a4211db605d9d">cacheGroups</a>(<span class="keywordtype">int</span> level);</div>
+<div class="line"><a id="l00391" name="l00391"></a><span class="lineno">  391</span> </div>
+<div class="line"><a id="l00420" name="l00420"></a><span class="lineno"><a class="line" href="classdispenso_1_1_cpu_set.html#a910287555785d60395d463320f2d5cf5">  420</a></span>  DISPENSO_DLL_ACCESS <span class="keyword">static</span> std::vector&lt;ThreadGroup&gt; <a class="code hl_function" href="classdispenso_1_1_cpu_set.html#a910287555785d60395d463320f2d5cf5">buildThreadGroups</a>(</div>
+<div class="line"><a id="l00421" name="l00421"></a><span class="lineno">  421</span>      int32_t maxGroupSize = kDefaultMaxGroupSize);</div>
+<div class="line"><a id="l00422" name="l00422"></a><span class="lineno">  422</span> </div>
+<div class="line"><a id="l00423" name="l00423"></a><span class="lineno">  423</span> <span class="keyword">private</span>:</div>
+<div class="line"><a id="l00424" name="l00424"></a><span class="lineno">  424</span>  <span class="comment">// The calling thread&#39;s cached CPU ID for currentHardwareThreadApprox().</span></div>
+<div class="line"><a id="l00425" name="l00425"></a><span class="lineno">  425</span>  <span class="keyword">static</span> int32_t&amp; approxCpu() {</div>
+<div class="line"><a id="l00426" name="l00426"></a><span class="lineno">  426</span>    <span class="keyword">static</span> DISPENSO_THREAD_LOCAL int32_t cpu = -1;</div>
+<div class="line"><a id="l00427" name="l00427"></a><span class="lineno">  427</span>    <span class="keywordflow">return</span> cpu;</div>
+<div class="line"><a id="l00428" name="l00428"></a><span class="lineno">  428</span>  }</div>
+<div class="line"><a id="l00429" name="l00429"></a><span class="lineno">  429</span>  <span class="keyword">static</span> uint32_t&amp; approxCounter() {</div>
+<div class="line"><a id="l00430" name="l00430"></a><span class="lineno">  430</span>    <span class="keyword">static</span> DISPENSO_THREAD_LOCAL uint32_t counter = 0;</div>
+<div class="line"><a id="l00431" name="l00431"></a><span class="lineno">  431</span>    <span class="keywordflow">return</span> counter;</div>
+<div class="line"><a id="l00432" name="l00432"></a><span class="lineno">  432</span>  }</div>
+<div class="line"><a id="l00433" name="l00433"></a><span class="lineno">  433</span> </div>
+<div class="line"><a id="l00434" name="l00434"></a><span class="lineno">  434</span><span class="preprocessor">#if defined(DISPENSO_CPUSET_LINUXY)</span></div>
+<div class="line"><a id="l00435" name="l00435"></a><span class="lineno">  435</span>  detail::CpuSetNative set_;</div>
+<div class="line"><a id="l00436" name="l00436"></a><span class="lineno">  436</span><span class="preprocessor">#else</span></div>
+<div class="line"><a id="l00437" name="l00437"></a><span class="lineno">  437</span>  <span class="comment">// Portable bitset supporting up to kMaxCpus logical processors.</span></div>
+<div class="line"><a id="l00438" name="l00438"></a><span class="lineno">  438</span>  <span class="comment">// 1024 matches Linux cpu_set_t and covers all practical configurations.</span></div>
+<div class="line"><a id="l00439" name="l00439"></a><span class="lineno">  439</span>  <span class="comment">// Windows Server 2025 supports up to 12,288 (192 groups x 64) but</span></div>
+<div class="line"><a id="l00440" name="l00440"></a><span class="lineno">  440</span>  <span class="comment">// no known hardware approaches that limit. Can be increased later;</span></div>
+<div class="line"><a id="l00441" name="l00441"></a><span class="lineno">  441</span>  <span class="comment">// dispenso does not guarantee ABI stability.</span></div>
+<div class="line"><a id="l00442" name="l00442"></a><span class="lineno">  442</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> int32_t kMaxCpus = 1024;</div>
+<div class="line"><a id="l00443" name="l00443"></a><span class="lineno">  443</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> int32_t kBitsPerWord = 64;</div>
+<div class="line"><a id="l00444" name="l00444"></a><span class="lineno">  444</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> int32_t kNumWords = kMaxCpus / kBitsPerWord;</div>
+<div class="line"><a id="l00445" name="l00445"></a><span class="lineno">  445</span>  uint64_t words_[kNumWords];</div>
+<div class="line"><a id="l00446" name="l00446"></a><span class="lineno">  446</span><span class="preprocessor">#endif</span></div>
+<div class="line"><a id="l00447" name="l00447"></a><span class="lineno">  447</span>};</div>
 </div>
-<div class="line"><a id="l00434" name="l00434"></a><span class="lineno">  434</span> </div>
-<div class="foldopen" id="foldopen00450" data-start="{" data-end="};">
-<div class="line"><a id="l00450" name="l00450"></a><span class="lineno"><a class="line" href="structdispenso_1_1_thread_group.html">  450</a></span><span class="keyword">struct </span><a class="code hl_struct" href="structdispenso_1_1_thread_group.html">ThreadGroup</a> {</div>
-<div class="line"><a id="l00451" name="l00451"></a><span class="lineno"><a class="line" href="structdispenso_1_1_thread_group.html#a9f127bd453b1f9ec60b60b7b15708271">  451</a></span>  std::vector&lt;int32_t&gt; <a class="code hl_variable" href="structdispenso_1_1_thread_group.html#a9f127bd453b1f9ec60b60b7b15708271">cpus</a>; </div>
-<div class="line"><a id="l00452" name="l00452"></a><span class="lineno"><a class="line" href="structdispenso_1_1_thread_group.html#af286a00600704dbfc6f1935c95e879f1">  452</a></span>  <a class="code hl_class" href="classdispenso_1_1_cpu_set.html">CpuSet</a> <a class="code hl_variable" href="structdispenso_1_1_thread_group.html#af286a00600704dbfc6f1935c95e879f1">affinityMask</a>; </div>
-<div class="line"><a id="l00453" name="l00453"></a><span class="lineno">  453</span>};</div>
+<div class="line"><a id="l00448" name="l00448"></a><span class="lineno">  448</span> </div>
+<div class="foldopen" id="foldopen00464" data-start="{" data-end="};">
+<div class="line"><a id="l00464" name="l00464"></a><span class="lineno"><a class="line" href="structdispenso_1_1_thread_group.html">  464</a></span><span class="keyword">struct </span><a class="code hl_struct" href="structdispenso_1_1_thread_group.html">ThreadGroup</a> {</div>
+<div class="line"><a id="l00465" name="l00465"></a><span class="lineno"><a class="line" href="structdispenso_1_1_thread_group.html#a9f127bd453b1f9ec60b60b7b15708271">  465</a></span>  std::vector&lt;int32_t&gt; <a class="code hl_variable" href="structdispenso_1_1_thread_group.html#a9f127bd453b1f9ec60b60b7b15708271">cpus</a>; </div>
+<div class="line"><a id="l00466" name="l00466"></a><span class="lineno"><a class="line" href="structdispenso_1_1_thread_group.html#af286a00600704dbfc6f1935c95e879f1">  466</a></span>  <a class="code hl_class" href="classdispenso_1_1_cpu_set.html">CpuSet</a> <a class="code hl_variable" href="structdispenso_1_1_thread_group.html#af286a00600704dbfc6f1935c95e879f1">affinityMask</a>; </div>
+<div class="line"><a id="l00467" name="l00467"></a><span class="lineno">  467</span>};</div>
 </div>
-<div class="line"><a id="l00454" name="l00454"></a><span class="lineno">  454</span> </div>
-<div class="line"><a id="l00455" name="l00455"></a><span class="lineno">  455</span><span class="keyword">namespace </span>detail {</div>
-<div class="line"><a id="l00461" name="l00461"></a><span class="lineno">  461</span>DISPENSO_DLL_ACCESS <a class="code hl_class" href="classdispenso_1_1_cpu_set.html">CpuSet</a> parseLinuxCpuList(<span class="keyword">const</span> <span class="keywordtype">char</span>* input);</div>
-<div class="line"><a id="l00462" name="l00462"></a><span class="lineno">  462</span> </div>
-<div class="line"><a id="l00469" name="l00469"></a><span class="lineno">  469</span>DISPENSO_DLL_ACCESS std::vector&lt;CacheGroup&gt; parseCacheGroupsFromTopologySpec(</div>
-<div class="line"><a id="l00470" name="l00470"></a><span class="lineno">  470</span>    <span class="keyword">const</span> std::string&amp; xml,</div>
-<div class="line"><a id="l00471" name="l00471"></a><span class="lineno">  471</span>    <span class="keywordtype">int</span> cacheIndex);</div>
-<div class="line"><a id="l00472" name="l00472"></a><span class="lineno">  472</span> </div>
-<div class="line"><a id="l00480" name="l00480"></a><span class="lineno">  480</span>DISPENSO_DLL_ACCESS std::vector&lt;ThreadGroup&gt; buildGroupsFromCacheTopology(</div>
-<div class="line"><a id="l00481" name="l00481"></a><span class="lineno">  481</span>    <span class="keyword">const</span> std::vector&lt;CacheGroup&gt;&amp; l2Groups,</div>
-<div class="line"><a id="l00482" name="l00482"></a><span class="lineno">  482</span>    <span class="keyword">const</span> std::vector&lt;CacheGroup&gt;&amp; l3Groups,</div>
-<div class="line"><a id="l00483" name="l00483"></a><span class="lineno">  483</span>    int32_t maxGroupSize);</div>
-<div class="line"><a id="l00484" name="l00484"></a><span class="lineno">  484</span>} <span class="comment">// namespace detail</span></div>
-<div class="line"><a id="l00485" name="l00485"></a><span class="lineno">  485</span> </div>
-<div class="line"><a id="l00486" name="l00486"></a><span class="lineno">  486</span>} <span class="comment">// namespace dispenso</span></div>
+<div class="line"><a id="l00468" name="l00468"></a><span class="lineno">  468</span> </div>
+<div class="line"><a id="l00469" name="l00469"></a><span class="lineno">  469</span><span class="keyword">namespace </span>detail {</div>
+<div class="line"><a id="l00475" name="l00475"></a><span class="lineno">  475</span>DISPENSO_DLL_ACCESS <a class="code hl_class" href="classdispenso_1_1_cpu_set.html">CpuSet</a> parseLinuxCpuList(<span class="keyword">const</span> <span class="keywordtype">char</span>* input);</div>
+<div class="line"><a id="l00476" name="l00476"></a><span class="lineno">  476</span> </div>
+<div class="line"><a id="l00483" name="l00483"></a><span class="lineno">  483</span>DISPENSO_DLL_ACCESS std::vector&lt;CacheGroup&gt; parseCacheGroupsFromTopologySpec(</div>
+<div class="line"><a id="l00484" name="l00484"></a><span class="lineno">  484</span>    <span class="keyword">const</span> std::string&amp; xml,</div>
+<div class="line"><a id="l00485" name="l00485"></a><span class="lineno">  485</span>    <span class="keywordtype">int</span> cacheIndex);</div>
+<div class="line"><a id="l00486" name="l00486"></a><span class="lineno">  486</span> </div>
+<div class="line"><a id="l00494" name="l00494"></a><span class="lineno">  494</span>DISPENSO_DLL_ACCESS std::vector&lt;ThreadGroup&gt; buildGroupsFromCacheTopology(</div>
+<div class="line"><a id="l00495" name="l00495"></a><span class="lineno">  495</span>    <span class="keyword">const</span> std::vector&lt;CacheGroup&gt;&amp; l2Groups,</div>
+<div class="line"><a id="l00496" name="l00496"></a><span class="lineno">  496</span>    <span class="keyword">const</span> std::vector&lt;CacheGroup&gt;&amp; l3Groups,</div>
+<div class="line"><a id="l00497" name="l00497"></a><span class="lineno">  497</span>    int32_t maxGroupSize);</div>
+<div class="line"><a id="l00498" name="l00498"></a><span class="lineno">  498</span>} <span class="comment">// namespace detail</span></div>
+<div class="line"><a id="l00499" name="l00499"></a><span class="lineno">  499</span> </div>
+<div class="line"><a id="l00500" name="l00500"></a><span class="lineno">  500</span>} <span class="comment">// namespace dispenso</span></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html">dispenso::CpuSet</a></div><div class="ttdoc">A set of CPU IDs for affinity manipulation and topology queries.</div><div class="ttdef"><b>Definition</b> <a href="#l00163">cpu_set.h:163</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a244394310798d6a21c5fb92ec9f6d268"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a244394310798d6a21c5fb92ec9f6d268">dispenso::CpuSet::currentHardwareThreadApprox</a></div><div class="ttdeci">static int32_t currentHardwareThreadApprox()</div><div class="ttdoc">Approximate CPU ID for the calling thread, refreshed periodically.</div><div class="ttdef"><b>Definition</b> <a href="#l00264">cpu_set.h:264</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a2c9a3b23cd6b0dcbb4d18cdf0e21d19f"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f">dispenso::CpuSet::l3CacheGroups</a></div><div class="ttdeci">static DISPENSO_DLL_ACCESS const std::vector&lt; CacheGroup &gt; &amp; l3CacheGroups()</div><div class="ttdoc">Returns the L3 cache sharing groups.</div></div>
@@ -309,6 +311,7 @@ $(function(){initNavTree('cpu__set_8h_source.html',''); initResizable(true); });
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a5fd5bde2751a1050ba6af418e7c5fa60"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a5fd5bde2751a1050ba6af418e7c5fa60">dispenso::CpuSet::numaNodeOf</a></div><div class="ttdeci">static DISPENSO_DLL_ACCESS int32_t numaNodeOf(int32_t cpu)</div><div class="ttdoc">Returns the index (into node()) of the NUMA node containing cpu, or -1.</div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a67bc7ccfb41f52b96d827c2011b875f3"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a67bc7ccfb41f52b96d827c2011b875f3">dispenso::CpuSet::availableCount</a></div><div class="ttdeci">static DISPENSO_DLL_ACCESS int32_t availableCount()</div><div class="ttdoc">Returns the number of hardware threads available to this process.</div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a740b96fcdaf7a61442107e2a06ae686d"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a740b96fcdaf7a61442107e2a06ae686d">dispenso::CpuSet::l2GroupOf</a></div><div class="ttdeci">static DISPENSO_DLL_ACCESS int32_t l2GroupOf(int32_t cpu)</div><div class="ttdoc">Returns the index into l2CacheGroups() of the group containing cpu, or -1.</div></div>
+<div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a77a41869d48391a0a47a4211db605d9d"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a77a41869d48391a0a47a4211db605d9d">dispenso::CpuSet::cacheGroups</a></div><div class="ttdeci">static DISPENSO_DLL_ACCESS const std::vector&lt; CacheGroup &gt; &amp; cacheGroups(int level)</div><div class="ttdoc">Returns the sharing groups of the data or unified cache at level (1 to 4).</div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a8e0e636af9d77507746e9c828112b73a"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a8e0e636af9d77507746e9c828112b73a">dispenso::CpuSet::clear</a></div><div class="ttdeci">DISPENSO_DLL_ACCESS void clear()</div><div class="ttdoc">Removes all CPUs from the set.</div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a8e2ee94c76fe9d30dc399bcfe2e2680f"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a8e2ee94c76fe9d30dc399bcfe2e2680f">dispenso::CpuSet::bindCurrentThread</a></div><div class="ttdeci">DISPENSO_DLL_ACCESS bool bindCurrentThread() const</div><div class="ttdoc">Binds the calling thread to the CPUs in this set.</div></div>
 <div class="ttc" id="aclassdispenso_1_1_cpu_set_html_a910287555785d60395d463320f2d5cf5"><div class="ttname"><a href="classdispenso_1_1_cpu_set.html#a910287555785d60395d463320f2d5cf5">dispenso::CpuSet::buildThreadGroups</a></div><div class="ttdeci">static DISPENSO_DLL_ACCESS std::vector&lt; ThreadGroup &gt; buildThreadGroups(int32_t maxGroupSize=kDefaultMaxGroupSize)</div><div class="ttdoc">Builds scheduling thread groups from cache topology.</div></div>
@@ -326,9 +329,9 @@ $(function(){initNavTree('cpu__set_8h_source.html',''); initResizable(true); });
 <div class="ttc" id="astructdispenso_1_1_cache_group_html"><div class="ttname"><a href="structdispenso_1_1_cache_group.html">dispenso::CacheGroup</a></div><div class="ttdoc">Describes a group of CPUs that share a cache level.</div><div class="ttdef"><b>Definition</b> <a href="#l00106">cpu_set.h:106</a></div></div>
 <div class="ttc" id="astructdispenso_1_1_cache_group_html_aab7b39ae29307ef102632d719fecd301"><div class="ttname"><a href="structdispenso_1_1_cache_group.html#aab7b39ae29307ef102632d719fecd301">dispenso::CacheGroup::cpus</a></div><div class="ttdeci">std::vector&lt; int32_t &gt; cpus</div><div class="ttdoc">CPU IDs in this group.</div><div class="ttdef"><b>Definition</b> <a href="#l00107">cpu_set.h:107</a></div></div>
 <div class="ttc" id="astructdispenso_1_1_cache_group_html_affa7039ac63c1ae8fe1fab2c1e512cae"><div class="ttname"><a href="structdispenso_1_1_cache_group.html#affa7039ac63c1ae8fe1fab2c1e512cae">dispenso::CacheGroup::cacheId</a></div><div class="ttdeci">int32_t cacheId</div><div class="ttdef"><b>Definition</b> <a href="#l00108">cpu_set.h:108</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_thread_group_html"><div class="ttname"><a href="structdispenso_1_1_thread_group.html">dispenso::ThreadGroup</a></div><div class="ttdoc">A scheduling group of CPUs for fork-join thread pool assignment.</div><div class="ttdef"><b>Definition</b> <a href="#l00450">cpu_set.h:450</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_thread_group_html_a9f127bd453b1f9ec60b60b7b15708271"><div class="ttname"><a href="structdispenso_1_1_thread_group.html#a9f127bd453b1f9ec60b60b7b15708271">dispenso::ThreadGroup::cpus</a></div><div class="ttdeci">std::vector&lt; int32_t &gt; cpus</div><div class="ttdoc">CPU IDs in this group (sorted)</div><div class="ttdef"><b>Definition</b> <a href="#l00451">cpu_set.h:451</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_thread_group_html_af286a00600704dbfc6f1935c95e879f1"><div class="ttname"><a href="structdispenso_1_1_thread_group.html#af286a00600704dbfc6f1935c95e879f1">dispenso::ThreadGroup::affinityMask</a></div><div class="ttdeci">CpuSet affinityMask</div><div class="ttdoc">Pre-built CpuSet for binding threads in this group.</div><div class="ttdef"><b>Definition</b> <a href="#l00452">cpu_set.h:452</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_thread_group_html"><div class="ttname"><a href="structdispenso_1_1_thread_group.html">dispenso::ThreadGroup</a></div><div class="ttdoc">A scheduling group of CPUs for fork-join thread pool assignment.</div><div class="ttdef"><b>Definition</b> <a href="#l00464">cpu_set.h:464</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_thread_group_html_a9f127bd453b1f9ec60b60b7b15708271"><div class="ttname"><a href="structdispenso_1_1_thread_group.html#a9f127bd453b1f9ec60b60b7b15708271">dispenso::ThreadGroup::cpus</a></div><div class="ttdeci">std::vector&lt; int32_t &gt; cpus</div><div class="ttdoc">CPU IDs in this group (sorted)</div><div class="ttdef"><b>Definition</b> <a href="#l00465">cpu_set.h:465</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_thread_group_html_af286a00600704dbfc6f1935c95e879f1"><div class="ttname"><a href="structdispenso_1_1_thread_group.html#af286a00600704dbfc6f1935c95e879f1">dispenso::ThreadGroup::affinityMask</a></div><div class="ttdeci">CpuSet affinityMask</div><div class="ttdoc">Pre-built CpuSet for binding threads in this group.</div><div class="ttdef"><b>Definition</b> <a href="#l00466">cpu_set.h:466</a></div></div>
 </div><!-- fragment --></div><!-- contents -->
 </div><!-- doc-content -->
 <!-- start footer part -->

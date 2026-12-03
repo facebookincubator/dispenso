@@ -196,6 +196,9 @@ static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bo
 <tr class="memitem:a2c9a3b23cd6b0dcbb4d18cdf0e21d19f" id="r_a2c9a3b23cd6b0dcbb4d18cdf0e21d19f"><td class="memItemLeft" align="right" valign="top">static DISPENSO_DLL_ACCESS const std::vector&lt; <a class="el" href="structdispenso_1_1_cache_group.html">CacheGroup</a> &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f">l3CacheGroups</a> ()</td></tr>
 <tr class="memdesc:a2c9a3b23cd6b0dcbb4d18cdf0e21d19f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the L3 cache sharing groups.  <br /></td></tr>
 <tr class="separator:a2c9a3b23cd6b0dcbb4d18cdf0e21d19f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a77a41869d48391a0a47a4211db605d9d" id="r_a77a41869d48391a0a47a4211db605d9d"><td class="memItemLeft" align="right" valign="top">static DISPENSO_DLL_ACCESS const std::vector&lt; <a class="el" href="structdispenso_1_1_cache_group.html">CacheGroup</a> &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a77a41869d48391a0a47a4211db605d9d">cacheGroups</a> (int level)</td></tr>
+<tr class="memdesc:a77a41869d48391a0a47a4211db605d9d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the sharing groups of the data or unified cache at <code>level</code> (1 to 4).  <br /></td></tr>
+<tr class="separator:a77a41869d48391a0a47a4211db605d9d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a910287555785d60395d463320f2d5cf5" id="r_a910287555785d60395d463320f2d5cf5"><td class="memItemLeft" align="right" valign="top">static DISPENSO_DLL_ACCESS std::vector&lt; <a class="el" href="structdispenso_1_1_thread_group.html">ThreadGroup</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a910287555785d60395d463320f2d5cf5">buildThreadGroups</a> (int32_t maxGroupSize=kDefaultMaxGroupSize)</td></tr>
 <tr class="memdesc:a910287555785d60395d463320f2d5cf5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Builds scheduling thread groups from cache topology.  <br /></td></tr>
 <tr class="separator:a910287555785d60395d463320f2d5cf5"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -419,6 +422,36 @@ static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bo
 </div><!-- fragment --> 
 </div>
 </div>
+<a id="a77a41869d48391a0a47a4211db605d9d" name="a77a41869d48391a0a47a4211db605d9d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a77a41869d48391a0a47a4211db605d9d">&#9670;&#160;</a></span>cacheGroups()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static DISPENSO_DLL_ACCESS const std::vector&lt; <a class="el" href="structdispenso_1_1_cache_group.html">CacheGroup</a> &gt; &amp; dispenso::CpuSet::cacheGroups </td>
+          <td>(</td>
+          <td class="paramtype">int</td>          <td class="paramname"><span class="paramname"><em>level</em></span></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Returns the sharing groups of the data or unified cache at <code>level</code> (1 to 4). </p>
+<p>Each group contains the CPU IDs that share one instance of that cache: for level 1, usually the SMT siblings of a core (or, on POWER, of half a core); for level 4, e.g. an eDRAM cache. <a class="el" href="#ade36eae189944c6217c41b86f8a2c269" title="Returns the L2 cache sharing groups.">l2CacheGroups()</a> and <a class="el" href="#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f" title="Returns the L3 cache sharing groups.">l3CacheGroups()</a> are cacheGroups(2) and cacheGroups(3).</p>
+<p>The groups are sorted by their first CPU ID.</p>
+<dl class="section return"><dt>Returns</dt><dd>A reference to the cached vector of groups. Empty for other levels, for a level the machine does not have, or if detection is not supported on the current platform. </dd></dl>
+
+</div>
+</div>
 <a id="a44fc4462dc2224593bd3c1660ea2b637" name="a44fc4462dc2224593bd3c1660ea2b637"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a44fc4462dc2224593bd3c1660ea2b637">&#9670;&#160;</a></span>contains()</h2>
 
@@ -497,7 +530,7 @@ static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bo
 </div><div class="memdoc">
 
 <p>Returns the CPU ID of the calling thread's current core. </p>
-<p>On Linux, uses the vDSO-accelerated getcpu(); on FreeBSD 13.1+, uses sched_getcpu(); on Windows, GetCurrentProcessorNumberEx(); on macOS, the private _os_cpu_number(). On platforms without CPU-query support (including FreeBSD older than 13.1), returns -1.</p>
+<p>On Linux, uses the vDSO-accelerated getcpu(); on FreeBSD 13.1+, uses sched_getcpu(); on Windows, GetCurrentProcessorNumberEx(); on macOS, the pthread_cpu_number_np() (macOS 11+). On platforms without CPU-query support (including FreeBSD older than 13.1), returns -1.</p>
 <dl class="section note"><dt>Note</dt><dd>The result is instantaneous and may be stale by the time it is used (the OS may migrate the thread). Useful as a hint for scheduling decisions, not as a hard guarantee. </dd></dl>
 
 </div>

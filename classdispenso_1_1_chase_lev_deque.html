@@ -181,8 +181,8 @@ class dispenso::ChaseLevDeque&lt; T, Capacity &gt;</div><p>A lock-free SPMC boun
 <p><code>try_steal</code> returns false on both an empty deque and a lost CAS race. The two cases are not distinguished in the API; callers that want to retry on contention may compare <code><a class="el" href="#acf3e56a5d9a663b899be477f7defb4a3" title="Returns the apparent number of elements in the deque.">size()</a></code> before and after, or simply retry a small number of times.</p>
 <h2>Performance Characteristics</h2>
 <ul>
-<li>Push: one relaxed load + one release store (of <code>bottom_</code>) + one acquire load. No CAS.</li>
-<li>Non-contended pop: one relaxed store + a seq_cst fence + one relaxed load. No CAS.</li>
+<li>Push: one relaxed load + one release store (of <code>bottom_</code>) and the slot write; the stealers' <code>top_</code> is read only when the deque looks full. No fence, no CAS.</li>
+<li>Non-contended pop: a store of <code>bottom_</code> and a load of <code>top_</code> with a full barrier between (one locked swap on x86; a seq_cst fence elsewhere). No CAS.</li>
 <li>Last-element pop and steal: one CAS on <code>top_</code>.</li>
 </ul>
 <h2>Example Usage</h2>
@@ -196,12 +196,12 @@ class dispenso::ChaseLevDeque&lt; T, Capacity &gt;</div><p>A lock-free SPMC boun
 <div class="line"><span class="comment">// Any thread</span></div>
 <div class="line"><span class="keywordtype">int</span> stolen;</div>
 <div class="line"><span class="keywordflow">if</span> (deque.<a class="code hl_function" href="#ac29c2767e8c6917826d7b8c3171ceeab">try_steal</a>(stolen)) { use(stolen); }</div>
-<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html"><div class="ttname"><a href="classdispenso_1_1_chase_lev_deque.html">dispenso::ChaseLevDeque</a></div><div class="ttdoc">A lock-free SPMC bounded work-stealing deque.</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00100">chase_lev_deque.h:100</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html_a2ebb70133b094958e023bf879fce0b1d"><div class="ttname"><a href="#a2ebb70133b094958e023bf879fce0b1d">dispenso::ChaseLevDeque::try_pop</a></div><div class="ttdeci">bool try_pop(T &amp;out)</div><div class="ttdoc">Pops the most recently pushed element (LIFO, owner-only).</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00169">chase_lev_deque.h:169</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html_ac29c2767e8c6917826d7b8c3171ceeab"><div class="ttname"><a href="#ac29c2767e8c6917826d7b8c3171ceeab">dispenso::ChaseLevDeque::try_steal</a></div><div class="ttdeci">bool try_steal(T &amp;out)</div><div class="ttdoc">Steals the oldest element from the top of the deque (FIFO).</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00219">chase_lev_deque.h:219</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html_afa74f001484803bfde8561d8cf3a6fc5"><div class="ttname"><a href="#afa74f001484803bfde8561d8cf3a6fc5">dispenso::ChaseLevDeque::try_push</a></div><div class="ttdeci">bool try_push(const T &amp;item)</div><div class="ttdoc">Pushes an element onto the bottom of the deque (owner-only).</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00146">chase_lev_deque.h:146</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html"><div class="ttname"><a href="classdispenso_1_1_chase_lev_deque.html">dispenso::ChaseLevDeque</a></div><div class="ttdoc">A lock-free SPMC bounded work-stealing deque.</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00102">chase_lev_deque.h:102</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html_a2ebb70133b094958e023bf879fce0b1d"><div class="ttname"><a href="#a2ebb70133b094958e023bf879fce0b1d">dispenso::ChaseLevDeque::try_pop</a></div><div class="ttdeci">bool try_pop(T &amp;out)</div><div class="ttdoc">Pops the most recently pushed element (LIFO, owner-only).</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00177">chase_lev_deque.h:177</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html_ac29c2767e8c6917826d7b8c3171ceeab"><div class="ttname"><a href="#ac29c2767e8c6917826d7b8c3171ceeab">dispenso::ChaseLevDeque::try_steal</a></div><div class="ttdeci">bool try_steal(T &amp;out)</div><div class="ttdoc">Steals the oldest element from the top of the deque (FIFO).</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00227">chase_lev_deque.h:227</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_chase_lev_deque_html_afa74f001484803bfde8561d8cf3a6fc5"><div class="ttname"><a href="#afa74f001484803bfde8561d8cf3a6fc5">dispenso::ChaseLevDeque::try_push</a></div><div class="ttdeci">bool try_push(const T &amp;item)</div><div class="ttdoc">Pushes an element onto the bottom of the deque (owner-only).</div><div class="ttdef"><b>Definition</b> <a href="chase__lev__deque_8h_source.html#l00149">chase_lev_deque.h:149</a></div></div>
 </div><!-- fragment --> 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00100">100</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00102">102</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="ab34bb1e3ab7ce323290eb34305a166f1" name="ab34bb1e3ab7ce323290eb34305a166f1"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#ab34bb1e3ab7ce323290eb34305a166f1">&#9670;&#160;</a></span>~ChaseLevDeque()</h2>
@@ -261,7 +261,7 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
 
 <p>Returns the maximum number of elements the deque can hold. </p>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00266">266</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00274">274</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -292,7 +292,7 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
 
 <p>Returns true if the deque appears empty. </p>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00252">252</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00260">260</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -323,7 +323,7 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
 
 <p>Returns the apparent number of elements in the deque. </p>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00259">259</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00267">267</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -360,9 +360,9 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>true on success, false if the deque is empty or the last element was simultaneously stolen.</dd></dl>
-<dl class="section note"><dt>Note</dt><dd>Only the owning thread may call this. On the non-contended path there is no CAS — only a relaxed store, a seq_cst fence, and a relaxed load. </dd></dl>
+<dl class="section note"><dt>Note</dt><dd>Only the owning thread may call this. On the non-contended path there is no CAS: a store of <code>bottom_</code>, a full barrier (a locked swap on x86, a seq_cst fence elsewhere), and a load of <code>top_</code>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00169">169</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00177">177</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -400,7 +400,7 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>true on success, false otherwise. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00180">180</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00188">188</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -437,9 +437,9 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>true on success, false if the deque is full.</dd></dl>
-<dl class="section note"><dt>Note</dt><dd>Only the owning thread may call this. The fast path is one relaxed load and one release store (of <code>bottom_</code>) plus one acquire load (of <code>top_</code>) for the full/empty check, and the slot write. No fence, no CAS. </dd></dl>
+<dl class="section note"><dt>Note</dt><dd>Only the owning thread may call this. The fast path is one relaxed load and one release store (of <code>bottom_</code>) and the slot write; the full check uses the owner's last-seen <code>top_</code>, reloading it only when the deque looks full. No fence, no CAS. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00146">146</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00149">149</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -478,7 +478,7 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
 <dl class="section return"><dt>Returns</dt><dd>true on success, false if the deque is empty or the CAS was lost to another concurrent stealer or a last-element pop.</dd></dl>
 <dl class="section note"><dt>Note</dt><dd>Callable from any thread. Distinguishing "empty" from "contended" is not exposed; callers may retry on false if work is expected. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00219">219</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00227">227</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
@@ -510,7 +510,7 @@ template&lt;typename T , size_t Capacity = 32&gt; </div>
 <p>Steals the oldest element into uninitialized storage (FIFO). </p>
 <dl class="section see"><dt>See also</dt><dd><a class="el" href="#ac29c2767e8c6917826d7b8c3171ceeab" title="Steals the oldest element from the top of the deque (FIFO).">try_steal(T&amp;)</a> </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00227">227</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="chase__lev__deque_8h_source.html#l00235">235</a> of file <a class="el" href="chase__lev__deque_8h_source.html">chase_lev_deque.h</a>.</p>
 
 </div>
 </div>
