@@ -21,13 +21,7 @@ ThreadTaskStack& threadTaskStack() {
 }
 
 void pushThreadTaskSet(TaskSetBase* t) {
-#ifndef NDEBUG
-  if (g_taskStack.size < 0 || g_taskStack.size >= ThreadTaskStack::kMaxSize) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when pushing: %d\n", g_taskStack.size);
-    std::abort();
-  }
-#endif // NDEBUG
-  g_taskStack.sets[g_taskStack.size++] = t;
+  g_taskStack.push(t);
 }
 void popThreadTaskSet() {
 #ifndef NDEBUG
@@ -41,16 +35,10 @@ void popThreadTaskSet() {
 } // namespace detail
 
 TaskSetBase* parentTaskSet() {
-  using namespace detail;
-
-#ifndef NDEBUG
-  if (g_taskStack.size < 0 || g_taskStack.size >= ThreadTaskStack::kMaxSize) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when accessing: %d\n", g_taskStack.size);
-    std::abort();
-  }
-#endif // NDEBUG
-
-  return g_taskStack.size ? g_taskStack.sets[g_taskStack.size - 1] : nullptr;
+  // Past kMaxSize the innermost set is not recorded. Report no parent rather than an older entry:
+  // the stack records what this thread is running, which past a wait need not be an ancestor, so
+  // an older entry could cascade cancellation from an unrelated set.
+  return detail::g_taskStack.top();
 }
 
 void TaskSetBase::trySetCurrentException(std::exception_ptr e) {

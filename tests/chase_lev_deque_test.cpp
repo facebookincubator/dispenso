@@ -114,6 +114,29 @@ TEST(ChaseLevDeque, FillToCapacity) {
   EXPECT_FALSE(deque.try_push(99));
 }
 
+TEST(ChaseLevDeque, PushSeesRoomThatStealsMadeInAFullDeque) {
+  // The owner checks fullness against its last-seen top; once stealers have made room, a push
+  // into the (apparently) full deque must notice and succeed, without overwriting live slots.
+  ChaseLevDeque<int, 4> deque;
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_TRUE(deque.try_push(i));
+  }
+  EXPECT_FALSE(deque.try_push(99));
+  int v;
+  EXPECT_TRUE(deque.try_steal(v));
+  EXPECT_EQ(v, 0);
+  EXPECT_TRUE(deque.try_steal(v));
+  EXPECT_EQ(v, 1);
+  EXPECT_TRUE(deque.try_push(4));
+  EXPECT_TRUE(deque.try_push(5));
+  EXPECT_FALSE(deque.try_push(99));
+  for (int expect = 5; expect >= 2; --expect) {
+    EXPECT_TRUE(deque.try_pop(v));
+    EXPECT_EQ(v, expect);
+  }
+  EXPECT_TRUE(deque.empty());
+}
+
 TEST(ChaseLevDeque, WrapAroundManyCycles) {
   ChaseLevDeque<int, 4> deque;
   // Repeatedly push and pop more elements than capacity to exercise modular indexing.

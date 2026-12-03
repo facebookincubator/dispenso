@@ -46,11 +46,22 @@ DISPENSO_DLL_ACCESS void pushThreadTaskSet(TaskSetBase* tasks);
 DISPENSO_DLL_ACCESS void popThreadTaskSet();
 
 // The calling thread's stack of task sets whose tasks it is running (the innermost is
-// parentTaskSet()). 64 deep is far more than any real nesting needs.
+// parentTaskSet()). Waits run other tasks, so the depth can exceed kMaxSize; past it, size keeps
+// counting but nothing more is stored, and parentTaskSet() reports no parent (see there).
 struct ThreadTaskStack {
   static constexpr int32_t kMaxSize = 64;
   int32_t size = 0;
   TaskSetBase* sets[kMaxSize] = {};
+
+  TaskSetBase* top() const {
+    return size > 0 && size <= kMaxSize ? sets[size - 1] : nullptr;
+  }
+  void push(TaskSetBase* t) {
+    if (size < kMaxSize) {
+      sets[size] = t;
+    }
+    ++size;
+  }
 };
 DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStack();
 
@@ -60,10 +71,9 @@ DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStack();
 class ParentTaskSetScope {
  public:
   explicit ParentTaskSetScope(TaskSetBase* t)
-      : stack_(threadTaskStack()), pushed_(stack_.size == 0 || stack_.sets[stack_.size - 1] != t) {
+      : stack_(threadTaskStack()), pushed_(stack_.size == 0 || stack_.top() != t) {
     if (pushed_) {
-      assert(stack_.size < ThreadTaskStack::kMaxSize && "TaskSet parent stack overflow");
-      stack_.sets[stack_.size++] = t;
+      stack_.push(t);
     }
   }
   ~ParentTaskSetScope() {

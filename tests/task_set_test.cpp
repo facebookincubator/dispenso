@@ -7,6 +7,7 @@
 
 #include <dispenso/task_set.h>
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -1020,4 +1021,35 @@ TEST(ConcurrentTaskSet, ScheduleBulkCancellation) {
 
   tasks.cancel();
   EXPECT_TRUE(tasks.wait());
+}
+
+// Waits run other tasks, so task sets can nest deeper on one thread than the parent stack
+// records. Past that depth, nesting must keep working and report no parent instead of writing
+// past the stack.
+namespace {
+void nestTaskSets(dispenso::ThreadPool& pool, int depth, int& deepest, int& parentsSeen) {
+  dispenso::TaskSet tasks(pool);
+  tasks.schedule([&pool, depth, &deepest, &parentsSeen]() {
+    if (dispenso::parentTaskSet() != nullptr) {
+      ++parentsSeen;
+    }
+    deepest = std::max(deepest, depth);
+    if (depth > 1) {
+      nestTaskSets(pool, depth - 1, deepest, parentsSeen);
+    }
+  });
+  tasks.wait();
+}
+} // namespace
+
+TEST(TaskSet, NestingDeeperThanParentStack) {
+  // With no pool threads every task runs inline on this thread, one task set per level.
+  dispenso::ThreadPool pool(0);
+  int deepest = 0;
+  int parentsSeen = 0;
+  nestTaskSets(pool, 100, deepest, parentsSeen);
+  EXPECT_EQ(deepest, 100);
+  // Recorded levels report their set as parent; the levels past the stack report none.
+  const int recorded = dispenso::detail::ThreadTaskStack::kMaxSize;
+  EXPECT_EQ(parentsSeen, recorded);
 }

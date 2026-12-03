@@ -74,8 +74,10 @@ namespace dispenso {
  *
  * ## Performance Characteristics
  *
- * - Push: one relaxed load + one release store (of `bottom_`) + one acquire load. No CAS.
- * - Non-contended pop: one relaxed store + a seq_cst fence + one relaxed load. No CAS.
+ * - Push: one relaxed load + one release store (of `bottom_`) and the slot write; the stealers'
+ *   `top_` is read only when the deque looks full. No fence, no CAS.
+ * - Non-contended pop: a store of `bottom_` and a load of `top_` with a full barrier between
+ *   (one locked swap on x86; a seq_cst fence elsewhere). No CAS.
  * - Last-element pop and steal: one CAS on `top_`.
  *
  * ## Example Usage
@@ -139,15 +141,20 @@ class ChaseLevDeque {
    * @param item Element to push.
    * @return true on success, false if the deque is full.
    *
-   * @note Only the owning thread may call this. The fast path is one relaxed load
-   *       and one release store (of `bottom_`) plus one acquire load (of `top_`) for
-   *       the full/empty check, and the slot write. No fence, no CAS.
+   * @note Only the owning thread may call this. The fast path is one relaxed load and
+   *       one release store (of `bottom_`) and the slot write; the full check uses the
+   *       owner's last-seen `top_`, reloading it only when the deque looks full. No fence,
+   *       no CAS.
    */
   bool try_push(const T& item) {
     const int64_t b = bottom_.load(std::memory_order_relaxed);
-    const int64_t t = top_.load(std::memory_order_acquire);
-    if (b - t >= static_cast<int64_t>(Capacity)) {
-      return false;
+    // Full check against a stale copy of top_ (top_ only grows, so a stale copy errs toward
+    // "full"); the stealers' line is read only when the deque looks full.
+    if (b - cachedTop_ >= static_cast<int64_t>(Capacity)) {
+      cachedTop_ = top_.load(std::memory_order_acquire);
+      if (b - cachedTop_ >= static_cast<int64_t>(Capacity)) {
+        return false;
+      }
     }
     writeSlot(b, item);
     // Release on bottom_ publishes the slot write to any acquire load of bottom_
@@ -164,7 +171,8 @@ class ChaseLevDeque {
    *         simultaneously stolen.
    *
    * @note Only the owning thread may call this. On the non-contended path there is
-   *       no CAS — only a relaxed store, a seq_cst fence, and a relaxed load.
+   *       no CAS: a store of `bottom_`, a full barrier (a locked swap on x86, a seq_cst
+   *       fence elsewhere), and a load of `top_`.
    */
   bool try_pop(T& out) {
     return try_pop_into(std::addressof(out));
@@ -179,9 +187,7 @@ class ChaseLevDeque {
    */
   bool try_pop_into(T* storage) {
     const int64_t b = bottom_.load(std::memory_order_relaxed) - 1;
-    bottom_.store(b, std::memory_order_release);
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    int64_t t = top_.load(std::memory_order_relaxed);
+    int64_t t = storeBottomThenLoadTop(b);
 
     if (t > b) {
       bottom_.store(b + 1, std::memory_order_release);
@@ -194,8 +200,10 @@ class ChaseLevDeque {
     bottom_.store(b + 1, std::memory_order_release);
     alignas(T) char tmp[sizeof(T)];
     readSlot(b, tmp);
-    if (!top_.compare_exchange_strong(
-            t, t + 1, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+    const bool won = top_.compare_exchange_strong(
+        t, t + 1, std::memory_order_seq_cst, std::memory_order_relaxed);
+    cachedTop_ = b + 1; // top_ is b + 1 now, whoever won
+    if (!won) {
       return false;
     }
     std::memcpy(storage, tmp, sizeof(T));
@@ -268,9 +276,23 @@ class ChaseLevDeque {
   }
 
  private:
+  // The owner's pop: publish the decremented bottom, then read top, with a full barrier between
+  // (pairing with the stealers' fence). On x86 a locked swap is that barrier and is cheaper than
+  // store + mfence (as in crossbeam-deque); elsewhere the store + seq_cst fence of Le et al.
+  int64_t storeBottomThenLoadTop(int64_t b) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    bottom_.exchange(b, std::memory_order_seq_cst);
+    return top_.load(std::memory_order_seq_cst);
+#else
+    bottom_.store(b, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return top_.load(std::memory_order_relaxed);
+#endif
+  }
+
   static constexpr size_t kMask = Capacity - 1;
   static constexpr size_t kStorageAlign =
-      (alignof(T) > kCacheLineSize) ? alignof(T) : kCacheLineSize;
+      (alignof(T) > kDestructiveInterferenceSize) ? alignof(T) : kDestructiveInterferenceSize;
 
   using Word = std::conditional_t<
       sizeof(T) % sizeof(uintptr_t) == 0,
@@ -299,15 +321,17 @@ class ChaseLevDeque {
     std::memcpy(out, words, sizeof(T));
   }
 
-  /// Top of deque: incremented by stealers and by the owner's last-element pop.
-  /// Cache-line isolated so stealer CAS contention does not invalidate the owner's
-  /// hot bottom_ line.
-  alignas(kCacheLineSize) std::atomic<int64_t> top_{0};
+  /// Top of deque: incremented by stealers and by the owner's last-element pop. Kept a
+  /// destructive-interference region away from bottom_ (lines fetched in pairs would otherwise
+  /// share), so stealer CASes do not invalidate the owner's hot bottom_ line.
+  alignas(kDestructiveInterferenceSize) std::atomic<int64_t> top_{0};
 
   /// Bottom of deque: incremented on push, decremented on pop. Owner-only writer.
-  alignas(kCacheLineSize) std::atomic<int64_t> bottom_{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<int64_t> bottom_{0};
+  /// The owner's last-seen top_ (owner-only), for try_push's full check.
+  int64_t cachedTop_ = 0;
 
-  /// Element storage, cache-line isolated from top_/bottom_.
+  /// Element storage, isolated from top_/bottom_.
   alignas(kStorageAlign) SlotWord storage_[Capacity][kWords];
 };
 

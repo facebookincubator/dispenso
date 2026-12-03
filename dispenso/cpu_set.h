@@ -237,7 +237,7 @@ class CpuSet {
    *
    * On Linux, uses the vDSO-accelerated getcpu(); on FreeBSD 13.1+, uses
    * sched_getcpu(); on Windows, GetCurrentProcessorNumberEx(); on macOS, the
-   * private _os_cpu_number(). On platforms without CPU-query support (including
+   * pthread_cpu_number_np() (macOS 11+). On platforms without CPU-query support (including
    * FreeBSD older than 13.1), returns -1.
    *
    * @note The result is instantaneous and may be stale by the time it is used
@@ -374,6 +374,20 @@ class CpuSet {
    *         detection is not supported on the current platform.
    */
   DISPENSO_DLL_ACCESS static const std::vector<CacheGroup>& l3CacheGroups();
+
+  /**
+   * @brief Returns the sharing groups of the data or unified cache at `level` (1 to 4).
+   *
+   * Each group contains the CPU IDs that share one instance of that cache: for level 1, usually
+   * the SMT siblings of a core (or, on POWER, of half a core); for level 4, e.g. an eDRAM cache.
+   * l2CacheGroups() and l3CacheGroups() are cacheGroups(2) and cacheGroups(3).
+   *
+   * The groups are sorted by their first CPU ID.
+   *
+   * @return A reference to the cached vector of groups. Empty for other levels, for a level the
+   *         machine does not have, or if detection is not supported on the current platform.
+   */
+  DISPENSO_DLL_ACCESS static const std::vector<CacheGroup>& cacheGroups(int level);
 
   /**
    * @brief Builds scheduling thread groups from cache topology.

@@ -270,6 +270,23 @@ class ForkJoinTree {
     return ran;
   }
 
+  // One pass over the whole job that takes over unclaimed slots the policy allows, without
+  // waiting on any; for a thread that is not taking part in the job (e.g. another job's caller
+  // while it waits).
+  template <typename Policy>
+  void helpAll(const View& v, Policy& policy) const {
+    for (size_t s = 0; s < v.shape.numSlots; ++s) {
+      SlotState state = slot(v, s);
+      if (state == SlotState::kStale) {
+        return;
+      }
+      if (state == SlotState::kUnclaimed && policy.mayTake(s) && claim(v, s)) {
+        policy.run(s);
+        finish(v, s);
+      }
+    }
+  }
+
   // Waits for the whole job, as the caller does: the top level's nodes and everything under
   // them, taking over unclaimed slots the policy allows.
   template <typename Policy>
