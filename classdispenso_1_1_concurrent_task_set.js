@@ -13,5 +13,5 @@ var classdispenso_1_1_concurrent_task_set =
     [ "scheduleBulk", "classdispenso_1_1_concurrent_task_set.html#acb022ccd94e9af3c06ef15554be1bb1d", null ],
     [ "scheduleBulk", "classdispenso_1_1_concurrent_task_set.html#ab2d7d0c7f48810f1a5ca99255c84a439", null ],
     [ "tryWait", "classdispenso_1_1_concurrent_task_set.html#affdda0f9e4d3108ccacece7d26860753", null ],
-    [ "wait", "classdispenso_1_1_concurrent_task_set.html#a1436539a3a484b59fe144170f2812077", null ]
+    [ "wait", "classdispenso_1_1_concurrent_task_set.html#a72ff3af1484a7104e364d564b6ef63ae", null ]
 ];

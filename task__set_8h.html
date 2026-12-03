@@ -110,7 +110,8 @@ $(function(){initNavTree('task__set_8h.html',''); initResizable(true); });
   <div class="headertitle"><div class="title">task_set.h File Reference<div class="ingroups"><a class="el" href="group__group__core.html">Core Components</a></div></div></div>
 </div><!--header-->
 <div class="contents">
-<div class="textblock"><code>#include &lt;dispenso/detail/task_set_impl.h&gt;</code><br />
+<div class="textblock"><code>#include &lt;new&gt;</code><br />
+<code>#include &lt;dispenso/detail/task_set_impl.h&gt;</code><br />
 </div>
 <p><a href="task__set_8h_source.html">Go to the source code of this file.</a></p>
 <table class="memberdecls">
@@ -162,7 +163,7 @@ Functions</h2></td></tr>
 <p>kLightweight — Each task does very little work and you are submitting a large number of them, where submission cost matters more than scaling. Typical: short callbacks, small counter updates, simple per-element operations from a single producer.</p>
 <p>If unsure, leave at kHeavy. Picking kHeavy for genuinely tiny tasks costs a small constant overhead per submission; picking kLightweight for heavy parallel work can leave many cores idle. </p>
 
-<p class="definition">Definition at line <a class="el" href="task__set_8h_source.html#l00046">46</a> of file <a class="el" href="task__set_8h_source.html">task_set.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="task__set_8h_source.html#l00048">48</a> of file <a class="el" href="task__set_8h_source.html">task_set.h</a>.</p>
 
 </div>
 </div>

@@ -139,7 +139,7 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>tbb::task_group::run</code>   </td><td class="markdownTableBodyNone"><code><a class="el" href="classdispenso_1_1_task_set.html#a4ceb7a54821d9e649090f17449bfc400">dispenso::TaskSet::schedule</a></code>    </td></tr>
 <tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone"><code>tbb::task_group::wait</code>   </td><td class="markdownTableBodyNone"><code><a class="el" href="classdispenso_1_1_task_set.html#affb9b54fd2515e548613783db7cf7aec">dispenso::TaskSet::wait</a></code>    </td></tr>
+<td class="markdownTableBodyNone"><code>tbb::task_group::wait</code>   </td><td class="markdownTableBodyNone"><code><a class="el" href="classdispenso_1_1_task_set.html#aeb89ca02444f82497b0ed81543ab4d4b">dispenso::TaskSet::wait</a></code>    </td></tr>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>tbb::concurrent_vector</code>   </td><td class="markdownTableBodyNone"><code><a class="el" href="classdispenso_1_1_concurrent_vector.html">dispenso::ConcurrentVector</a></code>    </td></tr>
 <tr class="markdownTableRowEven">
@@ -249,7 +249,7 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line"> </div>
 <div class="line">tasks.schedule([]{ taskC(); });</div>
 <div class="line">tasks.wait();</div>
-<div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00066">task_set.h:66</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00068">task_set.h:68</a></div></div>
 <div class="ttc" id="atask__set_8h_html"><div class="ttname"><a href="task__set_8h.html">task_set.h</a></div></div>
 </div><!-- fragment --><p>For recursive task parallelism (where tasks spawn more tasks), use <code>ConcurrentTaskSet</code>:</p>
 <div class="fragment"><div class="line"><span class="preprocessor">#include &lt;<a class="code" href="task__set_8h.html">dispenso/task_set.h</a>&gt;</span></div>
@@ -264,10 +264,10 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line">}</div>
 <div class="line"> </div>
 <div class="line">recursiveWork(tasks, 10);</div>
-<div class="line">tasks.<a class="code hl_function" href="classdispenso_1_1_concurrent_task_set.html#a1436539a3a484b59fe144170f2812077">wait</a>();</div>
-<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html">dispenso::ConcurrentTaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00241">task_set.h:241</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html_a0fa9f5439135d62f4c2c4ef22555552a"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html#a0fa9f5439135d62f4c2c4ef22555552a">dispenso::ConcurrentTaskSet::schedule</a></div><div class="ttdeci">void schedule(F &amp;&amp;f, bool skipRecheck=false, float poolRecursiveLoadFactor=kDefaultPoolRecursiveLoadFactor)</div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00299">task_set.h:299</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html_a1436539a3a484b59fe144170f2812077"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html#a1436539a3a484b59fe144170f2812077">dispenso::ConcurrentTaskSet::wait</a></div><div class="ttdeci">DISPENSO_DLL_ACCESS bool wait()</div></div>
+<div class="line">tasks.<a class="code hl_function" href="classdispenso_1_1_concurrent_task_set.html#a72ff3af1484a7104e364d564b6ef63ae">wait</a>();</div>
+<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html">dispenso::ConcurrentTaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00265">task_set.h:265</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html_a0fa9f5439135d62f4c2c4ef22555552a"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html#a0fa9f5439135d62f4c2c4ef22555552a">dispenso::ConcurrentTaskSet::schedule</a></div><div class="ttdeci">void schedule(F &amp;&amp;f, bool skipRecheck=false, float poolRecursiveLoadFactor=kDefaultPoolRecursiveLoadFactor)</div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00323">task_set.h:323</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html_a72ff3af1484a7104e364d564b6ef63ae"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html#a72ff3af1484a7104e364d564b6ef63ae">dispenso::ConcurrentTaskSet::wait</a></div><div class="ttdeci">bool wait()</div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00422">task_set.h:422</a></div></div>
 </div><!-- fragment --><h1>Concurrent Vector</h1>
 <h2>TBB</h2>
 <div class="fragment"><div class="line"><span class="preprocessor">#include &lt;tbb/concurrent_vector.h&gt;</span></div>
@@ -337,7 +337,7 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line"><span class="comment">// Or use TaskSet with specific pool</span></div>
 <div class="line"><a class="code hl_class" href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a> tasks(pool);</div>
 <div class="line">tasks.<a class="code hl_function" href="classdispenso_1_1_concurrent_task_set.html#a0fa9f5439135d62f4c2c4ef22555552a">schedule</a>(work);</div>
-<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00108">thread_pool.h:108</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00112">thread_pool.h:112</a></div></div>
 <div class="ttc" id="athread__pool_8h_html"><div class="ttname"><a href="thread__pool_8h.html">thread_pool.h</a></div></div>
 </div><!-- fragment --><p>Multiple pools can coexist for different workloads:</p>
 <div class="fragment"><div class="line"><a class="code hl_class" href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a> computePool(8);   <span class="comment">// For CPU-bound work</span></div>

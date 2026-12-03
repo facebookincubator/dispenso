@@ -160,6 +160,27 @@ Static Public Member Functions</h2></td></tr>
 <tr class="memitem:a244394310798d6a21c5fb92ec9f6d268" id="r_a244394310798d6a21c5fb92ec9f6d268"><td class="memItemLeft" align="right" valign="top">static int32_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a244394310798d6a21c5fb92ec9f6d268">currentHardwareThreadApprox</a> ()</td></tr>
 <tr class="memdesc:a244394310798d6a21c5fb92ec9f6d268"><td class="mdescLeft">&#160;</td><td class="mdescRight">Approximate CPU ID for the calling thread, refreshed periodically.  <br /></td></tr>
 <tr class="separator:a244394310798d6a21c5fb92ec9f6d268"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9b78c53de50b492a87e0144932b79b2e" id="r_a9b78c53de50b492a87e0144932b79b2e"><td class="memItemLeft" align="right" valign="top">static DISPENSO_DLL_ACCESS bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a9b78c53de50b492a87e0144932b79b2e">cpuQueryIsCheap</a> ()</td></tr>
+<tr class="memdesc:a9b78c53de50b492a87e0144932b79b2e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether <a class="el" href="#ad6a94600b8590b37ad14329cf5e58f5b" title="Returns the CPU ID of the calling thread&#39;s current core.">currentHardwareThread()</a> is cheap enough to call on hot paths.  <br /></td></tr>
+<tr class="separator:a9b78c53de50b492a87e0144932b79b2e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac5e621ad7fa181c92d08fd2cb1c18e86" id="r_ac5e621ad7fa181c92d08fd2cb1c18e86"><td class="memItemLeft" align="right" valign="top">static void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#ac5e621ad7fa181c92d08fd2cb1c18e86">proactiveTryCacheCpuId</a> ()</td></tr>
+<tr class="memdesc:ac5e621ad7fa181c92d08fd2cb1c18e86"><td class="mdescLeft">&#160;</td><td class="mdescRight">Refreshes the cached CPU ID behind <a class="el" href="#a244394310798d6a21c5fb92ec9f6d268" title="Approximate CPU ID for the calling thread, refreshed periodically.">currentHardwareThreadApprox()</a> where querying it is expensive.  <br /></td></tr>
+<tr class="separator:ac5e621ad7fa181c92d08fd2cb1c18e86"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aea59ce8df1c9ac97afe8da74ea1e5361" id="r_aea59ce8df1c9ac97afe8da74ea1e5361"><td class="memItemLeft" align="right" valign="top">static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#aea59ce8df1c9ac97afe8da74ea1e5361">currentNumaNode</a> ()</td></tr>
+<tr class="memdesc:aea59ce8df1c9ac97afe8da74ea1e5361"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the NUMA node of the calling thread's current CPU.  <br /></td></tr>
+<tr class="separator:aea59ce8df1c9ac97afe8da74ea1e5361"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5fd5bde2751a1050ba6af418e7c5fa60" id="r_a5fd5bde2751a1050ba6af418e7c5fa60"><td class="memItemLeft" align="right" valign="top"><a id="a5fd5bde2751a1050ba6af418e7c5fa60" name="a5fd5bde2751a1050ba6af418e7c5fa60"></a>
+static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bottom"><b>numaNodeOf</b> (int32_t cpu)</td></tr>
+<tr class="memdesc:a5fd5bde2751a1050ba6af418e7c5fa60"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the index (into <a class="el" href="#a343ea86ffd84c3a02e7a12463f8eccf9" title="Returns the CPU set for a specific NUMA node.">node()</a>) of the NUMA node containing <code>cpu</code>, or -1. <br /></td></tr>
+<tr class="separator:a5fd5bde2751a1050ba6af418e7c5fa60"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a740b96fcdaf7a61442107e2a06ae686d" id="r_a740b96fcdaf7a61442107e2a06ae686d"><td class="memItemLeft" align="right" valign="top"><a id="a740b96fcdaf7a61442107e2a06ae686d" name="a740b96fcdaf7a61442107e2a06ae686d"></a>
+static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bottom"><b>l2GroupOf</b> (int32_t cpu)</td></tr>
+<tr class="memdesc:a740b96fcdaf7a61442107e2a06ae686d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the index into <a class="el" href="#ade36eae189944c6217c41b86f8a2c269" title="Returns the L2 cache sharing groups.">l2CacheGroups()</a> of the group containing <code>cpu</code>, or -1. <br /></td></tr>
+<tr class="separator:a740b96fcdaf7a61442107e2a06ae686d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a51157511d1d34adbe6ca8f9d0cce91c6" id="r_a51157511d1d34adbe6ca8f9d0cce91c6"><td class="memItemLeft" align="right" valign="top"><a id="a51157511d1d34adbe6ca8f9d0cce91c6" name="a51157511d1d34adbe6ca8f9d0cce91c6"></a>
+static DISPENSO_DLL_ACCESS int32_t&#160;</td><td class="memItemRight" valign="bottom"><b>l3GroupOf</b> (int32_t cpu)</td></tr>
+<tr class="memdesc:a51157511d1d34adbe6ca8f9d0cce91c6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the index into <a class="el" href="#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f" title="Returns the L3 cache sharing groups.">l3CacheGroups()</a> of the group containing <code>cpu</code>, or -1. <br /></td></tr>
+<tr class="separator:a51157511d1d34adbe6ca8f9d0cce91c6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a343ea86ffd84c3a02e7a12463f8eccf9" id="r_a343ea86ffd84c3a02e7a12463f8eccf9"><td class="memItemLeft" align="right" valign="top">static DISPENSO_DLL_ACCESS const <a class="el" href="classdispenso_1_1_cpu_set.html">CpuSet</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a343ea86ffd84c3a02e7a12463f8eccf9">node</a> (int32_t numaNode)</td></tr>
 <tr class="memdesc:a343ea86ffd84c3a02e7a12463f8eccf9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the CPU set for a specific NUMA node.  <br /></td></tr>
 <tr class="separator:a343ea86ffd84c3a02e7a12463f8eccf9"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -424,6 +445,34 @@ Static Public Member Functions</h2></td></tr>
 
 </div>
 </div>
+<a id="a9b78c53de50b492a87e0144932b79b2e" name="a9b78c53de50b492a87e0144932b79b2e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a9b78c53de50b492a87e0144932b79b2e">&#9670;&#160;</a></span>cpuQueryIsCheap()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static DISPENSO_DLL_ACCESS bool dispenso::CpuSet::cpuQueryIsCheap </td>
+          <td>(</td>
+          <td class="paramname"><span class="paramname"><em></em></span></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Whether <a class="el" href="#ad6a94600b8590b37ad14329cf5e58f5b" title="Returns the CPU ID of the calling thread&#39;s current core.">currentHardwareThread()</a> is cheap enough to call on hot paths. </p>
+<p>True where the query is a plain memory read or close to it: Linux with the C library's rseq registration (the kernel keeps the current CPU in a per-thread area), and macOS. False where it is a syscall or unavailable (e.g. FreeBSD, Linux without rseq), where callers should use the cached <a class="el" href="#a244394310798d6a21c5fb92ec9f6d268" title="Approximate CPU ID for the calling thread, refreshed periodically.">currentHardwareThreadApprox()</a> and refresh it with <a class="el" href="#ac5e621ad7fa181c92d08fd2cb1c18e86" title="Refreshes the cached CPU ID behind currentHardwareThreadApprox() where querying it is expensive.">proactiveTryCacheCpuId()</a>. </p>
+
+</div>
+</div>
 <a id="ad6a94600b8590b37ad14329cf5e58f5b" name="ad6a94600b8590b37ad14329cf5e58f5b"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#ad6a94600b8590b37ad14329cf5e58f5b">&#9670;&#160;</a></span>currentHardwareThread()</h2>
 
@@ -482,6 +531,34 @@ Static Public Member Functions</h2></td></tr>
 <dl class="section return"><dt>Returns</dt><dd>A possibly-stale CPU ID, or -1 if the platform doesn't support CPU queries. </dd></dl>
 
 <p class="definition">Definition at line <a class="el" href="cpu__set_8h_source.html#l00264">264</a> of file <a class="el" href="cpu__set_8h_source.html">cpu_set.h</a>.</p>
+
+</div>
+</div>
+<a id="aea59ce8df1c9ac97afe8da74ea1e5361" name="aea59ce8df1c9ac97afe8da74ea1e5361"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aea59ce8df1c9ac97afe8da74ea1e5361">&#9670;&#160;</a></span>currentNumaNode()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static DISPENSO_DLL_ACCESS int32_t dispenso::CpuSet::currentNumaNode </td>
+          <td>(</td>
+          <td class="paramname"><span class="paramname"><em></em></span></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Returns the NUMA node of the calling thread's current CPU. </p>
+<p>On Linux with rseq (kernel 6.3+), a plain read of the kernel-maintained node ID; otherwise numaNodeOf(currentHardwareThreadApprox()). Returns 0 when the CPU is unknown. </p>
 
 </div>
 </div>
@@ -576,6 +653,36 @@ Static Public Member Functions</h2></td></tr>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>A reference to the cached <a class="el" href="classdispenso_1_1_cpu_set.html" title="A set of CPU IDs for affinity manipulation and topology queries.">CpuSet</a> for that node. </dd></dl>
+
+</div>
+</div>
+<a id="ac5e621ad7fa181c92d08fd2cb1c18e86" name="ac5e621ad7fa181c92d08fd2cb1c18e86"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ac5e621ad7fa181c92d08fd2cb1c18e86">&#9670;&#160;</a></span>proactiveTryCacheCpuId()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static void dispenso::CpuSet::proactiveTryCacheCpuId </td>
+          <td>(</td>
+          <td class="paramname"><span class="paramname"><em></em></span></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Refreshes the cached CPU ID behind <a class="el" href="#a244394310798d6a21c5fb92ec9f6d268" title="Approximate CPU ID for the calling thread, refreshed periodically.">currentHardwareThreadApprox()</a> where querying it is expensive. </p>
+<p>A no-op where <a class="el" href="#a9b78c53de50b492a87e0144932b79b2e" title="Whether currentHardwareThread() is cheap enough to call on hot paths.">cpuQueryIsCheap()</a> is true (there the periodic refresh is already cheap). Meant for natural points where a thread may have moved: after waking from sleep, after a yield, or every so many idle spins. </p>
+
+<p class="definition">Definition at line <a class="el" href="cpu__set_8h_source.html#l00290">290</a> of file <a class="el" href="cpu__set_8h_source.html">cpu_set.h</a>.</p>
 
 </div>
 </div>
