@@ -134,9 +134,22 @@ class RWLockImpl {
     // waitForReaderDrain() (on macOS the writer's wait loads the lock word as part of an 8-byte
     // atomic, which TSAN cannot match with this 4-byte release). No-op unless built under TSAN.
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&event_);
-    if (lockWord().fetch_sub(1, std::memory_order_acq_rel) == (kWriteBit | 1)) {
-      event_.wakeAll();
+    if (CompletionEventImpl::kAddressOnlyWake) {
+      if (lockWord().fetch_sub(1, std::memory_order_acq_rel) == (kWriteBit | 1)) {
+        event_.wakeAll();
+      }
+      return;
     }
+    // Portable event: its wake locks a mutex in the event, so it cannot follow the decrement.
+    // Without a writer draining, decrement alone; with one, decrement and wake under the mutex,
+    // which the writer's wait takes before it returns.
+    int val = lockWord().load(std::memory_order_relaxed);
+    while (!(val & kWriteBit)) {
+      if (lockWord().compare_exchange_weak(val, val - 1, std::memory_order_acq_rel)) {
+        return;
+      }
+    }
+    event_.fetchSubAndWake(1, static_cast<uint32_t>(kWriteBit));
   }
 };
 

@@ -45,6 +45,10 @@ namespace detail {
 // covers a waiter between its count and its sleep); otherwise the waiter sees the new status.
 class CompletionEventImpl {
  public:
+  // wakeAll names only the address: a status change followed by wakeAll may be the changer's
+  // last access to the event.
+  static constexpr bool kAddressOnlyWake = true;
+
   CompletionEventImpl(int initStatus) : combined_(statusBits(initStatus)) {}
 
   void notify(int completedStatus) {
@@ -221,6 +225,10 @@ class CompletionEventImpl {
 // little-endian) for direct CAS/fetch_sub by FutureImplBase and Latch.
 class CompletionEventImpl {
  public:
+  // wakeAll names only the address: a status change followed by wakeAll may be the changer's
+  // last access to the event.
+  static constexpr bool kAddressOnlyWake = true;
+
   CompletionEventImpl(int initStatus)
       : combined_(static_cast<uint64_t>(static_cast<uint32_t>(initStatus))) {}
 
@@ -357,6 +365,10 @@ class CompletionEventImpl {
 
 class CompletionEventImpl {
  public:
+  // wakeAll names only the address: a status change followed by wakeAll may be the changer's
+  // last access to the event.
+  static constexpr bool kAddressOnlyWake = true;
+
   CompletionEventImpl(int initStatus) : status_(initStatus) {}
 
   void notify(int completedStatus) {
@@ -450,6 +462,10 @@ class CompletionEventImpl {
 // Fallback C++11 implementation.
 class CompletionEventImpl {
  public:
+  // wakeAll takes the mutex: a changer that may be the event's last user changes the status
+  // under it, as fetchSubAndWake does.
+  static constexpr bool kAddressOnlyWake = false;
+
   CompletionEventImpl(int initStatus) : status_(initStatus) {}
 
   // The status changes, and waiters are notified, under the mutex (see
