@@ -11,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <new>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -360,3 +361,26 @@ TEST(PoolAllocator, ReuseAfterDealloc) {
   // Contents may have been overwritten, but that's expected
   allocator.dealloc(buf2);
 }
+
+#if defined(__cpp_exceptions)
+// A slab allocation that throws leaves the allocator usable: the next alloc() reaches the slab
+// allocator again instead of spinning on a lock left held.
+TEST(PoolAllocator, ThrowingSlabAllocationReleasesLock) {
+  int calls = 0;
+  dispenso::PoolAllocator allocator(
+      64,
+      256,
+      [&calls](size_t bytes) -> void* {
+        if (++calls == 1) {
+          throw std::bad_alloc();
+        }
+        return ::malloc(bytes);
+      },
+      ::free);
+  EXPECT_THROW(allocator.alloc(), std::bad_alloc);
+  char* p = allocator.alloc();
+  ASSERT_NE(p, nullptr);
+  EXPECT_EQ(calls, 2);
+  allocator.dealloc(p);
+}
+#endif // __cpp_exceptions
