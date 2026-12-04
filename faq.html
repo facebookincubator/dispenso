@@ -120,7 +120,8 @@ $(function(){initNavTree('faq.html',''); initResizable(true); });
 </ul>
 <p>In kernel context switch scenarios (networking, disk I/O, TLB misses), <code><a class="el" href="classdispenso_1_1_future.html">dispenso::Future</a></code> can be used with <code><a class="el" href="classdispenso_1_1_new_thread_invoker.html">dispenso::NewThreadInvoker</a></code> for per-task threading similar to <code>std::async</code>.</p>
 <h1>What happens if a lambda throws inside parallel_for?</h1>
-<p>Exceptions thrown inside <code>parallel_for</code> or <code>TaskSet</code> lambdas are caught and stored. When the calling thread calls <code>wait()</code> (or the TaskSet destructor runs), the first captured exception is rethrown. Other in-flight tasks continue to run — there is no immediate cancellation on exception.</p>
+<p>Exceptions thrown inside <code>parallel_for</code> or <code>TaskSet</code> lambdas are caught and stored. When the calling thread calls <code>wait()</code>, the first captured exception is rethrown. Other in-flight tasks continue to run — there is no immediate cancellation on exception.</p>
+<p>To catch a task's exception, call <code>wait()</code> yourself. Don't rely on the <code>TaskSet</code> or <code>ConcurrentTaskSet</code> destructor: it waits too, but an exception it finds cannot leave a destructor, so the program terminates (<code>std::terminate</code>).</p>
 <p>For cooperative early termination without exceptions, use <code>ConcurrentTaskSet</code> with cancellation.</p>
 <p>Builds with <code>-fno-exceptions</code> are fully supported. In that mode, dispenso uses <code>abort()</code> instead of throwing.</p>
 <h1>How do I choose a chunking strategy for parallel_for?</h1>

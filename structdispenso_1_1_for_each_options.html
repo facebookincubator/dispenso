@@ -153,9 +153,9 @@ Public Attributes</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>Specify whether the return of the for_each signifies the work is complete. If the for_each is initiated without providing a <a class="el" href="classdispenso_1_1_task_set.html">TaskSet</a>, the for_each will always wait.</p>
-<dl class="section note"><dt>Note</dt><dd>If wait is true, the calling thread will always participate in computation. If this is not desired, pass wait as false, and wait manually outside of the for_each on the passed <a class="el" href="classdispenso_1_1_task_set.html">TaskSet</a>. </dd></dl>
+<dl class="section note"><dt>Note</dt><dd>If wait is true, the calling thread takes part in the computation: it runs a share of the range (unless pool threads have already taken that share by the time it gets to it) and helps until the for_each is done. If this is not desired, pass wait as false, and wait manually outside of the for_each on the passed <a class="el" href="classdispenso_1_1_task_set.html">TaskSet</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="for__each_8h_source.html#l00058">58</a> of file <a class="el" href="for__each_8h_source.html">for_each.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="for__each_8h_source.html#l00059">59</a> of file <a class="el" href="for__each_8h_source.html">for_each.h</a>.</p>
 
 </div>
 </div>
