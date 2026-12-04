@@ -218,7 +218,8 @@ compiler, and comparison-library versions are listed on the dashboard.
 **Methodology:** the benchmark sources are in [`benchmarks/`](benchmarks/), and
 [scripts/BENCHMARKING.md](scripts/BENCHMARKING.md) describes how results are collected with
 `scripts/run_benchmarks.py` and turned into the dashboard, so you can reproduce them on your own
-hardware. See also [Benchmarking](docs/building.md#benchmarking) for build options.
+hardware. See also [Benchmarking](docs/building.md#benchmarking) for build options. The scripts are
+maintainer tooling, not part of dispenso's API, and change between releases ([scripts/README.md](scripts/README.md)).
 
 <div id='building'/>
 
