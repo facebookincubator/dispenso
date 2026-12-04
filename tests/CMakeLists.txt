@@ -99,6 +99,11 @@ foreach(TEST_FILE ${FLAKY_TEST_FILES})
   package_add_test(${TEST_NAME} flaky ${TEST_FILE})
 endforeach()
 
+# job_order_test checks only the median lag on every build; this copy adds the 90th-percentile and
+# worst-case bounds, which a busy machine can exceed without any scheduler fault.
+package_add_test(job_order_strict_test flaky ${CMAKE_CURRENT_SOURCE_DIR}/job_order_test.cpp)
+target_compile_definitions(job_order_strict_test PRIVATE DISPENSO_JOB_ORDER_STRICT)
+
 if(DISPENSO_BUILD_FAST_MATH)
   add_subdirectory(fast_math)
 endif()
