@@ -1,5 +1,6 @@
 var NAVTREEINDEX1 =
 {
+"classdispenso_1_1_small_vector.html":[6,0,0,35],
 "classdispenso_1_1_small_vector.html#a028f15c04e10c4d4098214be80d2fb4e":[6,0,0,35,15],
 "classdispenso_1_1_small_vector.html#a084feb6c20c51b90ca78a9db6fd183fa":[6,0,0,35,26],
 "classdispenso_1_1_small_vector.html#a19b416b3436f833dfa8fa41e3931c0e9":[6,0,0,35,4],

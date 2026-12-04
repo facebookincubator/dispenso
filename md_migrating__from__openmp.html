@@ -261,8 +261,8 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line">    <span class="keywordtype">double</span> val = compute(data[i]);</div>
 <div class="line">    results.<a class="code hl_function" href="classdispenso_1_1_concurrent_vector.html#a0cc5821267defcaf8eaec2bb77ae19ff">push_back</a>(val);</div>
 <div class="line">});</div>
-<div class="ttc" id="aclassdispenso_1_1_concurrent_vector_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_vector.html">dispenso::ConcurrentVector</a></div><div class="ttdef"><b>Definition</b> <a href="concurrent__vector_8h_source.html#l00188">concurrent_vector.h:188</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_concurrent_vector_html_a0cc5821267defcaf8eaec2bb77ae19ff"><div class="ttname"><a href="classdispenso_1_1_concurrent_vector.html#a0cc5821267defcaf8eaec2bb77ae19ff">dispenso::ConcurrentVector::push_back</a></div><div class="ttdeci">iterator push_back(const T &amp;val)</div><div class="ttdef"><b>Definition</b> <a href="concurrent__vector_8h_source.html#l00640">concurrent_vector.h:640</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_concurrent_vector_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_vector.html">dispenso::ConcurrentVector</a></div><div class="ttdef"><b>Definition</b> <a href="concurrent__vector_8h_source.html#l00189">concurrent_vector.h:189</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_concurrent_vector_html_a0cc5821267defcaf8eaec2bb77ae19ff"><div class="ttname"><a href="classdispenso_1_1_concurrent_vector.html#a0cc5821267defcaf8eaec2bb77ae19ff">dispenso::ConcurrentVector::push_back</a></div><div class="ttdeci">iterator push_back(const T &amp;val)</div><div class="ttdef"><b>Definition</b> <a href="concurrent__vector_8h_source.html#l00641">concurrent_vector.h:641</a></div></div>
 <div class="ttc" id="aconcurrent__vector_8h_html"><div class="ttname"><a href="concurrent__vector_8h.html">concurrent_vector.h</a></div></div>
 </div><!-- fragment --><h1>Task Parallelism</h1>
 <h2>OpenMP</h2>
@@ -294,7 +294,7 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line"> </div>
 <div class="line">tasks.schedule(taskC);</div>
 <div class="line"><span class="comment">// TaskSet destructor waits for C</span></div>
-<div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00068">task_set.h:68</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00071">task_set.h:71</a></div></div>
 <div class="ttc" id="atask__set_8h_html"><div class="ttname"><a href="task__set_8h.html">task_set.h</a></div></div>
 </div><!-- fragment --><h1>Controlling Thread Count</h1>
 <h2>OpenMP</h2>
@@ -311,7 +311,7 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line">dispenso::parallel_for(pool, 0, N, [&amp;](<span class="keywordtype">size_t</span> i) {</div>
 <div class="line">    process(data[i]);</div>
 <div class="line">});</div>
-<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00113">thread_pool.h:113</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00115">thread_pool.h:115</a></div></div>
 <div class="ttc" id="athread__pool_8h_html"><div class="ttname"><a href="thread__pool_8h.html">thread_pool.h</a></div></div>
 </div><!-- fragment --><p>Or use <code>ParForOptions</code> to limit parallelism:</p>
 <div class="fragment"><div class="line"><a class="code hl_struct" href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a> options;</div>

@@ -51,7 +51,7 @@ var NAVTREE =
 var NAVTREEINDEX =
 [
 "annotated.html",
-"classdispenso_1_1_small_vector.html#a028f15c04e10c4d4098214be80d2fb4e"
+"classdispenso_1_1_small_vector.html"
 ];
 
 var SYNCONMSG = 'click to disable panel synchronisation';

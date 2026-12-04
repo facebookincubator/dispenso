@@ -164,14 +164,14 @@ template&lt;size_t kBlockSize&gt; </div>
 <p>Allocate a small buffer from a small buffer pool.</p>
 <dl class="tparams"><dt>Template Parameters</dt><dd>
   <table class="tparams">
-    <tr><td class="paramname">kBlockSize</td><td>The size of the block to allocate. Must be a power of two, and must be less than or equal to kMaxSmallBufferSize. </td></tr>
+    <tr><td class="paramname">kBlockSize</td><td>The size of the block to allocate. Must be a power of two (sizes up to 4 are also accepted and use 4-byte blocks); checked at compile time. </td></tr>
   </table>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>The pointer to the allocated block of memory. </dd></dl>
 <dl class="section note"><dt>Note</dt><dd>: The returned buffer must be returned to the pool via deallocSmallBuffer templatized on the same block size. If kBlockSize &gt; kMaxSmallBufferSize, this function falls back on alignedMalloc. If DISPENSO_NO_SMALL_BUFFER_ALLOCATOR is defined, we will always fall back on alignedMalloc/alignedFree. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00159">159</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00168">168</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -199,7 +199,7 @@ template&lt;size_t kBlockSize&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00184">184</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00201">201</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -230,7 +230,7 @@ template&lt;size_t kBlockSize&gt; </div>
 <p>Free a small buffer from a small buffer pool.</p>
 <dl class="tparams"><dt>Template Parameters</dt><dd>
   <table class="tparams">
-    <tr><td class="paramname">kBlockSize</td><td>The size of the block to allocate. Must be a power of two, and must be less than or equal to kMaxSmallBufferSize. </td></tr>
+    <tr><td class="paramname">kBlockSize</td><td>The size of the block to allocate. Must be a power of two (sizes up to 4 are also accepted and use 4-byte blocks); checked at compile time. </td></tr>
   </table>
   </dd>
 </dl>
@@ -242,7 +242,7 @@ template&lt;size_t kBlockSize&gt; </div>
 </dl>
 <dl class="section note"><dt>Note</dt><dd>: If kBlockSize &gt; kMaxSmallBufferSize, this function falls back on alignedFree. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00172">172</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00185">185</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
