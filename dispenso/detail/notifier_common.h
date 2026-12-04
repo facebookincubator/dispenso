@@ -20,13 +20,17 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-// Architectures the kernel added after 5.1 are 64-bit-time_t only: they do not
-// define __NR_futex at all, just __NR_futex_time64. riscv32 is one. Where both
-// exist they are not interchangeable -- SYS_futex takes a 32-bit timespec on
-// those targets while SYS_futex_time64 takes a 64-bit one -- so prefer
-// SYS_futex and fall back only where it is absent, which is precisely where
-// timespec is already 64-bit and the layouts agree.
-#if defined(SYS_futex)
+// The futex system call must match this build's struct timespec. 64-bit targets have one
+// SYS_futex, with a 64-bit timespec. 32-bit targets the kernel added after 5.1 (riscv32) have only
+// SYS_futex_time64. Older 32-bit targets (armv7, i386) have both: SYS_futex reads a 32-bit
+// timespec, SYS_futex_time64 a 64-bit one, and which one struct timespec is depends on the build:
+// glibc with _TIME_BITS=64, the default on Debian and Ubuntu armhf since their 2024 time_t
+// transition, makes tv_sec 64 bits. Passing that timespec to SYS_futex reads tv_sec's low half as
+// the seconds and its high half (0) as the nanoseconds, so every timed wait timed out at once.
+#if defined(SYS_futex) && defined(SYS_futex_time64)
+#define DISPENSO_SYS_FUTEX \
+  (sizeof(::timespec::tv_sec) > sizeof(long) ? SYS_futex_time64 : SYS_futex)
+#elif defined(SYS_futex)
 #define DISPENSO_SYS_FUTEX SYS_futex
 #elif defined(SYS_futex_time64)
 #define DISPENSO_SYS_FUTEX SYS_futex_time64
