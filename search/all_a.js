@@ -1,12 +1,14 @@
 var searchData=
 [
-  ['make_5fready_5ffuture_0',['make_ready_future',['../classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c',1,'dispenso::Future::make_ready_future'],['../classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa93316ea024a3394c97366152da96fa0',1,'dispenso::Future&lt; Result &amp; &gt;::make_ready_future'],['../classdispenso_1_1_future_3_01void_01_4.html#a3723dabbb689021c27461f100d1bebc0',1,'dispenso::Future&lt; void &gt;::make_ready_future'],['../future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c',1,'dispenso::make_ready_future(T &amp;&amp;t)'],['../future_8h.html#a092e7c85f707d0bd054b3dc4a92d2ff4',1,'dispenso::make_ready_future(std::reference_wrapper&lt; X &gt; x)'],['../future_8h.html#a22971609aae02fd9436ad8a8d0f0b36c',1,'dispenso::make_ready_future()']]],
-  ['makechunkedrange_1',['makeChunkedRange',['../parallel__for_8h.html#aa25d40224b10469dc019bc2523b0ae87',1,'dispenso::makeChunkedRange(IntegerA start, IntegerB end, ParForChunking chunking=ParForChunking::kStatic)'],['../parallel__for_8h.html#a006977b606e47964da4df6503cf7f2f8',1,'dispenso::makeChunkedRange(IntegerA start, IntegerB end, IntegerC chunkSize)']]],
-  ['max_5fsize_2',['max_size',['../classdispenso_1_1_concurrent_vector.html#a7058def69cec716e34f003e771d09fb6',1,'dispenso::ConcurrentVector']]],
-  ['maxthreads_3',['maxThreads',['../structdispenso_1_1_for_each_options.html#a3f07fbd0ae91b2738612be10d0ac61a8',1,'dispenso::ForEachOptions::maxThreads'],['../structdispenso_1_1_par_for_options.html#ad5a5132b77e3715b07ed1424ec1013f6',1,'dispenso::ParForOptions::maxThreads']]],
-  ['migrating_20from_20intel_20tbb_20to_20dispenso_4',['Migrating from Intel TBB to Dispenso',['../md_migrating__from__tbb.html',1,'']]],
-  ['migrating_20from_20openmp_20to_20dispenso_5',['Migrating from OpenMP to Dispenso',['../md_migrating__from__openmp.html',1,'']]],
-  ['minitemsperchunk_6',['minItemsPerChunk',['../structdispenso_1_1_par_for_options.html#a293e1d655c40ee3b3aaf8138799771e3',1,'dispenso::ParForOptions']]],
-  ['mpmc_5fring_5fbuffer_2eh_7',['mpmc_ring_buffer.h',['../mpmc__ring__buffer_8h.html',1,'']]],
-  ['mpmcringbuffer_8',['MpmcRingBuffer',['../classdispenso_1_1_mpmc_ring_buffer.html',1,'dispenso::MpmcRingBuffer&lt; T, Capacity, RoundUpToPowerOfTwo &gt;'],['../classdispenso_1_1_mpmc_ring_buffer.html#a6999df30d881c934b46788bc6a13a479',1,'dispenso::MpmcRingBuffer::MpmcRingBuffer()'],['../classdispenso_1_1_mpmc_ring_buffer.html#a94e4d1efa50fe40391b4cd9f83434fe5',1,'dispenso::MpmcRingBuffer::MpmcRingBuffer(const MpmcRingBuffer &amp;)=delete'],['../classdispenso_1_1_mpmc_ring_buffer.html#af01fe04d8e4ebb01368a8c79fad58c38',1,'dispenso::MpmcRingBuffer::MpmcRingBuffer(MpmcRingBuffer &amp;&amp;)=delete']]]
+  ['l2cachegroups_0',['l2CacheGroups',['../classdispenso_1_1_cpu_set.html#ade36eae189944c6217c41b86f8a2c269',1,'dispenso::CpuSet']]],
+  ['l2groupof_1',['l2GroupOf',['../classdispenso_1_1_cpu_set.html#a740b96fcdaf7a61442107e2a06ae686d',1,'dispenso::CpuSet']]],
+  ['l3cachegroups_2',['l3CacheGroups',['../classdispenso_1_1_cpu_set.html#a2c9a3b23cd6b0dcbb4d18cdf0e21d19f',1,'dispenso::CpuSet']]],
+  ['l3groupof_3',['l3GroupOf',['../classdispenso_1_1_cpu_set.html#a51157511d1d34adbe6ca8f9d0cce91c6',1,'dispenso::CpuSet']]],
+  ['latch_4',['Latch',['../classdispenso_1_1_latch.html',1,'dispenso::Latch'],['../classdispenso_1_1_latch.html#a5c14c0b15d56854d2a888cd93e2aca7c',1,'dispenso::Latch::Latch()']]],
+  ['latch_2eh_5',['latch.h',['../latch_8h.html',1,'']]],
+  ['lock_6',['lock',['../classdispenso_1_1_distributed_r_w_lock.html#af754b2902ef36d6f7c067fdc1b3750dd',1,'dispenso::DistributedRWLock']]],
+  ['lock_5fshared_7',['lock_shared',['../classdispenso_1_1_distributed_r_w_lock.html#a48c8397d2a12c055fd70ac4447222660',1,'dispenso::DistributedRWLock']]],
+  ['log2_8',['log2',['../util_8h.html#af136448e8dfb75d4ffa0a89ef5ae686f',1,'dispenso']]],
+  ['log2const_9',['log2const',['../util_8h.html#af014fb9ca7d4021c6cca0e7fa545dafd',1,'dispenso']]],
+  ['loops_10',['Parallel Loops',['../group__group__parallel.html',1,'']]]
 ];

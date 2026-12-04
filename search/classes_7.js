@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['latch_0',['Latch',['../classdispenso_1_1_latch.html',1,'dispenso']]]
+  ['jobregionexecutor_0',['JobRegionExecutor',['../classdispenso_1_1_job_region_executor.html',1,'dispenso']]]
 ];

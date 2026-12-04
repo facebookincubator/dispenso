@@ -22,6 +22,7 @@ var annotated_dup =
       [ "Future< void >", "classdispenso_1_1_future_3_01void_01_4.html", "classdispenso_1_1_future_3_01void_01_4" ],
       [ "GraphT", "classdispenso_1_1_graph_t.html", "classdispenso_1_1_graph_t" ],
       [ "ImmediateInvoker", "classdispenso_1_1_immediate_invoker.html", "classdispenso_1_1_immediate_invoker" ],
+      [ "JobRegionExecutor", "classdispenso_1_1_job_region_executor.html", null ],
       [ "Latch", "classdispenso_1_1_latch.html", "classdispenso_1_1_latch" ],
       [ "MpmcRingBuffer", "classdispenso_1_1_mpmc_ring_buffer.html", "classdispenso_1_1_mpmc_ring_buffer" ],
       [ "NewThreadInvoker", "classdispenso_1_1_new_thread_invoker.html", "classdispenso_1_1_new_thread_invoker" ],
