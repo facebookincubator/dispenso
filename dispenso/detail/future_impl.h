@@ -213,7 +213,7 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     allowInline_ = allow;
   }
 
-  void setTaskSetCounter(std::atomic<ssize_t>* tsc) {
+  void setTaskSetCounter(std::atomic<TaskCount>* tsc) {
     taskSetCounter_ = tsc;
   }
 
@@ -372,7 +372,7 @@ class FutureImplBase : private FutureImplResultMember<Result> {
 
   CompletionEventImpl status_{kNotStarted};
   std::atomic<uint32_t> refCount_{2};
-  std::atomic<ssize_t>* taskSetCounter_{nullptr};
+  std::atomic<TaskCount>* taskSetCounter_{nullptr};
 
   std::atomic<ThenChain*> thenChain_{nullptr};
 
@@ -447,7 +447,7 @@ class FutureImplAlloc : public FutureImplBase<Result> {
 
 template <typename Result, typename F>
 inline FutureImplBase<Result>*
-createFutureImpl(F&& f, bool allowInline, std::atomic<ssize_t>* taskSetCounter) {
+createFutureImpl(F&& f, bool allowInline, std::atomic<TaskCount>* taskSetCounter) {
   using FNoRef = typename std::remove_reference<F>::type;
   constexpr size_t kImplSize =
       static_cast<size_t>(nextPow2(sizeof(FutureImplSmall<16, FNoRef, Result>)));

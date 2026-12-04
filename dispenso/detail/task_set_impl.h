@@ -99,14 +99,30 @@ class ParentTaskSetScope {
 // pushed (and the doneSeen hint beside it) and finishing threads write completed, so neither
 // side's writes invalidate the lines the other writes. (On x86 the adjacent-line prefetcher moves
 // 64-byte lines in 128-byte pairs, so kCacheLineSize apart is not enough.)
+//
+// The counts only grow (a set that lives long and runs many tasks keeps counting), so they are
+// unsigned and wrap: on 32-bit targets after 2^32 tasks, about 7 minutes at 10 million tasks a
+// second. Only differences are used (outstanding work = pushed - done, in unsigned arithmetic,
+// then converted to ssize_t), and those stay exact across a wrap as long as fewer than 2^31 tasks
+// are outstanding at once. Never compare the raw counts with < or >: after pushed wraps and
+// before done does, pushed is numerically smaller than done although tasks are outstanding.
+// Equality and differences are what matter, and pushed - done is 0 exactly when every pushed task
+// has finished.
+using TaskCount = size_t;
 struct DISPENSO_INTERFERENCE_ALIGNED TaskSetCounters {
-  std::atomic<ssize_t> pushed{0};
-  mutable std::atomic<ssize_t> doneSeen{0};
+  std::atomic<TaskCount> pushed{0};
+  mutable std::atomic<TaskCount> doneSeen{0};
   // A TaskSet's tasks finished on its owner's thread, counted by the owner
   // alone with plain stores; only tasks other threads finish take a read-modify-write (completed).
-  std::atomic<ssize_t> ownDone{0};
-  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> completed{0};
+  std::atomic<TaskCount> ownDone{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<TaskCount> completed{0};
 };
+
+// pushed - done as a signed count of outstanding tasks (see TaskSetCounters): exact across a
+// wrap, and negative when a stale pushed is read against a newer done.
+inline ssize_t countDifference(TaskCount pushed, TaskCount done) {
+  return static_cast<ssize_t>(pushed - done);
+}
 
 // Counters in an isolation block of their own (see isolated_memory.h), for a ConcurrentTaskSet,
 // from a small cache. Every thread scheduling through the set writes them, and the L2 streamer
@@ -228,14 +244,16 @@ class TaskSetBase {
   // Counts n more tasks scheduled through this set. kSingleProducer: at most one thread schedules
   // through the set at a time (TaskSet), so no read-modify-write is needed; ConcurrentTaskSet
   // passes false.
+  // A negative n uncounts tasks; the unsigned count wraps back (see detail::TaskSetCounters).
   template <bool kSingleProducer>
   void notePushed(ssize_t n) {
+    const auto delta = static_cast<detail::TaskCount>(n);
     if (kSingleProducer) {
       // One producer at a time (TaskSet): no read-modify-write needed.
       counters_->pushed.store(
-          counters_->pushed.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+          counters_->pushed.load(std::memory_order_relaxed) + delta, std::memory_order_relaxed);
     } else {
-      counters_->pushed.fetch_add(n, std::memory_order_relaxed);
+      counters_->pushed.fetch_add(delta, std::memory_order_relaxed);
     }
   }
 
@@ -266,7 +284,7 @@ class TaskSetBase {
   }
 
   // The completion count; futures scheduled through the set count their completion on it too.
-  std::atomic<ssize_t>& completionCounter() {
+  std::atomic<detail::TaskCount>& completionCounter() {
     return counters_->completed;
   }
 
@@ -275,9 +293,9 @@ class TaskSetBase {
   // task pushed so far has finished, even with concurrent producers; the acquire makes the
   // finished tasks' effects visible. Waiters poll this, so it writes nothing.
   ssize_t outstanding() const {
-    ssize_t done = counters_->completed.load(std::memory_order_acquire) +
+    const detail::TaskCount done = counters_->completed.load(std::memory_order_acquire) +
         counters_->ownDone.load(std::memory_order_acquire);
-    return counters_->pushed.load(std::memory_order_acquire) - done;
+    return detail::countDifference(counters_->pushed.load(std::memory_order_acquire), done);
   }
 
   // Counts one of this set's tasks as finished on its owner's thread (see
@@ -290,21 +308,31 @@ class TaskSetBase {
   // outstanding() for producers deciding whether to run inline: also remembers the completions
   // read in doneSeen (when they moved) for outstandingAtMost().
   ssize_t refreshOutstanding() const {
-    ssize_t done = counters_->completed.load(std::memory_order_acquire) +
+    const detail::TaskCount done = counters_->completed.load(std::memory_order_acquire) +
         counters_->ownDone.load(std::memory_order_acquire);
-    // Completions only grow, so a stale (smaller) value stored by a racing producer is still a
-    // lower bound.
+    // Completions only grow, so a stale (earlier) value stored by a racing producer is still a
+    // lower bound, in the modular sense: pushed minus it is at least the true outstanding count.
     if (counters_->doneSeen.load(std::memory_order_relaxed) != done) {
       counters_->doneSeen.store(done, std::memory_order_relaxed);
     }
-    return counters_->pushed.load(std::memory_order_acquire) - done;
+    return detail::countDifference(counters_->pushed.load(std::memory_order_acquire), done);
   }
 
   // An upper bound on outstanding() that reads only the line producers write: pushes minus the
   // completions last read. It never reads the line that finishing threads write.
   ssize_t outstandingAtMost() const {
-    return counters_->pushed.load(std::memory_order_relaxed) -
-        counters_->doneSeen.load(std::memory_order_relaxed);
+    return detail::countDifference(
+        counters_->pushed.load(std::memory_order_relaxed),
+        counters_->doneSeen.load(std::memory_order_relaxed));
+  }
+
+  // Test hook: starts every count of a set with nothing scheduled at start, so a test can cross
+  // the wrap of the counts quickly (see detail::TaskSetCounters).
+  void startCountsAtForTesting(detail::TaskCount start) {
+    counters_->pushed.store(start, std::memory_order_relaxed);
+    counters_->doneSeen.store(start, std::memory_order_relaxed);
+    counters_->ownDone.store(0, std::memory_order_relaxed);
+    counters_->completed.store(start, std::memory_order_release);
   }
 
   // Whether more than limit tasks are outstanding. Reads the completion line only when the cheap
