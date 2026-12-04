@@ -38,6 +38,17 @@ if(DISPENSO_PORTABLE_NOTIFIERS)
   target_compile_definitions(dispenso PUBLIC DISPENSO_PORTABLE_NOTIFIERS)
 endif()
 
+if(DISPENSO_NO_REGION_ISOLATION)
+  # Changes the layout of types in the headers: consumers must agree.
+  target_compile_definitions(dispenso PUBLIC DISPENSO_NO_REGION_ISOLATION)
+endif()
+
+if(NOT DISPENSO_ISOLATION_CACHE_BYTES STREQUAL "")
+  # Only the library's own allocator reads it.
+  target_compile_definitions(dispenso PRIVATE
+    DISPENSO_ISOLATION_CACHE_BYTES=${DISPENSO_ISOLATION_CACHE_BYTES})
+endif()
+
 if(NOT DISPENSO_ASYMMETRIC_FENCE)
   # Only the library's own sources test it (asymmetric_fence.cpp); headers ask the library.
   target_compile_definitions(dispenso PRIVATE DISPENSO_NO_ASYMMETRIC_FENCE)

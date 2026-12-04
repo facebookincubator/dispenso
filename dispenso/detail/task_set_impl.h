@@ -119,10 +119,11 @@ struct alignas(kDestructiveInterferenceSize) TaskSetCounters {
   alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> completed{0};
 };
 
-// Counters on a page of their own, for a ConcurrentTaskSet, from a small cache. Every thread
-// scheduling through the set writes them, and the L2 streamer prefetches within a 4K page: on the
-// set's own page they would drag the lines schedule() reads (the pool, the cancel flag) into every
-// writer's cache. (A TaskSet has one producer at a time and keeps its counters inline.)
+// Counters in an isolation block of their own (see isolated_memory.h), for a ConcurrentTaskSet,
+// from a small cache. Every thread scheduling through the set writes them, and the L2 streamer
+// prefetches within a 4K block: in the set's own block they would drag the lines schedule() reads
+// (the pool, the cancel flag) into every writer's cache. (A TaskSet has one producer at a time and
+// keeps its counters inline, as does every set under DISPENSO_NO_REGION_ISOLATION.)
 DISPENSO_DLL_ACCESS TaskSetCounters* acquireTaskSetCounters();
 DISPENSO_DLL_ACCESS void releaseTaskSetCounters(TaskSetCounters* counters);
 } // namespace detail
@@ -141,15 +142,25 @@ class TaskSetBase {
   TaskSetBase& operator=(TaskSetBase&& other) = delete;
 
  protected:
-  // countersOnOwnPage: keep the counters on a page of their own (see acquireTaskSetCounters).
+#if defined(DISPENSO_NO_REGION_ISOLATION)
+  static constexpr bool kIsolateCounters = false;
+#else
+  static constexpr bool kIsolateCounters = true;
+#endif // DISPENSO_NO_REGION_ISOLATION
+  // countersOnOwnPage: keep the counters in an isolation block of their own (see
+  // acquireTaskSetCounters), unless DISPENSO_NO_REGION_ISOLATION is defined.
   TaskSetBase(
       ThreadPool& p,
       ParentCascadeCancel registerForParentCancel,
       ssize_t stealingLoadMultiplier,
-      bool countersOnOwnPage)
-      : counters_(countersOnOwnPage ? detail::acquireTaskSetCounters() : &inlineCounters_),
+      bool countersOnOwnPage,
+      TaskCost cost = TaskCost::kHeavy)
+      : counters_(
+            countersOnOwnPage && kIsolateCounters ? detail::acquireTaskSetCounters()
+                                                  : &inlineCounters_),
         pool_(p),
-        taskSetLoadFactor_(stealingLoadMultiplier * p.numThreads()) {
+        taskSetLoadFactor_(stealingLoadMultiplier * p.numThreads()),
+        cost_(cost) {
 #if defined DISPENSO_DEBUG
     assert(stealingLoadMultiplier > 0);
     pool_.outstandingTaskSets_.fetch_add(1, std::memory_order_acquire);
@@ -615,14 +626,19 @@ class TaskSetBase {
     }
   }
 
-  // Tasks scheduled through this set and tasks finished (outstanding() is the difference): inline
-  // for a TaskSet, on a page of their own for a ConcurrentTaskSet (see acquireTaskSetCounters).
-  detail::TaskSetCounters inlineCounters_;
-  // Read by every schedule, like the rest of this line.
+  // What every schedule and every running task reads, on one line. Pool threads read these on the
+  // caller's object, which often shares a page with data the caller's threads write. Spread over
+  // three lines 256 bytes apart, they made tree_benchmark's ConcurrentTaskSet tree up to 11x slower
+  // when its allocator's shared counter sat on the set's 4K page (2.4-13 ms by stack offset); on
+  // one line the tree runs at 2.1-2.6 ms wherever the counter is.
   alignas(kDestructiveInterferenceSize) detail::TaskSetCounters* const counters_;
   ThreadPool& pool_;
-  alignas(kDestructiveInterferenceSize) std::atomic<bool> canceled_{false};
   const ssize_t taskSetLoadFactor_;
+  // A ConcurrentTaskSet's work-stealing job (see ConcurrentTaskSet::wsJob); unused by a TaskSet.
+  std::atomic<detail::WsJob*> ws_{nullptr};
+  std::atomic<bool> canceled_{false};
+  // A ConcurrentTaskSet's cost hint; unused by a TaskSet.
+  const TaskCost cost_;
   // Always present to ensure stable ABI layout regardless of __cpp_exceptions.
   enum ExceptionState { kUnset, kSetting, kSet };
   std::atomic<ExceptionState> guardException_{kUnset};
@@ -638,6 +654,11 @@ class TaskSetBase {
   // prev_ and next_ are links in our *parent's* intrusive linked list.
   TaskSetBase* prev_{nullptr};
   TaskSetBase* next_{nullptr};
+
+  // Tasks scheduled through this set and tasks finished (outstanding() is the difference): inline
+  // for a TaskSet, in an isolation block of their own for a ConcurrentTaskSet (see
+  // acquireTaskSetCounters).
+  detail::TaskSetCounters inlineCounters_;
 
   friend struct detail::ForkJoinAccess;
 };

@@ -8,19 +8,19 @@
 // A central cache of job descriptor blocks. Not a public header.
 //
 // Fork-join jobs that keep state every participant touches (a job region's deques, kAdaptive's
-// stripes) keep it in blocks of whole pages of their own (allocPages), so nothing a caller keeps
-// nearby shares a page with lines every participant polls. Blocks are claimed and returned here,
-// so a job of a steady size reuses a block that is already laid out instead of mapping and
-// initializing one.
+// stripes) keep it in runs of isolation blocks of their own (allocIsolated), so nothing a caller
+// keeps nearby shares a 4K block with lines every participant polls. Blocks are claimed and
+// returned here, so a job of a steady size reuses a block that is already laid out instead of
+// mapping and initializing one.
 //
 // For each kind of descriptor the cache is one cache line of kSlotsPerKind words. A word is empty
-// (0) or holds a cached block: its address, which is page aligned, with its capacity class in the
-// low bits. Capacities round up to a quarter octave of pages (at most 25% over), so a class fits in
-// 8 bits for any size and page size. Acquire scans the kind's words for its class and claims one
-// with a compare-and-swap to 0; release stores the block into an empty word with a
-// compare-and-swap, or frees it when every word is taken. Nothing is read through a cached address
-// before it is claimed, so a block another thread claims, uses and frees meanwhile is never touched
-// (no ABA, no locks). Kept in the library (one cache per process, across DLLs).
+// (0) or holds a cached block: its address, which is aligned to an isolation block, with its
+// capacity class in the low bits. Capacities round up to a quarter octave of isolation blocks (at
+// most 25% over), so a class fits in 8 bits for any size. Acquire scans the kind's words for its
+// class and claims one with a compare-and-swap to 0; release stores the block into an empty word
+// with a compare-and-swap, or frees it when every word is taken. Nothing is read through a cached
+// address before it is claimed, so a block another thread claims, uses and frees meanwhile is never
+// touched (no ABA, no locks). Kept in the library (one cache per process, across DLLs).
 
 #pragma once
 
