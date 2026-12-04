@@ -37,9 +37,13 @@ RunningTimedTask*& runningTimedTasks() {
 namespace {
 // The scheduler thread's priority: prio, but kNormal a little above the process's normal threads
 // where the OS allows it without privilege (see raiseTimerThreadPriority), and kHigh where the OS
-// refuses kRealtime.
-bool applySchedulerPriority(ThreadPriority prio) {
-  if (!detail::setThreadPriority(prio) &&
+// refuses kRealtime. kNormal on a thread that still has the priority it was created with sets
+// nothing first: the thread already runs as the process's threads do, and setting it outright
+// would override how the process was started (Linux: a process run under `nice -n 10` could not
+// return the thread to nice 0 without privilege, so the default scheduler failed and said so, or
+// with privilege made it less nice than the rest of the process).
+bool applySchedulerPriority(ThreadPriority prio, bool inherited) {
+  if (!(prio == ThreadPriority::kNormal && inherited) && !detail::setThreadPriority(prio) &&
       (prio != ThreadPriority::kRealtime || !detail::setThreadPriority(ThreadPriority::kHigh))) {
     return false;
   }
@@ -163,6 +167,8 @@ void TimedTaskScheduler::timeQueueRunLoop() {
   // retried on every pass.
   bool priorityApplied = false;
   ThreadPriority appliedPriority = ThreadPriority::kNormal;
+  // Whether the thread still has the priority it was created with (nothing but kNormal applied).
+  bool inherited = true;
 
   while (true) {
     {
@@ -170,9 +176,10 @@ void TimedTaskScheduler::timeQueueRunLoop() {
       if (!priorityApplied || priority_ != appliedPriority) {
         priorityApplied = true;
         appliedPriority = priority_;
-        if (!applySchedulerPriority(appliedPriority)) {
+        if (!applySchedulerPriority(appliedPriority, inherited)) {
           std::cerr << "Couldn't set thread priority" << std::endl;
         }
+        inherited = inherited && appliedPriority == ThreadPriority::kNormal;
       }
 
       if (!running_) {
