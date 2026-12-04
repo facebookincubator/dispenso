@@ -231,6 +231,101 @@ TEST(ParallelInvokeWaitTest, NestedCallOnAnotherPoolRunsThere) {
   EXPECT_EQ(strays.load(), 0);
 }
 
+namespace {
+// Runs body as the inline functor of a call on a one-thread pool whose thread is busy, so work
+// that leaked into that call's job would still be queued when body returns.
+template <typename F>
+void inBusyOuterCall(F&& body) {
+  dispenso::ThreadPool outer(1);
+  std::atomic<bool> ready(false);
+  std::atomic<bool> release(false);
+  struct Release {
+    std::atomic<bool>& flag;
+    ~Release() {
+      flag.store(true, std::memory_order_release);
+    }
+  } releaseOnExit{release};
+  outer.schedule(
+      [&]() {
+        ready.store(true, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+      },
+      dispenso::ForceQueuingTag());
+  while (!ready.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  dispenso::parallel_invoke(outer, []() {}, [&]() { body(); });
+}
+
+// Holds every fork-join job slot of pool (a call on it then has to run serially) until released.
+class SlotHolders {
+ public:
+  explicit SlotHolders(dispenso::ThreadPool& pool) {
+    for (size_t i = 0; i < kHolders; ++i) {
+      threads_.emplace_back([this, &pool]() {
+        // The region keeps its job slot while its inline (last) functor runs.
+        dispenso::parallel_invoke(
+            pool,
+            []() {},
+            [this]() {
+              held_.fetch_add(1, std::memory_order_acq_rel);
+              hold();
+            });
+      });
+    }
+    while (held_.load(std::memory_order_acquire) < static_cast<int>(kHolders)) {
+      std::this_thread::yield();
+    }
+  }
+  ~SlotHolders() {
+    release_.store(true, std::memory_order_release);
+    for (auto& t : threads_) {
+      t.join();
+    }
+  }
+
+ private:
+  // At least as many as a pool has job slots (8 today); more only queue on the pool.
+  static constexpr size_t kHolders = 8;
+  void hold() {
+    while (!release_.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  }
+  std::atomic<int> held_{0};
+  std::atomic<bool> release_{false};
+  std::vector<std::thread> threads_;
+};
+} // namespace
+
+// A call that runs serially inside a call on another pool (a pool without threads) still returns
+// only after its functors have run.
+TEST(ParallelInvokeWaitTest, NestedCallOnZeroThreadPoolWaitsForItsFunctors) {
+  dispenso::ThreadPool zero(0);
+  std::atomic<bool> ran(false);
+  bool sawRan = false;
+  inBusyOuterCall([&]() {
+    dispenso::parallel_invoke(zero, [&]() { ran.store(true); }, []() {});
+    sawRan = ran.load();
+  });
+  EXPECT_TRUE(sawRan);
+}
+
+// The same when the nested call's pool has no free job slot.
+TEST(ParallelInvokeWaitTest, NestedCallWithoutFreeJobSlotWaitsForItsFunctors) {
+  dispenso::ThreadPool busy(1);
+  SlotHolders holders(busy);
+  std::atomic<bool> ran(false);
+  bool sawRan = false;
+  inBusyOuterCall([&]() {
+    dispenso::parallel_invoke(busy, [&]() { ran.store(true); }, []() {});
+    sawRan = ran.load();
+  });
+  EXPECT_TRUE(sawRan);
+}
+
 #if defined(__cpp_exceptions)
 TEST(ParallelInvokeWaitTest, ExceptionPropagatesAfterAllFinish) {
   std::atomic<int> ran(0);
@@ -265,6 +360,33 @@ TEST(ParallelInvokeWaitTest, NestedInlineThrowWaitsForSpawns) {
             []() {}),
         std::runtime_error);
   }
+}
+
+// A serial call (a pool without threads) runs every functor before rethrowing, and the nested
+// call, not the outer one, rethrows.
+TEST(ParallelInvokeWaitTest, SerialCallRunsAllFunctorsThenRethrows) {
+  dispenso::ThreadPool zero(0);
+  std::atomic<int> ran(0);
+  EXPECT_THROW(
+      dispenso::parallel_invoke(
+          zero,
+          []() { throw std::runtime_error("first"); },
+          [&ran]() { ran.fetch_add(1); },
+          [&ran]() { ran.fetch_add(1); }),
+      std::runtime_error);
+  EXPECT_EQ(ran.load(), 2);
+
+  bool caughtNested = false;
+  ran.store(0);
+  inBusyOuterCall([&]() {
+    try {
+      dispenso::parallel_invoke(
+          zero, []() { throw std::runtime_error("inner"); }, [&ran]() { ran.fetch_add(1); });
+    } catch (const std::runtime_error&) {
+      caughtNested = ran.load() == 1;
+    }
+  });
+  EXPECT_TRUE(caughtNested);
 }
 #endif // __cpp_exceptions
 

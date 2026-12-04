@@ -145,7 +145,13 @@ struct InterceptionInvoker {
 // Waits for a when_any winner. The inputs' .then callbacks race to claim the winner and signal
 // done; get() on the result waits for that rather than for any one input, so it returns as soon as
 // the first input finishes. If no input has started after a short grace (every pool thread is busy,
-// perhaps waiting like us), it runs an unstarted input itself so the wait cannot strand.
+// perhaps waiting like us), it runs an unstarted input itself so the wait cannot strand. A started
+// input need not finish while we wait if the waiting thread is the one running it, as in
+// when_any(A, B) waited on inside A, and an unstarted one may be queued behind the waiting thread,
+// as on a one-thread pool whose thread waits: a waiter on a pool thread, or running a future, gives
+// started inputs a longer grace, then does the same. Otherwise (a thread outside every pool) it
+// waits for a started input without a limit (a timed wait costs about 20 us more per call on
+// macOS). Once every input has started it always waits without a limit.
 struct WhenAnyWaiter {
   std::atomic<size_t> winner{SIZE_MAX};
   CompletionEventImpl done{0};
@@ -160,30 +166,46 @@ struct WhenAnyWaiter {
     return false;
   }
 
+  // runOneUnstarted runs one input that has not started, if any, and returns whether it found one.
   template <typename AnyStarted, typename RunOneUnstarted>
   size_t await(AnyStarted anyStarted, RunOneUnstarted runOneUnstarted) {
     constexpr std::chrono::microseconds kGrace{50};
+    constexpr std::chrono::milliseconds kStartedGrace{1};
     while (true) {
       size_t w = winner.load(std::memory_order_acquire);
       if (w != SIZE_MAX) {
         return w;
       }
       if (anyStarted()) {
-        // A started input will finish and claim (if nothing beats it).
-        done.wait(1);
-        continue;
-      }
-      auto deadline = std::chrono::steady_clock::now() + kGrace;
-      bool started = false;
-      while (std::chrono::steady_clock::now() < deadline) {
-        if (winner.load(std::memory_order_acquire) != SIZE_MAX || anyStarted()) {
-          started = true;
-          break;
+        // A started input will finish and claim (if nothing beats it), unless this thread is the
+        // one running it. This wait runs as the result future's function, which counts as one
+        // running future; more means the waiter is inside another future, perhaps an input. A
+        // pool thread may also hold up an unstarted input queued on its pool.
+        const PerThreadInfo& self = PerPoolPerThreadInfo::current();
+        if (self.pool == nullptr && self.runningFutures <= 1) {
+          done.wait(1);
+          continue;
         }
-        cpuRelax();
+        if (done.waitFor(1, kStartedGrace)) {
+          continue;
+        }
+      } else {
+        auto deadline = std::chrono::steady_clock::now() + kGrace;
+        bool started = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+          if (winner.load(std::memory_order_acquire) != SIZE_MAX || anyStarted()) {
+            started = true;
+            break;
+          }
+          cpuRelax();
+        }
+        if (started) {
+          continue;
+        }
       }
-      if (!started) {
-        runOneUnstarted();
+      if (!runOneUnstarted()) {
+        // Every input has started: one of them will claim.
+        done.wait(1);
       }
     }
   }
@@ -308,14 +330,17 @@ auto whenAnyTuple(Invoker& invoker, Futures&&... futures) -> Future<size_t> {
           return any;
         },
         [&shared]() {
-          forEach(shared->tuple, [](auto& future) {
+          bool found = false;
+          forEach(shared->tuple, [&found](auto& future) {
             auto* impl = FutureAccess::impl(future);
             if (impl->notStarted()) {
+              found = true;
               impl->tryRunInline();
               return false;
             }
             return true;
           });
+          return found;
         });
   };
 
@@ -370,9 +395,10 @@ Future<size_t> whenAnyIterators(Invoker& invoker, InputIt first, InputIt last) {
             auto* impl = FutureAccess::impl(f);
             if (impl->notStarted()) {
               impl->tryRunInline();
-              return;
+              return true;
             }
           }
+          return false;
         });
   };
 

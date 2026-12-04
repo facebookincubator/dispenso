@@ -27,7 +27,7 @@
    "openmp_spec_date": "202011",
    "folly": "2026.10.26.00"
   },
-  "run_notes": "summing_for was rerun after its dispenso line switched to kAdaptive and merged in; the other suites are from one run of the same library. mandelbrot and overlap were rerun after their thread and launcher counts moved to the standard list, and merged in. overlap's region rows now use the waiting dispenso::parallel_invoke, as the TBB rows use tbb::parallel_invoke; overlap was rerun and merged in."
+  "run_notes": "summing_for was rerun after its dispenso line switched to kAdaptive and merged in; the other suites are from one run of the same library. mandelbrot and overlap were rerun after their thread and launcher counts moved to the standard list, and merged in. overlap's region rows now use the waiting dispenso::parallel_invoke, as the TBB rows use tbb::parallel_invoke; overlap was rerun and merged in. After these runs, fixes from a code review of the 1.7 stack were checked against the measured library on this machine (an A/B of selected cases, 2 rounds): dispenso's rows came out 0.98x overall with TBB unchanged and nested_pool 0.71x; a when_any slowdown the check found (speculative search over 16 candidates, 24%) was fixed before release and re-measured even. The numbers here are from before those fixes."
  },
  "provenance": {
   "argv": [

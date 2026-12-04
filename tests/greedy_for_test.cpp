@@ -9,6 +9,7 @@
 #include <list>
 #include <vector>
 
+#include <dispenso/for_each.h>
 #include <dispenso/parallel_for.h>
 
 #include <gtest/gtest.h>
@@ -484,4 +485,167 @@ TEST(GreedyFor, ExplicitChunkBodyCopiesAreNotShared) {
     }
   }
   EXPECT_EQ(total.load(), 50 * ((1000 + 6) / 7));
+}
+
+namespace {
+// A body whose copy constructor counts copies through its source, as some do: correct only if no
+// two copies are made at once (copies were all made on the submitting thread before fork-join
+// jobs). Counts copies that overlap another.
+struct CopyCountingBody {
+  struct Counts {
+    std::atomic<bool> copying{false};
+    std::atomic<int> overlaps{0};
+    int copies = 0; // not atomic: copies must not race
+  };
+  explicit CopyCountingBody(Counts& c) : counts(&c) {}
+  CopyCountingBody(const CopyCountingBody& o) : counts(o.counts) {
+    if (counts->copying.exchange(true)) {
+      counts->overlaps.fetch_add(1);
+    }
+    ++counts->copies;
+    for (int i = 0; i < 200; ++i) {
+      std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+    counts->copying.store(false);
+  }
+  template <typename T>
+  void operator()(T&&) const {}
+  Counts* counts;
+};
+} // namespace
+
+TEST(GreedyFor, StaticBodyCopiesDoNotOverlap) {
+  dispenso::ThreadPool pool(8);
+  CopyCountingBody::Counts counts;
+  CopyCountingBody body(counts);
+  dispenso::ParForOptions options;
+  options.defaultChunking = dispenso::ParForChunking::kStatic;
+  for (int rep = 0; rep < 50; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(tasks, 0, 1000, body, options);
+  }
+  EXPECT_GT(counts.copies, 0);
+  EXPECT_EQ(counts.overlaps.load(), 0);
+}
+
+namespace {
+struct CopyCountingChunkBody : CopyCountingBody {
+  using CopyCountingBody::CopyCountingBody;
+  void operator()(size_t, size_t) const {}
+};
+} // namespace
+
+TEST(GreedyFor, ExplicitChunkBodyCopiesDoNotOverlap) {
+  dispenso::ThreadPool pool(8);
+  CopyCountingBody::Counts counts;
+  CopyCountingChunkBody body(counts);
+  for (int rep = 0; rep < 50; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(
+        tasks, dispenso::makeChunkedRange(size_t{0}, size_t{100000}, size_t{100}), body);
+  }
+  EXPECT_GT(counts.copies, 0);
+  EXPECT_EQ(counts.overlaps.load(), 0);
+}
+
+namespace {
+// A body whose copies made from the outer loop's body run a loop of their own, on another pool,
+// with a body of the same type: per index (kChunk false, a static loop) or per chunk (an
+// explicit-chunk loop).
+// The call operator: per index or per chunk.
+template <bool kChunk>
+struct LoopCall {
+  void operator()(size_t) const {}
+};
+template <>
+struct LoopCall<true> {
+  void operator()(size_t, size_t) const {}
+};
+
+template <bool kChunk>
+struct LoopInCopyBody : LoopCall<kChunk> {
+  LoopInCopyBody(dispenso::ThreadPool& p, bool n) : other(&p), nest(n) {}
+  LoopInCopyBody(const LoopInCopyBody& o) : LoopCall<kChunk>(), other(o.other), nest(false) {
+    if (o.nest) {
+      runLoop(*other, LoopInCopyBody(*other, false), 6400);
+    }
+  }
+  static void runLoop(dispenso::ThreadPool& pool, const LoopInCopyBody& body, size_t n) {
+    dispenso::TaskSet tasks(pool);
+    run(tasks, body, n, std::integral_constant<bool, kChunk>());
+  }
+  static void run(dispenso::TaskSet& tasks, const LoopInCopyBody& body, size_t n, std::true_type) {
+    dispenso::parallel_for(tasks, dispenso::makeChunkedRange(size_t{0}, n, size_t{100}), body);
+  }
+  static void run(dispenso::TaskSet& tasks, const LoopInCopyBody& body, size_t n, std::false_type) {
+    dispenso::ParForOptions options;
+    options.defaultChunking = dispenso::ParForChunking::kStatic;
+    dispenso::parallel_for(tasks, size_t{0}, n, body, options);
+  }
+  dispenso::ThreadPool* other;
+  bool nest;
+};
+
+template <bool kChunk>
+void bodyCopyMayRunALoop() {
+  dispenso::ThreadPool pool(4);
+  dispenso::ThreadPool other(4);
+  for (int rep = 0; rep < 20; ++rep) {
+    LoopInCopyBody<kChunk>::runLoop(pool, LoopInCopyBody<kChunk>(other, true), 100000);
+  }
+}
+} // namespace
+
+TEST(GreedyFor, StaticBodyCopyMayRunALoop) {
+  bodyCopyMayRunALoop<false>();
+}
+TEST(GreedyFor, ExplicitChunkBodyCopyMayRunALoop) {
+  bodyCopyMayRunALoop<true>();
+}
+
+namespace {
+// A type with a task set's public interface that wraps one: the loops accept these too.
+struct TaskSetAdapter {
+  dispenso::TaskSet& set;
+  dispenso::ThreadPool& pool() {
+    return set.pool();
+  }
+  dispenso::ssize_t numPoolThreads() {
+    return set.numPoolThreads();
+  }
+  template <typename... Args>
+  void scheduleBulk(Args&&... args) {
+    set.scheduleBulk(std::forward<Args>(args)...);
+  }
+  bool wait() {
+    return set.wait();
+  }
+};
+} // namespace
+
+TEST(GreedyFor, TaskSetAdapter) {
+  dispenso::ThreadPool pool(4);
+  dispenso::TaskSet set(pool);
+  TaskSetAdapter adapter{set};
+  for (auto chunking : {dispenso::ParForChunking::kStatic, dispenso::ParForChunking::kAdaptive}) {
+    std::vector<int> v(10000, 0);
+    dispenso::ParForOptions options;
+    options.defaultChunking = chunking;
+    dispenso::parallel_for(
+        adapter,
+        0,
+        static_cast<int>(v.size()),
+        [&v](int i) { ++v[static_cast<size_t>(i)]; },
+        options);
+    dispenso::parallel_for(
+        adapter, dispenso::makeChunkedRange(0, static_cast<int>(v.size()), 64), [&v](int b, int e) {
+          for (int i = b; i < e; ++i) {
+            ++v[static_cast<size_t>(i)];
+          }
+        });
+    dispenso::for_each_n(adapter, v.begin(), v.size(), [](int& x) { ++x; });
+    for (int x : v) {
+      ASSERT_EQ(x, 3);
+    }
+  }
 }

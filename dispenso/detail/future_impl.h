@@ -233,7 +233,19 @@ class FutureImplBase : private FutureImplResultMember<Result> {
   bool run(int s) {
     while (s == kNotStarted) {
       if (status_.intrusiveStatus().compare_exchange_weak(s, kRunning, std::memory_order_acq_rel)) {
-        runFunc();
+        {
+          // Counts this future as running on this thread while its function runs.
+          struct Running {
+            int32_t& n;
+            explicit Running(int32_t& c) : n(c) {
+              ++n;
+            }
+            ~Running() {
+              --n;
+            }
+          } running(PerPoolPerThreadInfo::current().runningFutures);
+          runFunc();
+        }
         status_.notify(kReady);
         if (taskSetCounter_) {
           //  If we want TaskSet::wait to imply Future::is_ready(),

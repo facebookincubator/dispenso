@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -1093,3 +1094,87 @@ TEST(ThreadPool, ThreadsStayWithinTheProcessAffinity) {
   EXPECT_EQ(outside.load(), 0);
 }
 #endif // __linux__
+
+#if defined(__cpp_exceptions)
+// A generator that throws in the middle of a chunk of the pool's queue (chunks of 24 on 16
+// threads): the tasks made before the throw run, none leaks, and the pool keeps working.
+TEST(ThreadPool, BulkGeneratorThrowsMidChunk) {
+  auto alive = std::make_shared<int>(0);
+  std::atomic<size_t> made(0);
+  std::atomic<size_t> ran(0);
+  {
+    dispenso::ThreadPool pool(16);
+    for (size_t throwAt = 1; throwAt < 24; ++throwAt) {
+      EXPECT_THROW(
+          pool.scheduleBulk(
+              24,
+              [&](size_t i) {
+                if (i == throwAt) {
+                  throw std::runtime_error("generator");
+                }
+                made.fetch_add(1);
+                return [&ran, alive]() { ran.fetch_add(1); };
+              }),
+          std::runtime_error);
+      std::atomic<size_t> after(0);
+      pool.scheduleBulk(50, [&](size_t) { return [&after]() { after.fetch_add(1); }; });
+      while (after.load() < 50) {
+        std::this_thread::yield();
+      }
+    }
+  }
+  EXPECT_EQ(ran.load(), made.load());
+  EXPECT_EQ(alive.use_count(), 1);
+}
+#endif // __cpp_exceptions
+
+// A bulk schedule to the central queue wakes threads that are asleep, wherever they are. With the
+// first half of a 16-thread pool busy and the second half asleep, a bulk of more tasks than the
+// direct-wake threshold used to target the busy, low-index threads and leave the sleepers asleep
+// until the wait's backstop (here 10 s) timed out.
+TEST(ThreadPool, BulkWakeReachesSleepersBehindBusyThreads) {
+  using namespace std::chrono_literals;
+  dispenso::ThreadPool pool(16);
+  pool.setSignalingWake(true, 10s);
+  std::atomic<int> started(0);
+  std::atomic<int> exited(0);
+  std::atomic<bool> releaseSecond(false);
+  std::atomic<bool> releaseAll(false);
+  // Occupy every thread once, then let the second half go idle and fall asleep.
+  pool.scheduleBulk(16, [&](size_t) {
+    return [&]() {
+      const int32_t ring = dispenso::detail::PerPoolPerThreadInfo::ringIndex(&pool);
+      started.fetch_add(1);
+      while (!(ring >= 8 ? releaseSecond.load() : releaseAll.load())) {
+        std::this_thread::sleep_for(1ms);
+      }
+      exited.fetch_add(1);
+    };
+  });
+  const auto warm = std::chrono::steady_clock::now() + 5s;
+  while (started.load() != 16 && std::chrono::steady_clock::now() < warm) {
+    std::this_thread::sleep_for(1ms);
+  }
+  if (started.load() != 16) {
+    releaseSecond = releaseAll = true;
+    GTEST_SKIP() << "the warm-up did not reach every thread";
+  }
+  releaseSecond = true;
+  while (exited.load() != 8) {
+    std::this_thread::sleep_for(1ms);
+  }
+  std::this_thread::sleep_for(150ms); // long enough for the idle threads to park
+  for (int batch : {5, 8}) {
+    std::atomic<int> ran(0);
+    const auto start = std::chrono::steady_clock::now();
+    pool.scheduleBulk(
+        static_cast<size_t>(batch), [&](size_t) { return [&ran]() { ran.fetch_add(1); }; });
+    while (ran.load() != batch && std::chrono::steady_clock::now() - start < 9s) {
+      std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(ran.load(), batch);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 5s) << "batch " << batch;
+    std::this_thread::sleep_for(150ms);
+  }
+  releaseAll = true;
+}

@@ -121,7 +121,8 @@ class TaskSet : public TaskSetBase {
     // costs several dependent loads on Windows.
     detail::PerThreadInfo& self = detail::PerPoolPerThreadInfo::current();
     if (!spawnShared(f, self)) {
-      pool_.schedule(token(), packageTask<true>(std::forward<F>(f)), self);
+      publishTask<true>(
+          std::forward<F>(f), [&](auto&& task) { pool_.schedule(token(), std::move(task), self); });
     }
   }
 
@@ -140,7 +141,8 @@ class TaskSet : public TaskSetBase {
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
-    pool_.schedule(token(), packageTask<true>(std::forward<F>(f)), fq);
+    publishTask<true>(
+        std::forward<F>(f), [&](auto&& task) { pool_.schedule(token(), std::move(task), fq); });
   }
 
   /**
@@ -236,6 +238,10 @@ class TaskSet : public TaskSetBase {
   /**
    * Destroy the TaskSet, first waiting for all currently scheduled functors to
    * finish execution.
+   *
+   * If a task threw and <code>wait</code> has not reported it, the exception cannot leave the
+   * destructor and the program terminates (<code>std::terminate</code>). To catch a task's
+   * exception, call <code>wait</code> before the set is destroyed.
    **/
   ~TaskSet() {
     wait();
@@ -465,7 +471,9 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+          publishQueued(std::forward<F>(f), [&](auto&& task) {
+            pool_.schedule(std::move(task), ForceQueuingTag());
+          });
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -473,7 +481,9 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+    publishQueued(std::forward<F>(f), [&](auto&& task) {
+      pool_.schedule(std::move(task), ForceQueuingTag());
+    });
   }
 
  public:
@@ -493,10 +503,11 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
     if (cost_ == TaskCost::kHeavy) {
-      pool_.schedulePlaced(packageQueued(std::forward<F>(f)), fq);
+      publishQueued(
+          std::forward<F>(f), [&](auto&& task) { pool_.schedulePlaced(std::move(task), fq); });
       return;
     }
-    pool_.schedule(packageQueued(std::forward<F>(f)), fq);
+    publishQueued(std::forward<F>(f), [&](auto&& task) { pool_.schedule(std::move(task), fq); });
   }
 
   /**
@@ -600,6 +611,10 @@ class ConcurrentTaskSet : public TaskSetBase {
   /**
    * Destroy the ConcurrentTaskSet, first waiting for all currently scheduled functors to
    * finish execution.
+   *
+   * If a task threw and <code>wait</code> has not reported it, the exception cannot leave the
+   * destructor and the program terminates (<code>std::terminate</code>). To catch a task's
+   * exception, call <code>wait</code> before the set is destroyed.
    **/
   ~ConcurrentTaskSet() {
     wait();
@@ -690,9 +705,10 @@ class ConcurrentTaskSet : public TaskSetBase {
       f();
     }
   };
-  template <typename F>
-  auto packageQueued(F&& f) {
-    return packageTask<false>(DrainAfter<std::decay_t<F>>{this, std::forward<F>(f)});
+  // Queues f through submit as publishTask does, draining what it pushes after it runs.
+  template <typename F, typename Submit>
+  void publishQueued(F&& f, Submit&& submit) {
+    publishTask<false>(DrainAfter<std::decay_t<F>>{this, std::forward<F>(f)}, submit);
   }
 
   // A task in the set's deques, run as the set's tasks are (this set as the thread's parent,
@@ -719,6 +735,14 @@ class ConcurrentTaskSet : public TaskSetBase {
       ws_.load(std::memory_order_relaxed)
           ->noteFinished(detail::PerPoolPerThreadInfo::ringIndex(&pool_));
     };
+  }
+
+  // Whether any task is outstanding (outstandingAll() != 0). A task counted in the pool's queue
+  // path settles it from one line, as when a waiter drains its set's queued tasks; the deque
+  // records are scanned only when that count shows none (scanning them for every task the waiter
+  // ran cost 107-110 ns per task against 69-74 with eight threads).
+  bool anyOutstanding() const {
+    return outstanding() > 0 || outstandingAll() != 0;
   }
 
   // Tasks scheduled and not finished, through the pool's queue and the deques. All finished counts
@@ -781,7 +805,9 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+          publishQueued(std::forward<F>(f), [&](auto&& task) {
+            pool_.schedulePlaced(std::move(task), ForceQueuingTag());
+          });
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -789,13 +815,17 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+    publishQueued(std::forward<F>(f), [&](auto&& task) {
+      pool_.schedulePlaced(std::move(task), ForceQueuingTag());
+    });
   }
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedulePlaced(F&& f, ForceQueuingTag) {
-    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
+    publishQueued(std::forward<F>(f), [&](auto&& task) {
+      pool_.schedulePlaced(std::move(task), ForceQueuingTag());
+    });
   }
 
   template <typename Result>

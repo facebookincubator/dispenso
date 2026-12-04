@@ -13,6 +13,7 @@
 
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/thread_state.h>
+#include <dispenso/detail/timestamp.h>
 #include <dispenso/detail/weyl_probe.h>
 
 namespace dispenso {
@@ -184,11 +185,85 @@ size_t recordOf(ThreadPool& pool, const WsJob* ws) {
                                                                  : ws->numRecords;
 }
 
-// Runs what this thread's deque holds above `floor`, newest first.
-bool popAndRun(WsJob* ws, size_t own, int64_t floor) {
+// Stop conditions for the loops below, checked before each task is taken.
+struct NeverStop {
+  bool operator()() const {
+    return false;
+  }
+};
+#if defined(DISPENSO_HAS_TIMESTAMP)
+// Ticks of detail::timestamp in kIdleBudgetNs; 0 if the timestamp is unusable.
+constexpr double kIdleBudgetNs = 100000.0;
+uint64_t idleBudgetTicks() {
+  static const uint64_t ticks = static_cast<uint64_t>(kIdleBudgetNs * timestampTicksPerNs());
+  return ticks;
+}
+#endif // DISPENSO_HAS_TIMESTAMP
+
+// An idle thread's run in the shared job: once it has run kMinRun tasks or taken kIdleBudgetNs,
+// whichever comes first, it stops as soon as the pool's central queue has work, and after kMaxRun
+// tasks in any case so fork-join jobs are looked at too. The count keeps runs of tiny tasks
+// together (8 cost nested_pool 1.2-1.4x at 56 threads, 16-64 were within noise of each other);
+// the time bounds the wait of a task queued behind long ones (24 ms behind 1 ms tasks with the
+// count alone, 1 ms with both). The clock is read after the 1st, 2nd, 4th, 8th and 16th task, so
+// a queued task waits for at most 24 shared tasks, and for less when they are long: one task if it
+// alone outlasts the budget, else up to about 1.5x the budget. The hint is read only once the count
+// or the budget is reached (then before each further task): its line is written by every enqueue,
+// and reading it before every task from the first cost nested_pool 1.4-1.9x.
+struct StopForQueue {
+  static constexpr int kMinRun = 24;
+  static constexpr int kMaxRun = 256;
+  explicit StopForQueue(const ThreadPool& p) : pool(p) {}
+  const ThreadPool& pool;
+  int ran = 0;
+  uint64_t start = 0;
+  // Whether the run has taken kIdleBudgetNs, read after the 1st, 2nd, 4th, 8th and 16th task.
+  bool overBudget() const {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+    if ((ran & (ran - 1)) != 0) {
+      return false;
+    }
+    const uint64_t budget = idleBudgetTicks();
+    return budget != 0 && timestampRelaxed() - start >= budget;
+#else
+    return false;
+#endif // DISPENSO_HAS_TIMESTAMP
+  }
+  bool operator()() {
+    if (ran == kMaxRun) {
+      return true;
+    }
+    if (ran == 0) {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+      start = timestampRelaxed();
+#endif // DISPENSO_HAS_TIMESTAMP
+    } else if ((ran >= kMinRun || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
+      // The hint is read only here: producers write its line with every enqueue, so a read
+      // before every task cost 1.9x on nested_pool.
+      return true;
+    }
+    ++ran;
+    return false;
+  }
+};
+struct StopWhen {
+  bool (*done)(const void*);
+  const void* ctx;
+  bool operator()() const {
+    return done != nullptr && done(ctx);
+  }
+};
+
+// Runs what this thread's deque holds above `floor`, newest first, until stop() says to.
+template <typename Stop = NeverStop>
+bool popAndRun(WsJob* ws, size_t own, int64_t floor, Stop&& stop = Stop()) {
   bool ran = false;
   if (own < ws->numRecords) {
-    while (WsTask* t = ws->popOwnAbove(own, floor)) {
+    while (!stop()) {
+      WsTask* t = ws->popOwnAbove(own, floor);
+      if (t == nullptr) {
+        break;
+      }
       t->runAndFree(t);
       ran = true;
     }
@@ -198,11 +273,16 @@ bool popAndRun(WsJob* ws, size_t own, int64_t floor) {
 
 // Steals from other threads' deques, a few probes per try from a per-thread start, until a try
 // finds nothing (or once, with full scans). Never this thread's own deque.
-bool stealAndRun(WsJob* ws, size_t own, size_t minSize, size_t probes) {
+template <typename Stop = NeverStop>
+bool stealAndRun(WsJob* ws, size_t own, size_t minSize, size_t probes, Stop&& stop = Stop()) {
   WeylProbe& probe = sharedProbe(static_cast<int32_t>(own));
   bool ran = false;
   bool moreLeft;
-  while (WsTask* t = ws->steal(probe.next(ws->numRecords), moreLeft, minSize, probes, own)) {
+  while (!stop()) {
+    WsTask* t = ws->steal(probe.next(ws->numRecords), moreLeft, minSize, probes, own);
+    if (t == nullptr) {
+      break;
+    }
     t->runAndFree(t);
     ran = true;
   }
@@ -234,27 +314,38 @@ void wsNoteSharedPush(ThreadPool& pool, WsJob* ws) {
   }
 }
 
-bool wsHelpShared(ThreadPool& pool, WsJob* ws, size_t minSize) {
+bool wsHelpShared(
+    ThreadPool& pool,
+    WsJob* ws,
+    size_t minSize,
+    bool (*done)(const void*),
+    const void* doneCtx) {
   if (ws == nullptr) {
     return false;
   }
   const size_t own = recordOf(pool, ws);
-  bool ran = popAndRun(ws, own, threadState().popFloor);
+  const StopWhen stop{done, doneCtx};
+  bool ran = popAndRun(ws, own, threadState().popFloor, stop);
   constexpr size_t kProbes = 16;
-  ran |= stealAndRun(ws, own, minSize, kProbes);
+  ran |= stealAndRun(ws, own, minSize, kProbes, stop);
   return ran;
 }
 
+// Runs a bounded batch per call (see StopForQueue): the caller goes back to its loop between
+// batches, so the pool's queue and fork-join jobs are still looked at. Draining here instead let
+// a steady stream of pushes keep every idle thread in this job while a task queued on the pool
+// waited (84 ms behind 200 us tasks on 3 threads, against none before the shared job).
 bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   const size_t own = recordOf(pool, ws);
-  if (atTopLevel && popAndRun(ws, own, INT64_MIN)) {
+  StopForQueue stop(pool);
+  if (atTopLevel && popAndRun(ws, own, INT64_MIN, stop)) {
     return true;
   }
   if (!ws->hint.load(std::memory_order_relaxed)) {
     return false;
   }
   constexpr size_t kProbes = 16;
-  if (stealAndRun(ws, own, 1, kProbes)) {
+  if (stealAndRun(ws, own, 1, kProbes, stop)) {
     return true;
   }
   // Nothing found by probing: clear the hint only once a full scan, after the clear, finds every
@@ -263,7 +354,7 @@ bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (ws->anyWork()) {
     ws->hint.store(true, std::memory_order_relaxed);
-    return stealAndRun(ws, own, 1, ~size_t{0});
+    return stealAndRun(ws, own, 1, ~size_t{0}, stop);
   }
   return false;
 }
@@ -278,7 +369,9 @@ void wsMopUp(WsJob* ws) {
 
 void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
   ws->tokens.fetch_add(1, std::memory_order_relaxed);
-  pool_.schedulePlaced(packageTask<false>([this, ws]() { runToken(ws); }), ForceQueuingTag());
+  publishTask<false>(
+      [this, ws]() { runToken(ws); },
+      [this](auto&& task) { pool_.schedulePlaced(std::move(task), ForceQueuingTag()); });
 }
 
 void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
@@ -360,12 +453,14 @@ bool ConcurrentTaskSet::waitSlow() {
       }
     }
     bool ran = helpFromDeques(minSize);
-    // Drain central queue
-    while (pool_.tryExecuteNext()) {
+    // Drain the central queue, then the rings (work may have been pushed via proactive wake).
+    // Recheck after every task: once our set is done, stop. These hold other work too, and a task
+    // run here after our work is done can only delay us, or deadlock if it waits for whatever
+    // waits on us (see docs/blocking_and_deadlock.md).
+    while (anyOutstanding() && pool_.tryExecuteNext()) {
       ran = true;
     }
-    // Drain rings — work may have been pushed via proactive wake
-    while (pool_.tryExecuteNextFromRings(startRing)) {
+    while (anyOutstanding() && pool_.tryExecuteNextFromRings(startRing)) {
       ran = true;
     }
     idle = ran ? 0 : idle + 1;
@@ -443,12 +538,19 @@ bool TaskSet::waitSlow() {
   while (outstanding()) {
     bool ran = false;
     if (detail::WsJob* ws = pool_.sharedWs_.load(std::memory_order_acquire)) {
-      ran = detail::wsHelpShared(pool_, ws, 1);
+      // Stops once the set is done, like the loops below.
+      ran = detail::wsHelpShared(
+          pool_,
+          ws,
+          1,
+          [](const void* set) { return !static_cast<const TaskSet*>(set)->outstanding(); },
+          this);
     }
-    while (pool_.tryExecuteNext()) {
+    // Recheck after every task, as ConcurrentTaskSet::waitSlow does.
+    while (outstanding() && pool_.tryExecuteNext()) {
       ran = true;
     }
-    while (pool_.tryExecuteNextFromRings(startRing)) {
+    while (outstanding() && pool_.tryExecuteNextFromRings(startRing)) {
       ran = true;
     }
     if (outstanding()) {

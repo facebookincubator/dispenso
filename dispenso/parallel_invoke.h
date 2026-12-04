@@ -78,13 +78,18 @@ using IsInvokeTarget = std::integral_constant<
 
 /**
  * Invokes two or more functors in parallel on <code>pool</code> and returns once all of them have
- * finished. The last functor runs on the calling thread; the others are spawned for idle pool
- * threads to take, and the caller runs any that are still waiting when it is done with its own.
+ * finished. The last functor usually runs on the calling thread, and the others are spawned for
+ * idle pool threads to take; the caller runs any still waiting when it is done with its own. Any
+ * functor, the last one included, may run on a pool thread instead (an idle thread can start the
+ * call's work when the caller is slow to), so do not rely on which thread runs which functor
+ * (thread-local state, a lock the caller holds); the <code>ConcurrentTaskSet</code> overload always
+ * runs the last functor inline. Either way the caller waits only for this call's functors.
  *
  * Calls may nest (for recursive divide and conquer): a nested call on the same pool waits only for
  * its own functors, running queued work meanwhile, and spawns into the outermost call's job instead
- * of starting a new one. A nested call on another pool runs as a call of its own on that pool. If a functor throws, the exception is rethrown once the functors have
- * finished: by the outermost call, or (for the functor a nested call runs itself) by that call.
+ * of starting a new one. A nested call on another pool runs as a call of its own on that pool. If a
+ * functor throws, the exception is rethrown once the functors have finished: by the outermost call,
+ * or (for the functor a nested call runs itself) by that call.
  *
  * Built on dispenso's job region (work-stealing deques); see
  * docs/development/architecture/scheduling_references.md.

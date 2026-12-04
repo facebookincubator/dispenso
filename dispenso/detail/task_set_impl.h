@@ -239,6 +239,26 @@ class TaskSetBase {
     }
   }
 
+  // Counts n tasks as scheduled through this set, then runs publish(published), which queues
+  // them (or runs some inline) and says how many it did. If publish throws (the caller's
+  // generator, or copying or allocating a task), the tasks it did not publish are uncounted before
+  // the exception propagates, so wait() does not wait for tasks that will never run.
+  template <bool kSingleProducer, typename Publish>
+  void publishCounted(size_t n, Publish&& publish) {
+    notePushed<kSingleProducer>(static_cast<ssize_t>(n));
+    size_t published = 0;
+#if defined(__cpp_exceptions)
+    try {
+      publish(published);
+    } catch (...) {
+      notePushed<kSingleProducer>(-static_cast<ssize_t>(n - published));
+      throw;
+    }
+#else
+    publish(published);
+#endif // __cpp_exceptions
+  }
+
   // Counts one of this set's tasks as finished. Release: a waiter that sees the count sees the
   // task's effects.
   void noteCompleted() {
@@ -313,39 +333,25 @@ class TaskSetBase {
     }
   }
 
-  template <bool kSingleProducer, typename F>
-  auto packageTask(F&& f) {
-    notePushed<kSingleProducer>(1);
+  // Counts one task, then runs submit(task) with f packaged as the set's tasks are, which queues
+  // it (or runs it inline). The count comes first so wait() cannot miss the task once it is
+  // queued; if packaging or queuing throws (a throwing move of f, an allocation), it is undone.
+  template <bool kSingleProducer, typename F, typename Submit>
+  void publishTask(F&& f, Submit&& submit) {
+    publishCounted<kSingleProducer>(1, [&](size_t& published) {
+      submit(packageTaskNoIncrement(std::forward<F>(f)));
+      published = 1;
+    });
+  }
+
+  // Packages a task without counting it: the caller counts it (see publishTask, publishCounted).
+  template <typename F>
+  auto packageTaskNoIncrement(F&& f) {
     return [this, f = std::move(f)]() mutable {
       // Skip push/pop if this TaskSet is already the current parent on this
       // thread. This happens with ConcurrentTaskSet self-recursion (scheduling
       // tasks from within tasks on the same set), which is normal and expected.
       // Only actual nesting of *different* TaskSets needs stack tracking.
-      {
-        detail::ParentTaskSetScope parent(this);
-        if (!canceled_.load(std::memory_order_acquire)) {
-#if defined(__cpp_exceptions)
-          try {
-            f();
-          } catch (...) {
-            trySetCurrentException(std::current_exception());
-          }
-#else
-          f();
-#endif // __cpp_exceptions
-        }
-      }
-      noteCompleted();
-    };
-  }
-
-  // Package a task without incrementing the counter (for bulk scheduling where
-  // the counter is incremented once for the entire batch).
-  template <typename F>
-  auto packageTaskNoIncrement(F&& f) {
-    return [this, f = std::move(f)]() mutable {
-      // Same conditional guard as packageTask: skip push/pop if this TaskSet
-      // is already the current parent (self-recursive bulk scheduling).
       {
         detail::ParentTaskSetScope parent(this);
         if (!canceled_.load(std::memory_order_acquire)) {
@@ -391,6 +397,32 @@ class TaskSetBase {
         curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed);
   }
 
+  // Counts and queues the chunk [base, base + n) of a bulk schedule. Out of line: these bulk loops
+  // run most tasks inline once the pool is loaded, and inlining the queueing (and its unwinding for
+  // a throw) into them costs that inline path registers and stack spills.
+  template <bool kSingleProducer, typename Generator>
+  DISPENSO_NOINLINE void
+  enqueueBulkChunk(size_t base, size_t n, Generator& gen, moodycamel::ProducerToken* token) {
+    publishCounted<kSingleProducer>(n, [&](size_t& published) {
+      pool_.scheduleBulkEnqueue(
+          n,
+          [this, &gen, base](size_t j) { return packageTaskNoIncrement(gen(base + j)); },
+          token,
+          &published);
+    });
+  }
+
+  // As enqueueBulkChunk, through the pool's placed path.
+  template <bool kSingleProducer, typename Generator>
+  DISPENSO_NOINLINE void placeBulkChunk(size_t base, size_t n, Generator& gen) {
+    publishCounted<kSingleProducer>(n, [&](size_t& published) {
+      pool_.template scheduleBulkImpl<true>(
+          n,
+          [this, &gen, base](size_t j) { return packageTaskNoIncrement(gen(base + j)); },
+          &published);
+    });
+  }
+
   template <bool kSingleProducer, typename Generator>
   void scheduleBulkImpl(
       size_t count,
@@ -409,9 +441,13 @@ class TaskSetBase {
         pool_.numRings_.load(std::memory_order_relaxed) >= count &&
         !detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) &&
         !outstandingOver(taskSetLoadFactor_)) {
-      notePushed<kSingleProducer>(static_cast<ssize_t>(count));
-      pool_.scheduleBulkToRings(
-          count, [this, &gen](size_t j) { return packageTaskNoIncrement(gen(j)); }, token);
+      publishCounted<kSingleProducer>(count, [&](size_t& published) {
+        pool_.scheduleBulkToRings(
+            count,
+            [this, &gen](size_t j) { return packageTaskNoIncrement(gen(j)); },
+            token,
+            &published);
+      });
       return;
     }
 
@@ -445,12 +481,7 @@ class TaskSetBase {
         // when the task-set load factor says there is no room.
         size_t enqueueLimit = room > 0 ? std::min(chunkSize, static_cast<size_t>(room)) : chunkSize;
         size_t toEnqueue = std::min(count - i, enqueueLimit);
-        notePushed<kSingleProducer>(static_cast<ssize_t>(toEnqueue));
-        size_t base = i;
-        pool_.scheduleBulkEnqueue(
-            toEnqueue,
-            [this, &gen, base](size_t j) { return packageTaskNoIncrement(gen(base + j)); },
-            token);
+        enqueueBulkChunk<kSingleProducer>(i, toEnqueue, gen, token);
         i += toEnqueue;
       }
     }
@@ -494,11 +525,7 @@ class TaskSetBase {
         // when the task-set load factor says there is no room.
         size_t enqueueLimit = room > 0 ? std::min(chunkSize, static_cast<size_t>(room)) : chunkSize;
         size_t toEnqueue = std::min(count - i, enqueueLimit);
-        notePushed<kSingleProducer>(static_cast<ssize_t>(toEnqueue));
-        size_t base = i;
-        pool_.scheduleBulkPlaced(toEnqueue, [this, &gen, base](size_t j) {
-          return packageTaskNoIncrement(gen(base + j));
-        });
+        placeBulkChunk<kSingleProducer>(i, toEnqueue, gen);
         i += toEnqueue;
       }
     }
@@ -525,12 +552,14 @@ class TaskSetBase {
         break;
       }
       size_t toEnqueue = std::min(count - i, chunkSize);
-      notePushed<kSingleProducer>(static_cast<ssize_t>(toEnqueue));
       size_t base = i;
-      pool_.scheduleBulkEnqueue(
-          toEnqueue,
-          [this, &gen, base](size_t j) { return packageTaskNoIncrement(gen(base + j)); },
-          token);
+      publishCounted<kSingleProducer>(toEnqueue, [&](size_t& published) {
+        pool_.scheduleBulkEnqueue(
+            toEnqueue,
+            [this, &gen, base](size_t j) { return packageTaskNoIncrement(gen(base + j)); },
+            token,
+            &published);
+      });
       i += toEnqueue;
     }
   }

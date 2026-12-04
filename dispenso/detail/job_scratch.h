@@ -32,6 +32,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <new>
 #include <type_traits>
@@ -120,6 +121,75 @@ class JobScratch {
   std::vector<PageSpan> blocks_;
   size_t block_ = 0;
   size_t off_ = 0;
+};
+
+// The lock a fork-join job's body copies take (see JobBodyCopy): one per job, so a copy
+// constructor that runs another loop, on any pool and with any body, never waits on a lock its
+// own copy holds. Empty for trivially copyable bodies, which copy without one.
+template <typename Fn, bool kTrivial = std::is_trivially_copyable<Fn>::value>
+struct JobBodyLock {};
+
+template <typename Fn>
+struct JobBodyLock<Fn, false> {
+  std::atomic<bool> held{false};
+};
+
+// A fork-join job's copy of a loop body, made by the worker that runs a chunk from the caller's
+// body. Copies made before fork-join jobs were all made on the submitting thread, one at a time; a
+// copy constructor that updates state in its source (a count of copies, say) relies on that. So a
+// body that is not trivially copyable is copied under its job's lock, held only for the copy.
+// Trivially copyable bodies (most lambdas) are copied without one.
+template <typename Fn, bool kTrivial = std::is_trivially_copyable<Fn>::value>
+class JobBodyCopy {
+ public:
+  JobBodyCopy(const Fn& src, JobBodyLock<Fn>& /*lock*/) : fn_(src) {}
+  const Fn& get() const {
+    return fn_;
+  }
+
+ private:
+  Fn fn_;
+};
+
+template <typename Fn>
+class JobBodyCopy<Fn, false> {
+ public:
+  JobBodyCopy(const Fn& src, JobBodyLock<Fn>& lock) : guard_(lock.held), fn_(src) {
+    guard_.release();
+  }
+  const Fn& get() const {
+    return fn_;
+  }
+
+ private:
+  // Released right after the copy, or by its destructor if the copy throws.
+  class Guard {
+   public:
+    explicit Guard(std::atomic<bool>& f) : f_(f) {
+      while (f_.exchange(true, std::memory_order_acquire)) {
+        while (f_.load(std::memory_order_relaxed)) {
+          cpuRelax();
+        }
+      }
+    }
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+    ~Guard() {
+      release();
+    }
+    void release() {
+      if (held_) {
+        held_ = false;
+        f_.store(false, std::memory_order_release);
+      }
+    }
+
+   private:
+    std::atomic<bool>& f_;
+    bool held_ = true;
+  };
+  Guard guard_;
+  Fn fn_;
 };
 
 // A T constructed in a region of the calling thread's job scratch, destroyed with it.

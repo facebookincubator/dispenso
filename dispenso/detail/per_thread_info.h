@@ -25,6 +25,9 @@ struct DISPENSO_CACHELINE_ALIGNED PerThreadInfo {
   int inlineDepth = 0;
   // Index into ThreadPool's per-thread ring array, or -1 if not a pool thread.
   int32_t ringIndex = -1;
+  // Futures whose functions are running on this thread (nested when one waits inside another);
+  // when_any's wait reads it (see WhenAnyWaiter).
+  int32_t runningFutures = 0;
   // ThreadPool::shouldRunInline's view of inlinePool's queued work: the count this thread last
   // read or got back from its own enqueue, reused for inlineAge more checks before reading the
   // pool's shared count again.

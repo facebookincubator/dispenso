@@ -51,9 +51,10 @@ struct ForEachOptions {
    * Specify whether the return of the for_each signifies the work is complete.  If the
    * for_each is initiated without providing a TaskSet, the for_each will always wait.
    *
-   * @note If wait is true, the calling thread will always participate in computation.  If this is
-   * not desired, pass wait as false, and wait manually outside of the for_each on the passed
-   * TaskSet.
+   * @note If wait is true, the calling thread takes part in the computation: it runs a share of the
+   * range (unless pool threads have already taken that share by the time it gets to it) and helps
+   * until the for_each is done.  If this is not desired, pass wait as false, and wait manually
+   * outside of the for_each on the passed TaskSet.
    **/
   bool wait = true;
 };
@@ -101,8 +102,8 @@ void for_each_n_schedule(
   // A waiting for_each runs as a fork-join job when a job slot is free: one slot per chunk,
   // owned like a static parallel_for's. The descriptor lives in the
   // calling thread's job scratch, not on its stack (see JobScratch).
-  if (options.wait && numThreads > 1) {
-    struct Job : JobDescriptor {
+  if (options.wait && numThreads > 1 && ForkJoinAccess::isTaskSet<TaskSetT>()) {
+    struct Job : JobDescriptor, JobBodyLock<Fn> {
       Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
           : JobDescriptor{&runSlot}, taskSet(t), run(r), f(fn) {}
       TaskSetT* taskSet;
@@ -112,8 +113,8 @@ void for_each_n_schedule(
         auto& j = static_cast<Job&>(d);
         ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
           auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-          const Fn f(*j.f);
-          (*j.run)(f, slot);
+          const JobBodyCopy<Fn> f(*j.f, j);
+          (*j.run)(f.get(), slot);
         });
       }
     };
@@ -179,8 +180,8 @@ void for_each_n_schedule(
   };
   using RunChunk = decltype(runChunk);
 
-  if (options.wait && numThreads > 1) {
-    struct Job : JobDescriptor {
+  if (options.wait && numThreads > 1 && ForkJoinAccess::isTaskSet<TaskSetT>()) {
+    struct Job : JobDescriptor, JobBodyLock<Fn> {
       Job(TaskSetT* t, const RunChunk* r, const Fn* fn)
           : JobDescriptor{&runSlot}, taskSet(t), run(r), f(fn) {}
       TaskSetT* taskSet;
@@ -190,8 +191,8 @@ void for_each_n_schedule(
         auto& j = static_cast<Job&>(d);
         ForkJoinAccess::runAsTask(*j.taskSet, [&j, slot]() {
           auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-          const Fn f(*j.f);
-          (*j.run)(f, slot);
+          const JobBodyCopy<Fn> f(*j.f, j);
+          (*j.run)(f.get(), slot);
         });
       }
     };

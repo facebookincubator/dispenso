@@ -54,6 +54,7 @@
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/jd_cache.h>
+#include <dispenso/detail/job_scratch.h>
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
@@ -119,6 +120,8 @@ struct AdaptJob {
   // that finds it still zero), so it keeps a line pair of its own, away from the fields above
   // that every slot reads.
   alignas(kDestructiveInterferenceSize) std::atomic<float> jobRate{0.0f};
+  // Taken by the slots' body copies (see JobBodyCopy).
+  JobBodyLock<std::decay_t<F>> bodyLock{};
 
   float rateOr(float rate) const {
     return rate > 0.0f ? rate : jobRate.load(std::memory_order_relaxed);
@@ -254,10 +257,25 @@ struct AdaptJob {
     StateIt it = states;
     std::advance(it, static_cast<ptrdiff_t>(s));
     auto recurseInfo = PerPoolPerThreadInfo::parForRecurse();
-    std::conditional_t<kCopyBody, std::decay_t<F>, const F&> body(*f);
-    drain(s, *it, body);
+    runStripes(s, g, *it, std::integral_constant<bool, kCopyBody>());
+  }
+
+ private:
+  // A per-slot copy of the body, made through JobBodyCopy (slots copy concurrently).
+  template <typename UserState>
+  void runStripes(size_t s, int32_t g, UserState& userState, std::true_type /*copy*/) {
+    const JobBodyCopy<std::decay_t<F>> body(*f, bodyLock);
+    runStripesWith(s, g, userState, body.get());
+  }
+  template <typename UserState>
+  void runStripes(size_t s, int32_t g, UserState& userState, std::false_type /*copy*/) {
+    runStripesWith(s, g, userState, *f);
+  }
+  template <typename UserState>
+  void runStripesWith(size_t s, int32_t g, UserState& userState, const F& body) {
+    drain(s, userState, body);
     while (steal(s, g)) {
-      drain(s, *it, body);
+      drain(s, userState, body);
     }
   }
 };
@@ -306,7 +324,8 @@ bool parallel_for_adaptForkJoin(
           ((std::max<uint64_t>(1, minItemsPerChunk) + granularity - 1) / granularity);
   const uint64_t size = static_cast<uint64_t>(static_cast<Wide>(end) - static_cast<Wide>(start));
   const uint64_t items = size / unit + (size % unit != 0);
-  if (items == 0 || items >= 0xffffffffu || numSlots < 2) {
+  if (!ForkJoinAccess::isTaskSet<TaskSetT>() || items == 0 || items >= 0xffffffffu ||
+      numSlots < 2) {
     return false;
   }
 

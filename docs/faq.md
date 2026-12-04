@@ -20,9 +20,14 @@ per-task threading similar to `std::async`.
 ## What happens if a lambda throws inside parallel_for?
 
 Exceptions thrown inside `parallel_for` or `TaskSet` lambdas are caught and
-stored. When the calling thread calls `wait()` (or the TaskSet destructor
-runs), the first captured exception is rethrown. Other in-flight tasks
-continue to run — there is no immediate cancellation on exception.
+stored. When the calling thread calls `wait()`, the first captured exception
+is rethrown. Other in-flight tasks continue to run — there is no immediate
+cancellation on exception.
+
+To catch a task's exception, call `wait()` yourself. Don't rely on the
+`TaskSet` or `ConcurrentTaskSet` destructor: it waits too, but an exception
+it finds cannot leave a destructor, so the program terminates
+(`std::terminate`).
 
 For cooperative early termination without exceptions, use
 `ConcurrentTaskSet` with cancellation.
