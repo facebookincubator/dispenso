@@ -111,6 +111,7 @@ $(function(){initNavTree('small__buffer__allocator_8h.html',''); initResizable(t
 <div class="contents">
 <div class="textblock"><code>#include &lt;cstddef&gt;</code><br />
 <code>#include &lt;dispenso/detail/math.h&gt;</code><br />
+<code>#include &lt;dispenso/detail/module_slot.h&gt;</code><br />
 <code>#include &lt;<a class="el" href="platform_8h_source.html">dispenso/platform.h</a>&gt;</code><br />
 </div>
 <p><a href="small__buffer__allocator_8h_source.html">Go to the source code of this file.</a></p>
@@ -171,7 +172,7 @@ template&lt;size_t kBlockSize&gt; </div>
 <dl class="section return"><dt>Returns</dt><dd>The pointer to the allocated block of memory. </dd></dl>
 <dl class="section note"><dt>Note</dt><dd>: The returned buffer must be returned to the pool via deallocSmallBuffer templatized on the same block size. If kBlockSize &gt; kMaxSmallBufferSize, this function falls back on alignedMalloc. If DISPENSO_NO_SMALL_BUFFER_ALLOCATOR is defined, we will always fall back on alignedMalloc/alignedFree. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00168">168</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00145">145</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -199,7 +200,7 @@ template&lt;size_t kBlockSize&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00201">201</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00178">178</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -242,7 +243,7 @@ template&lt;size_t kBlockSize&gt; </div>
 </dl>
 <dl class="section note"><dt>Note</dt><dd>: If kBlockSize &gt; kMaxSmallBufferSize, this function falls back on alignedFree. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00185">185</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00162">162</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -268,7 +269,7 @@ template&lt;size_t kBlockSize&gt; </div>
 </div><div class="memdoc">
 <p>Set a standard for the maximum chunk size for use within dispenso. The reason for this limit is that there are diminishing returns after a certain size, and each new pool has it's own memory overhead. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00029">29</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00030">30</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>

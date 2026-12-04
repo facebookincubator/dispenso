@@ -122,6 +122,7 @@ $(function(){initNavTree('thread__pool_8h.html',''); initResizable(true); });
 <code>#include &lt;moodycamel/concurrentqueue.h&gt;</code><br />
 <code>#include &lt;<a class="el" href="concurrent__object__arena_8h_source.html">dispenso/concurrent_object_arena.h</a>&gt;</code><br />
 <code>#include &lt;<a class="el" href="cpu__set_8h_source.html">dispenso/cpu_set.h</a>&gt;</code><br />
+<code>#include &lt;dispenso/detail/asymmetric_fence.h&gt;</code><br />
 <code>#include &lt;dispenso/detail/fork_join_tree.h&gt;</code><br />
 <code>#include &lt;dispenso/detail/job_descriptor.h&gt;</code><br />
 <code>#include &lt;dispenso/detail/mapped_pages.h&gt;</code><br />
@@ -167,6 +168,7 @@ Functions</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>Get access to the global thread pool.</p>
+<p>The pool starts with CpuSet::availableCount() - 1 threads: one per hardware thread the process may run on, less one for the calling thread, which usually takes part in the work.</p>
 <dl class="section return"><dt>Returns</dt><dd>the global thread pool </dd></dl>
 
 </div>
