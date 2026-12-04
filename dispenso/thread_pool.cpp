@@ -7,6 +7,7 @@
 
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
+#include <dispenso/detail/buffer_cache.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/detail/thread_state.h>
 #include <dispenso/detail/timestamp.h>
@@ -290,6 +291,7 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
 #endif // DISPENSO_DEBUG
 
   size_t adjustedN = static_cast<size_t>(numThreads_);
+  strandCheckThreads_.store(numThreads_.load(std::memory_order_relaxed), std::memory_order_relaxed);
   // Set up per-thread ring counts and wake state.
   if (adjustedN > 0) {
     numRings_.store(adjustedN, std::memory_order_release);
@@ -574,8 +576,12 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       // A backstop: the check before sleeping keeps queued work from waiting for
       // a timeout, but a timeout wake costs little to check, and an unchanged
       // epoch means no producer signalled us.
-      if (epoch == preWaitEpoch && work_.size_approx() != 0) {
-        centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+      if (epoch == preWaitEpoch) {
+        if (work_.size_approx() != 0) {
+          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+        }
+        // Nothing woke us for a whole sleep: a quiet moment to return long-idle cached buffers.
+        detail::bufferCacheTrimIdle();
       }
       failCount = 0;
     }
@@ -1097,12 +1103,7 @@ void ThreadPool::resizeLocked(ssize_t sn) {
   threads_.clear();
 
   // Drain all rings in the arena (including shadow entries from prior resize-up)
-  for (size_t i = 0; i < rings_.size(); ++i) {
-    OnceFunction task;
-    while (rings_[i].try_pop(task)) {
-      task();
-    }
-  }
+  runStrandedRings(0, rings_.size());
 
   // Run what the stopped threads' deques still hold (a set handed to a
   // thread outside the pool for its wait, say), and retire the task sets' shared job rather than
@@ -1136,7 +1137,15 @@ void ThreadPool::resizeLocked(ssize_t sn) {
 
   poolLoadFactor_.store(static_cast<ssize_t>(n * poolLoadMultiplier_), std::memory_order_relaxed);
   numThreads_.store(sn, std::memory_order_relaxed);
+  strandCheckThreads_.store(sn, std::memory_order_relaxed);
   numNotWorking_.store(static_cast<int32_t>(n), std::memory_order_relaxed);
+
+  // A producer that read the old size may still publish to a ring at or above n, or with no
+  // threads left to the central queue, after the drains above. Pairs with runIfStranded: after
+  // this fence, either the drains below see its push or its reload sees the new count, and it runs
+  // the work itself.
+  enqueueFence_.heavy();
+  runStrandedRings(n, rings_.size());
 
   // Start new threads (after counter setup so a thread that immediately finds
   // work can safely decrement numNotWorking_ without being overwritten).
@@ -1162,6 +1171,23 @@ void ThreadPool::resizeLocked(ssize_t sn) {
   if (!sn) {
     // Pool will run future tasks inline since we have no threads, but we still need to empty
     // current set of tasks
+    while (tryExecuteNext()) {
+    }
+  }
+}
+
+void ThreadPool::runStrandedRings(size_t from, size_t to) noexcept {
+  OnceFunction task;
+  for (size_t i = from; i < to; ++i) {
+    while (rings_[i].try_pop(task)) {
+      executeNext(std::move(task));
+    }
+  }
+}
+
+void ThreadPool::runStranded(size_t live, size_t usedRings) noexcept {
+  runStrandedRings(live, usedRings);
+  if (live == 0) {
     while (tryExecuteNext()) {
     }
   }

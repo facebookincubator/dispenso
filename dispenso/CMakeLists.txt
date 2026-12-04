@@ -33,6 +33,11 @@ else()
   add_library(dispenso STATIC ${SOURCES} ${HEADERS})
 endif()
 
+if(DISPENSO_PORTABLE_NOTIFIERS)
+  # Inline in the headers too: consumers must agree.
+  target_compile_definitions(dispenso PUBLIC DISPENSO_PORTABLE_NOTIFIERS)
+endif()
+
 if(NOT DISPENSO_ASYMMETRIC_FENCE)
   # Only the library's own sources test it (asymmetric_fence.cpp); headers ask the library.
   target_compile_definitions(dispenso PRIVATE DISPENSO_NO_ASYMMETRIC_FENCE)

@@ -450,7 +450,18 @@ createFutureImpl(F&& f, bool allowInline, std::atomic<ssize_t>* taskSetCounter) 
       static_cast<size_t>(nextPow2(sizeof(FutureImplSmall<16, FNoRef, Result>)));
   using SmallT = FutureImplSmall<kImplSize, FNoRef, Result>;
 
-  FutureImplBase<Result>* ret = new (allocSmallBuffer<kImplSize>()) SmallT(std::forward<F>(f));
+  char* mem = allocSmallBuffer<kImplSize>();
+#if defined(__cpp_exceptions)
+  FutureImplBase<Result>* ret;
+  try {
+    ret = new (mem) SmallT(std::forward<F>(f));
+  } catch (...) {
+    deallocSmallBuffer<kImplSize>(mem);
+    throw;
+  }
+#else
+  FutureImplBase<Result>* ret = new (mem) SmallT(std::forward<F>(f));
+#endif // __cpp_exceptions
 
   ret->setAllowInline(allowInline);
   ret->setTaskSetCounter(taskSetCounter);

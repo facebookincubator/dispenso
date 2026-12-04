@@ -416,7 +416,29 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
     }
     // Mark queue as possibly-non-empty so spinning workers will try_dequeue.
     setQueueHint();
+    runIfStranded(0);
   }
+
+  // After publishing work, with the light fence of setQueueHint (or enqueueFence_) behind it: if a
+  // resize has since left fewer than usedRings threads (or none), run what it may have stranded,
+  // as a pool without threads runs new work inline. A producer reads the pool's size before it
+  // publishes, so it can publish to queues a resize has already drained for the last time: the
+  // central queue of a pool resized to zero threads, or a ring above the new thread count, which
+  // nothing scans. The resizer stores the new count, issues the heavy fence and drains them again
+  // (resizeLocked): either that drain sees our push, or this load sees the new count. One relaxed
+  // load of a line written only by resize (strandCheckThreads_).
+  DISPENSO_INLINE void runIfStranded(size_t usedRings) {
+    const ssize_t live = strandCheckThreads_.load(std::memory_order_relaxed);
+    if (DISPENSO_EXPECT(live == 0 || static_cast<size_t>(live) < usedRings, false)) {
+      runStranded(static_cast<size_t>(live), usedRings);
+    }
+  }
+  // Runs the tasks in rings [live, usedRings) and, with no threads left, the central queue. Pool
+  // tasks must not throw (on a pool thread a throw terminates); noexcept keeps that true here, so
+  // one cannot escape into a producer's rollback.
+  DISPENSO_DLL_ACCESS void runStranded(size_t live, size_t usedRings) noexcept;
+  // Runs the tasks in rings [from, to).
+  DISPENSO_DLL_ACCESS void runStrandedRings(size_t from, size_t to) noexcept;
 
   // Push task i to ring i (linear layout) for fork-join scheduling.
   // Tasks that don't fit in their ring go to central queue via fallbackToken.
@@ -683,6 +705,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // lock on the schedule path. Threads check own ring first in the steal order.
   ConcurrentObjectArena<Ring> rings_;
   std::atomic<size_t> numRings_{0};
+  // numThreads_ as of the last resize, for runIfStranded's reload after every publish. A copy on
+  // this read-mostly line: numThreads_ shares a line with the head of the central queue, which
+  // every enqueue and dequeue writes, and reloading it there after each enqueue cost a one-worker
+  // pool's ConcurrentTaskSet nested_pool row 1.8x (a miss per task).
+  std::atomic<ssize_t> strandCheckThreads_{0};
 
   // Threads not currently in their inner work loop (spinning or sleeping).
   // Incremented when a thread exhausts work (exits inner loop with nothing found).
@@ -882,16 +909,28 @@ ThreadPool::forceEnqueue(F&& f, moodycamel::ProducerToken* token, detail::PerThr
     f();
     return;
   }
+  // Made before counting: making it moves f, which may throw.
+  OnceFunction task(std::forward<F>(f));
   const ssize_t queued = workRemaining_.fetch_add(1, std::memory_order_release) + 1;
   // The count is fresh here: let this thread's next shouldRunInline check use it.
   if (t.inlinePool == this) {
     t.inlineSeen = queued;
   }
-  if (kPlaced) {
-    scheduleImplPlaced({std::forward<F>(f)}, token);
-  } else {
-    scheduleImpl({std::forward<F>(f)}, token);
+#if defined(__cpp_exceptions)
+  try {
+#endif // __cpp_exceptions
+    if (kPlaced) {
+      scheduleImplPlaced(std::move(task), token);
+    } else {
+      scheduleImpl(std::move(task), token);
+    }
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    // The queue could not take it (allocation): it was not queued.
+    workRemaining_.fetch_sub(1, std::memory_order_relaxed);
+    throw;
   }
+#endif // __cpp_exceptions
 }
 
 template <typename F>
@@ -1189,7 +1228,8 @@ void ThreadPool::scheduleBulkToRings(
   if (count == 0) {
     return;
   }
-  assert(count <= numRings_.load(std::memory_order_relaxed));
+  // count may exceed the rings: the caller chose this path from a ring count a concurrent resize
+  // can shrink. The batched path below handles more tasks than rings.
 
   workRemaining_.fetch_add(static_cast<ssize_t>(count), std::memory_order_release);
 
@@ -1217,6 +1257,8 @@ void ThreadPool::scheduleBulkToRings(
       *published = done;
     }
     wakeForRingBulk(done);
+    enqueueFence_.light();
+    runIfStranded(std::min(done, ringCount));
     throw;
   }
 #endif // __cpp_exceptions
@@ -1224,6 +1266,8 @@ void ThreadPool::scheduleBulkToRings(
     *published = done;
   }
   wakeForRingBulk(count);
+  enqueueFence_.light();
+  runIfStranded(std::min(count, ringCount));
 }
 
 inline void ThreadPool::wakeForRingBulk(size_t count) {
@@ -1366,6 +1410,7 @@ void ThreadPool::scheduleBulkEnqueue(
       }
     }
   }
+  runIfStranded(0);
 #if defined(__cpp_exceptions)
   if (DISPENSO_EXPECT(genState.failed, false)) {
     if (published != nullptr) {

@@ -56,11 +56,12 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
     return f(std::move(copy));
   };
 
-  sched.template notePushed<true>(1);
+  // Counted once made: making it moves f, which may throw.
   auto* retImpl = createFutureImpl<RetResult>(
       std::move(func),
       (deferredPolicy & std::launch::deferred) == std::launch::deferred,
       &sched.completionCounter());
+  sched.template notePushed<true>(1);
   impl_->addToThenChainOrExecute(retImpl, sched.pool(), asyncPolicy);
   return retImpl;
 }
@@ -78,11 +79,12 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
     return f(std::move(copy));
   };
 
-  sched.template notePushed<false>(1);
+  // Counted once made: making it moves f, which may throw.
   auto* retImpl = createFutureImpl<RetResult>(
       std::move(func),
       (deferredPolicy & std::launch::deferred) == std::launch::deferred,
       &sched.completionCounter());
+  sched.template notePushed<false>(1);
   impl_->addToThenChainOrExecute(retImpl, sched.pool(), asyncPolicy);
   return retImpl;
 }

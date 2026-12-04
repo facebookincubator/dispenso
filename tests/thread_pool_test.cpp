@@ -1178,3 +1178,104 @@ TEST(ThreadPool, BulkWakeReachesSleepersBehindBusyThreads) {
   }
   releaseAll = true;
 }
+
+namespace {
+// Holds a thread at block() until go is set.
+struct ResizeGate {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> go{false};
+  void block() {
+    entered.store(true);
+    while (!go.load()) {
+      std::this_thread::yield();
+    }
+  }
+  void waitEntered() {
+    while (!entered.load()) {
+      std::this_thread::yield();
+    }
+  }
+};
+
+// A task whose first move waits at the gate: its schedule is past the pool's size check and has not
+// queued it yet.
+struct GatedMoveTask {
+  GatedMoveTask(ResizeGate& g, std::atomic<int>& r) : gate(&g), ran(&r) {}
+  GatedMoveTask(GatedMoveTask&& o) : gate(nullptr), ran(o.ran) {
+    if (o.gate != nullptr) {
+      o.gate->block();
+    }
+  }
+  void operator()() const {
+    ran->fetch_add(1);
+  }
+  ResizeGate* gate;
+  std::atomic<int>* ran;
+};
+
+bool eventually(const std::atomic<int>& v, int want) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (v.load() != want && std::chrono::steady_clock::now() < until) {
+    std::this_thread::yield();
+  }
+  return v.load() == want;
+}
+} // namespace
+
+// A task scheduled while the pool is resized to zero threads still runs, without another resize.
+TEST(ThreadPool, ScheduleRacingResizeToZeroRuns) {
+  dispenso::ThreadPool pool(4);
+  ResizeGate gate;
+  std::atomic<int> ran(0);
+  std::thread submitter(
+      [&]() { pool.schedule(GatedMoveTask(gate, ran), dispenso::ForceQueuingTag()); });
+  gate.waitEntered();
+  pool.resize(0);
+  gate.go.store(true);
+  submitter.join();
+  EXPECT_TRUE(eventually(ran, 1));
+}
+
+// Tasks bulk-scheduled while the pool shrinks all run, and the set's wait finds them.
+TEST(ThreadPool, BulkScheduleRacingShrinkRuns) {
+  dispenso::ThreadPool pool(4);
+  ResizeGate gate;
+  std::atomic<int> ran(0);
+  dispenso::TaskSet tasks(pool);
+  std::thread submitter([&]() {
+    tasks.scheduleBulk(4, [&](size_t i) {
+      if (i == 3) {
+        gate.block();
+      }
+      return [&ran]() { ran.fetch_add(1); };
+    });
+  });
+  gate.waitEntered();
+  pool.resize(1);
+  gate.go.store(true);
+  submitter.join();
+  tasks.wait();
+  EXPECT_EQ(ran.load(), 4);
+}
+
+// Bulk schedules racing resizes between 4 threads and 1 all run.
+TEST(ThreadPool, BulkSchedulesRacingResizesAllRun) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<bool> stop(false);
+  std::atomic<int64_t> ran(0);
+  int64_t scheduled = 0;
+  std::thread submitter([&]() {
+    dispenso::TaskSet tasks(pool);
+    while (!stop.load()) {
+      tasks.scheduleBulk(4, [&ran](size_t) { return [&ran]() { ran.fetch_add(1); }; });
+      scheduled += 4;
+    }
+    tasks.wait();
+  });
+  for (int i = 0; i < 200; ++i) {
+    pool.resize(i % 2 ? 4 : 1);
+  }
+  stop.store(true);
+  submitter.join();
+  EXPECT_EQ(ran.load(), scheduled);
+}

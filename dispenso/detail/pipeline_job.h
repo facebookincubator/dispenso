@@ -370,25 +370,46 @@ struct LaneItem<In, true> {
 // size must be rounded up first, as every caller does, or a 24-byte object gets a 16-byte block.
 template <typename In>
 constexpr size_t kLaneBoxSize = static_cast<size_t>(nextPow2(sizeof(In)));
+// Over-aligned items come from aligned allocation instead: small buffer blocks promise no more
+// than max_align_t.
+template <typename In>
+constexpr bool kLaneBoxAligned = alignof(In) > alignof(std::max_align_t);
+
+template <typename In>
+char* allocLaneBox(std::false_type /*aligned*/) {
+  return allocSmallBuffer<kLaneBoxSize<In>>();
+}
+template <typename In>
+char* allocLaneBox(std::true_type /*aligned*/) {
+  return static_cast<char*>(alignedMallocOrThrow(sizeof(In), alignof(In)));
+}
+template <typename In>
+void freeLaneBox(void* p, std::false_type /*aligned*/) noexcept {
+  deallocSmallBuffer<kLaneBoxSize<In>>(p);
+}
+template <typename In>
+void freeLaneBox(void* p, std::true_type /*aligned*/) noexcept {
+  alignedFree(p);
+}
 
 template <typename In>
 struct LaneBoxDeleter {
   void operator()(In* p) const noexcept {
     p->~In();
-    deallocSmallBuffer<kLaneBoxSize<In>>(p);
+    freeLaneBox<In>(p, std::integral_constant<bool, kLaneBoxAligned<In>>());
   }
 };
 template <typename In>
 using LaneBox = std::unique_ptr<In, LaneBoxDeleter<In>>;
 template <typename In>
 LaneBox<In> makeLaneBox(In&& x) {
-  static_assert(alignof(In) <= alignof(std::max_align_t), "over-aligned pipeline item");
-  char* mem = allocSmallBuffer<kLaneBoxSize<In>>();
+  using Aligned = std::integral_constant<bool, kLaneBoxAligned<In>>;
+  char* mem = allocLaneBox<In>(Aligned());
 #if defined(__cpp_exceptions)
   try {
     return LaneBox<In>(new (mem) In(std::move(x)));
   } catch (...) {
-    deallocSmallBuffer<kLaneBoxSize<In>>(mem);
+    freeLaneBox<In>(mem, Aligned());
     throw;
   }
 #else

@@ -120,3 +120,16 @@ TEST(CompletionEvent, EffectiveBarrier) {
 
   EXPECT_EQ(kThreads, count.load(std::memory_order_acquire));
 }
+
+// A waiter may destroy the event as soon as its wait returns, while the notifier may still be
+// inside notify(): the notifier must not touch the event after the status it publishes (sanitizers
+// report it if it does).
+TEST(CompletionEvent, DestroyedRightAfterWait) {
+  for (int i = 0; i < 2000; ++i) {
+    auto* event = new dispenso::CompletionEvent();
+    std::thread notifier([event]() { event->notify(); });
+    event->wait();
+    delete event;
+    notifier.join();
+  }
+}

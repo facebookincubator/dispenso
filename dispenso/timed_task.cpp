@@ -26,6 +26,12 @@
 #include <dispenso/timed_task.h>
 
 namespace dispenso {
+namespace detail {
+TimedTaskImpl*& runningTimedTask() {
+  static DISPENSO_THREAD_LOCAL TimedTaskImpl* running = nullptr;
+  return running;
+}
+} // namespace detail
 
 namespace {
 // The scheduler thread's priority: prio, but kNormal a little above the process's normal threads
@@ -112,10 +118,9 @@ uint32_t TimedTaskScheduler::sleepFor(uint32_t curEpoch, double seconds) {
 void TimedTaskScheduler::kickOffTask(std::shared_ptr<detail::TimedTaskImpl> next, double curTime) {
   size_t remaining = next->timesToRun.fetch_sub(1, std::memory_order_acq_rel);
   if (remaining == 1) {
-    auto* np = next.get();
-    np->func(std::move(next));
+    next->fire(next);
   } else if (remaining > 1) {
-    next->func(next);
+    next->fire(next);
 
     if (next->steady) {
       next->nextAbsTime += next->period;

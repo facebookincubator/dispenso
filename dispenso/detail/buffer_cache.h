@@ -24,7 +24,8 @@ namespace detail {
 // node whose thread allocated it, and is reused only by threads on that node. Each node's cache
 // holds at most its share of the memory available to the process (see availablePhysicalMemory)
 // divided by 1024, between 16 MB and 1 GB, and buffers up to half of that; it drops its oldest
-// buffers to make room, and returns buffers idle for more than a second to malloc. Under
+// buffers to make room, and returns buffers idle for more than a second to malloc (when the cache
+// is next used, or when an idle pool thread's sleep times out: see bufferCacheTrimIdle). Under
 // AddressSanitizer, cached buffers are poisoned, so a use after free is still reported.
 //
 // Building the library with DISPENSO_BUFFER_CACHE_BYTES defined replaces the automatic budget
@@ -35,6 +36,12 @@ namespace detail {
 // (aborts without exceptions).
 DISPENSO_DLL_ACCESS void* bufferAlloc(size_t bytes, size_t alignment);
 DISPENSO_DLL_ACCESS void bufferFree(void* p);
+
+// Returns buffers idle for more than a second to malloc, from every node's cache. Expiry otherwise
+// happens only when a cache is used again, so a process that frees a large container and then
+// goes quiet would keep its buffers. Idle pool threads call this when their sleep times out; it
+// reads one line when nothing is cached, and sweeps at most every 250 ms.
+DISPENSO_DLL_ACCESS void bufferCacheTrimIdle();
 
 } // namespace detail
 } // namespace dispenso

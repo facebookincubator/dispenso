@@ -191,40 +191,54 @@ struct NeverStop {
     return false;
   }
 };
-#if defined(DISPENSO_HAS_TIMESTAMP)
-// Ticks of detail::timestamp in kIdleBudgetNs; 0 if the timestamp is unusable.
-constexpr double kIdleBudgetNs = 100000.0;
+// Ticks of detail::timestamp in kIdleBudgetNs; 0 without a usable timestamp.
 uint64_t idleBudgetTicks() {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+  constexpr double kIdleBudgetNs = 100000.0;
   static const uint64_t ticks = static_cast<uint64_t>(kIdleBudgetNs * timestampTicksPerNs());
   return ticks;
-}
+#else
+  return 0;
 #endif // DISPENSO_HAS_TIMESTAMP
+}
 
-// An idle thread's run in the shared job: once it has run kMinRun tasks or taken kIdleBudgetNs,
+// An idle thread's run in the shared job: once it has run minRun() tasks or taken kIdleBudgetNs,
 // whichever comes first, it stops as soon as the pool's central queue has work, and after kMaxRun
 // tasks in any case so fork-join jobs are looked at too. The count keeps runs of tiny tasks
 // together (8 cost nested_pool 1.2-1.4x at 56 threads, 16-64 were within noise of each other);
-// the time bounds the wait of a task queued behind long ones (24 ms behind 1 ms tasks with the
-// count alone, 1 ms with both). The clock is read after the 1st, 2nd, 4th, 8th and 16th task, so
-// a queued task waits for at most 24 shared tasks, and for less when they are long: one task if it
-// alone outlasts the budget, else up to about 1.5x the budget. The hint is read only once the count
-// or the budget is reached (then before each further task): its line is written by every enqueue,
-// and reading it before every task from the first cost nested_pool 1.4-1.9x.
+// the time bounds the wait of a task queued behind long ones (24 ms behind 1 ms tasks with a
+// count of 24 alone, 1 ms with both; without a timestamp the count is 24). The clock is read after
+// the 1st, 2nd, 4th, 8th and 16th task and every 8th after that, so a queued task waits for one
+// shared task if that alone outlasts the budget, else for about the budget plus up to 8 tasks, and
+// never for more than minRun() (ran counts attempts to take a task, so these counts can be off by
+// one or two). The hint is read only once the count or the budget is reached (then before each
+// further task): its line is written by every enqueue, and reading it before every task from the
+// first cost nested_pool 1.4-1.9x.
 struct StopForQueue {
-  static constexpr int kMinRun = 24;
+  // With a clock; without one (no timestamp, or one whose calibration failed) only the count
+  // bounds the wait, so it is smaller.
+  static constexpr int kMinRunTimed = 64;
+  static constexpr int kMinRunUntimed = 24;
+  static int minRun() {
+    static const int n = idleBudgetTicks() != 0 ? kMinRunTimed : kMinRunUntimed;
+    return n;
+  }
   static constexpr int kMaxRun = 256;
-  explicit StopForQueue(const ThreadPool& p) : pool(p) {}
+  explicit StopForQueue(const ThreadPool& p) : pool(p), minRunHere(minRun()) {}
   const ThreadPool& pool;
+  const int minRunHere;
   int ran = 0;
+  bool spent = false;
   uint64_t start = 0;
-  // Whether the run has taken kIdleBudgetNs, read after the 1st, 2nd, 4th, 8th and 16th task.
-  bool overBudget() const {
+  // Whether the run has taken kIdleBudgetNs: read after the 1st, 2nd, 4th, 8th and 16th task, then
+  // every 8th; once true it stays true.
+  bool overBudget() {
 #if defined(DISPENSO_HAS_TIMESTAMP)
-    if ((ran & (ran - 1)) != 0) {
-      return false;
+    if (!spent && (ran < 16 ? (ran & (ran - 1)) == 0 : (ran & 7) == 0)) {
+      const uint64_t budget = idleBudgetTicks();
+      spent = budget != 0 && timestampRelaxed() - start >= budget;
     }
-    const uint64_t budget = idleBudgetTicks();
-    return budget != 0 && timestampRelaxed() - start >= budget;
+    return spent;
 #else
     return false;
 #endif // DISPENSO_HAS_TIMESTAMP
@@ -237,9 +251,7 @@ struct StopForQueue {
 #if defined(DISPENSO_HAS_TIMESTAMP)
       start = timestampRelaxed();
 #endif // DISPENSO_HAS_TIMESTAMP
-    } else if ((ran >= kMinRun || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
-      // The hint is read only here: producers write its line with every enqueue, so a read
-      // before every task cost 1.9x on nested_pool.
+    } else if ((ran >= minRunHere || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
       return true;
     }
     ++ran;
@@ -369,9 +381,20 @@ void wsMopUp(WsJob* ws) {
 
 void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
   ws->tokens.fetch_add(1, std::memory_order_relaxed);
-  publishTask<false>(
-      [this, ws]() { runToken(ws); },
-      [this](auto&& task) { pool_.schedulePlaced(std::move(task), ForceQueuingTag()); });
+#if defined(__cpp_exceptions)
+  try {
+#endif // __cpp_exceptions
+    publishTask<false>(
+        [this, ws]() { runToken(ws); },
+        [this](auto&& task) { pool_.schedulePlaced(std::move(task), ForceQueuingTag()); });
+#if defined(__cpp_exceptions)
+  } catch (...) {
+    // A token only invites idle threads: the pushes it was for still run (on their thread, or
+    // through the set's waiter), and the push that armed it has already been counted and
+    // published, so the schedule must not throw. Uncount the token so later pushes arm again.
+    ws->tokens.fetch_sub(1, std::memory_order_relaxed);
+  }
+#endif // __cpp_exceptions
 }
 
 void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
