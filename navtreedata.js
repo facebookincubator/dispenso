@@ -28,6 +28,7 @@ var NAVTREE =
     [ "Getting Started", "getting_started.html", null ],
     [ "Building Dispenso", "building.html", null ],
     [ "Frequently Asked Questions", "faq.html", null ],
+    [ "Blocking, Waiting, and Deadlock", "blocking_and_deadlock.html", null ],
     [ "Migrating from Intel TBB to Dispenso", "md_migrating__from__tbb.html", null ],
     [ "Migrating from OpenMP to Dispenso", "md_migrating__from__openmp.html", null ],
     [ "Topics", "topics.html", "topics" ],
@@ -51,7 +52,7 @@ var NAVTREE =
 var NAVTREEINDEX =
 [
 "annotated.html",
-"classdispenso_1_1_small_vector.html"
+"classdispenso_1_1_single_thread_executor.html"
 ];
 
 var SYNCONMSG = 'click to disable panel synchronisation';

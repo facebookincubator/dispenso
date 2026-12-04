@@ -161,9 +161,9 @@ class dispenso::Future&lt; Result &gt;</div><p>A class that implements a hybrid 
 <li><code>dispenso::future</code> can be shared around like <code>std::experimental::shared_future</code>, and wait/get functions may be called concurrently from multiple threads.</li>
 </ol>
 <p><a class="el" href="classdispenso_1_1_future.html">Future</a> is thread-safe to call into, with the usual caveats (one thread may not be calling anything on the <a class="el" href="classdispenso_1_1_future.html">Future</a> while another thread assigns to it or destructs it). It is thread-safe to assign or destruct on one copy of a <a class="el" href="classdispenso_1_1_future.html">Future</a> while making calls on another copy of a <a class="el" href="classdispenso_1_1_future.html">Future</a> with the same backing state.</p>
-<p>Because <a class="el" href="classdispenso_1_1_future.html">Future</a> is designed to work well with the dispenso <a class="el" href="classdispenso_1_1_task_set.html">TaskSet</a> and <a class="el" href="classdispenso_1_1_thread_pool.html">ThreadPool</a>, <a class="el" href="classdispenso_1_1_future.html">Future</a> aggressively work steals in <code>get</code> and <code>wait</code> functions. This prevents deadlock due to thread pool resource starvation, similar to how TaskSets avoid that flavor of deadlock. It is important to note that deadlock is still possible due to traditional cyclic dependency, e.g. <a class="el" href="classdispenso_1_1_future.html">Future</a> A and <a class="el" href="classdispenso_1_1_future.html">Future</a> B which wait on each other. Just as with a cyclic mutex locking requirement, cyclic <a class="el" href="classdispenso_1_1_future.html">Future</a> waits are considered programmer error. </p>
+<p>Because <a class="el" href="classdispenso_1_1_future.html">Future</a> is designed to work well with the dispenso <a class="el" href="classdispenso_1_1_task_set.html">TaskSet</a> and <a class="el" href="classdispenso_1_1_thread_pool.html">ThreadPool</a>, <code>get</code> and <code>wait</code> run the <a class="el" href="classdispenso_1_1_future.html">Future</a>'s functor on the calling thread if no thread has started it yet. This prevents deadlock due to thread pool resource starvation, similar to how TaskSets avoid that flavor of deadlock. It is important to note that deadlock is still possible due to traditional cyclic dependency, e.g. <a class="el" href="classdispenso_1_1_future.html">Future</a> A and <a class="el" href="classdispenso_1_1_future.html">Future</a> B which wait on each other. Just as with a cyclic mutex locking requirement, cyclic <a class="el" href="classdispenso_1_1_future.html">Future</a> waits are considered programmer error. See <a class="el" href="blocking_and_deadlock.html">Blocking, Waiting, and Deadlock</a>. </p>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00070">70</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00071">71</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="ab7cdf5be1df80fb28505a280206e8168" name="ab7cdf5be1df80fb28505a280206e8168"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#ab7cdf5be1df80fb28505a280206e8168">&#9670;&#160;</a></span>Future() <span class="overload">[1/6]</span></h2>
@@ -191,7 +191,7 @@ template&lt;typename Result &gt; </div>
 </div><div class="memdoc">
 <p>Construct an invalid <a class="el" href="classdispenso_1_1_future.html">Future</a>. </p>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00077">77</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00078">78</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -227,7 +227,7 @@ template&lt;typename Result &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00084">84</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00085">85</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -265,7 +265,7 @@ template&lt;typename Result &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00086">86</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00087">87</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -301,7 +301,7 @@ template&lt;typename Result &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00094">94</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00095">95</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -339,7 +339,7 @@ template&lt;typename Result &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00096">96</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00097">97</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -394,7 +394,7 @@ template&lt;typename F , typename Schedulable &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00113">113</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00114">114</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -454,7 +454,7 @@ template&lt;typename Result &gt; </div>
 <p>Get the result of the future functor. This function blocks until the result is ready.</p>
 <dl class="section return"><dt>Returns</dt><dd>A const reference to the result's value. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00221">221</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00222">222</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -485,7 +485,7 @@ template&lt;typename Result &gt; </div>
 <p>Is the <a class="el" href="classdispenso_1_1_future.html">Future</a> ready?</p>
 <dl class="section return"><dt>Returns</dt><dd><code>true</code> if the value associated with this <a class="el" href="classdispenso_1_1_future.html">Future</a> has already be computed, and <code>get</code> can return the value immediately. Returns <code>false</code> if the functor is logically queued, or is in progress. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00164">164</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00165">165</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -516,7 +516,7 @@ template&lt;typename Result &gt; </div>
 <p>Is this <a class="el" href="classdispenso_1_1_future.html">Future</a> valid?</p>
 <dl class="section return"><dt>Returns</dt><dd><code>true</code> if the <a class="el" href="classdispenso_1_1_future.html">Future</a> was constructed with a functor/schedulable, with result value, or indirectly from a <a class="el" href="classdispenso_1_1_future.html">Future</a> that was constructed one of those ways. <code>false</code> if the <a class="el" href="classdispenso_1_1_future.html">Future</a> was constructed via the default constructor, or indrectly from a <a class="el" href="classdispenso_1_1_future.html">Future</a> that was constructed that way. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00153">153</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00154">154</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -547,7 +547,7 @@ template&lt;typename Result &gt; </div>
 <p>Wait until <code>is_ready</code> is <code>true</code>.</p>
 <dl class="section note"><dt>Note</dt><dd>This function will invoke the functor if it is still logically queued. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00173">173</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00174">174</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -587,7 +587,7 @@ template&lt;class Rep , class Period &gt; </div>
 <dl class="section return"><dt>Returns</dt><dd><code>std::future_status::ready</code> if <code>get</code> can return immediately, <code>std::future_status::timeout</code> if the function timed out while waiting.</dd></dl>
 <dl class="section note"><dt>Note</dt><dd>This function may invoke the functor if it is still logically queued, and <code>std::launch::deferred</code> was specified at construction. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00189">189</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00190">190</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -627,7 +627,7 @@ template&lt;class Clock , class Duration &gt; </div>
 <dl class="section return"><dt>Returns</dt><dd><code>std::future_status::ready</code> if <code>get</code> can return immediately, <code>std::future_status::timeout</code> if the function timed out while waiting.</dd></dl>
 <dl class="section note"><dt>Note</dt><dd>This function may invoke the functor if it is still logically queued, and <code>std::launch::deferred</code> was specified at construction. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00204">204</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00205">205</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -656,7 +656,7 @@ template&lt;typename R &gt; </div>
 </table>
 </div><div class="memdoc">
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00267">267</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00268">268</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
@@ -694,7 +694,7 @@ template&lt;typename T &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00603">603</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="future_8h_source.html#l00604">604</a> of file <a class="el" href="future_8h_source.html">future.h</a>.</p>
 
 </div>
 </div>
