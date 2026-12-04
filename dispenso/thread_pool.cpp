@@ -8,10 +8,12 @@
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/quanta.h>
+#include <dispenso/detail/thread_state.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/detail/ws_job.h>
 #include <dispenso/thread_pool.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <new>
@@ -40,7 +42,11 @@
 #endif // DISPENSO_POOL_NUMA_SPREAD
 
 namespace {
-using NodeSets = std::vector<dispenso::CpuSet>;
+// The node sets in binding order, and each set's NUMA node number.
+struct NodeSets {
+  std::vector<dispenso::CpuSet> sets;
+  std::vector<int32_t> nodes;
+};
 
 // The CPUs of each NUMA node the process may run on (its affinity mask, so taskset and cgroup
 // limits hold), one set per node that has any, the creating thread's node first. Empty when that is
@@ -71,11 +77,13 @@ std::shared_ptr<const NodeSets> processNodeSets() {
       }
     }
     if (set.count() > 0) {
-      sets->push_back(set);
+      sets->sets.push_back(set);
+      sets->nodes.push_back(node);
     }
   }
-  if (sets->size() < 2) {
-    sets->clear();
+  if (sets->sets.size() < 2) {
+    sets->sets.clear();
+    sets->nodes.clear();
   }
 #endif // DISPENSO_POOL_NUMA_SPREAD && __linux__
   return sets;
@@ -88,26 +96,46 @@ constexpr size_t kCompactPoolThreads = 8;
 // Binds pool thread `ring` of `n` to its node. A small pool (see kCompactPoolThreads) takes the
 // creator's node; a larger one spreads in contiguous blocks of threads sized by each node's CPUs,
 // so a wake group (consecutive threads) shares a node.
-void bindToNode(const NodeSets& sets, size_t ring, size_t n) {
-  if (sets.empty() || n == 0) {
-    return;
-  }
+// The index in `nodeSets.sets` of the node pool thread `ring` of `n` is bound to; requires a
+// non-empty set list.
+size_t nodeIndexOfRing(const NodeSets& nodeSets, size_t ring, size_t n) {
+  const auto& sets = nodeSets.sets;
   if (n <= kCompactPoolThreads && n < static_cast<size_t>(sets.front().count())) {
-    sets.front().bindCurrentThread();
-    return;
+    return 0;
   }
   size_t total = 0;
   for (const auto& set : sets) {
     total += static_cast<size_t>(set.count());
   }
   size_t cumulative = 0;
-  for (const auto& set : sets) {
-    cumulative += static_cast<size_t>(set.count());
-    if (ring < n * cumulative / total || &set == &sets.back()) {
-      set.bindCurrentThread();
-      return;
+  for (size_t i = 0; i < sets.size(); ++i) {
+    cumulative += static_cast<size_t>(sets[i].count());
+    if (ring < n * cumulative / total) {
+      return i;
     }
   }
+  return sets.size() - 1;
+}
+
+void bindToNode(const NodeSets& nodeSets, size_t ring, size_t n) {
+  if (nodeSets.sets.empty() || n == 0) {
+    return;
+  }
+  nodeSets.sets[nodeIndexOfRing(nodeSets, ring, n)].bindCurrentThread();
+}
+
+// Tells the wake state which node each wake group's threads are bound to (a group's first thread's
+// node), so wakes try the waker's node first.
+void setWakeNodes(dispenso::detail::PoolWakeState& ws, const NodeSets& nodeSets, size_t n) {
+  if (nodeSets.sets.empty() || n == 0) {
+    return;
+  }
+  std::vector<int32_t> groupNodes;
+  for (int32_t g = 0; g < ws.numGroups(); ++g) {
+    const size_t ring = static_cast<size_t>(g) * static_cast<size_t>(ws.groupSize());
+    groupNodes.push_back(nodeSets.nodes[nodeIndexOfRing(nodeSets, ring, n)]);
+  }
+  ws.setGroupNodes(groupNodes);
 }
 } // namespace
 
@@ -229,6 +257,21 @@ inline bool ThreadPool::PerThreadData::running() {
   return running_.load(std::memory_order_acquire);
 }
 
+namespace {
+// The machine's topology is read once per process (from sysfs on Linux: about 850 file reads and
+// 8-15 ms on a two-socket 112-thread Xeon). The first pool's first thread reads it while the
+// constructor starts the other threads, and the constructor then waits for the read, so that a
+// constructed pool is ready: a 111-thread pool constructs in 20 ms (15 ms without the read, 30 ms
+// reading it before starting the threads). Left to the first thread alone, the read delayed the
+// first task by that much when the thread was the pool's only one (12 ms on 2 CPUs,
+// TimedTaskTest.RunDetach).
+void readTopologyOnFirstThread(int32_t ringIdx) {
+  if (ringIdx == 0) {
+    (void)dispenso::detail::adaptTopology();
+  }
+}
+} // namespace
+
 ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
     : poolLoadMultiplier_(poolLoadMultiplier),
       poolLoadFactor_(static_cast<ssize_t>(getAdjustedThreadCount(n) * poolLoadMultiplier)),
@@ -237,9 +280,6 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       fj_(new(fjPages_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
-  // The machine's topology, read once per process (from sysfs on Linux, thousands of reads on a
-  // large machine): here rather than in the first job that needs it.
-  (void)detail::adaptTopology();
 #if defined DISPENSO_DEBUG
   assert(poolLoadMultiplier > 0);
 #endif // DISPENSO_DEBUG
@@ -249,6 +289,7 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
   if (adjustedN > 0) {
     numRings_.store(adjustedN, std::memory_order_release);
     auto ws = detail::makeAligned<detail::PoolWakeState>(static_cast<int32_t>(adjustedN));
+    setWakeNodes(*ws, *processNodeSets(), adjustedN);
     auto* rawWs = ws.get();
     wakeStateGraveyard_.push_back(std::move(ws));
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&wakeState_);
@@ -266,15 +307,23 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       threads_.back().setThread(
           std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
             bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            readTopologyOnFirstThread(ringIdx);
             threadLoopWake(back, ringIdx);
           }));
     } else {
       threads_.back().setThread(
           std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
             bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            readTopologyOnFirstThread(ringIdx);
             threadLoopPoll(back, ringIdx);
           }));
     }
+  }
+
+  // Wait for the first thread to finish reading the topology (adaptTopology() blocks until it has),
+  // so that a constructed pool is ready; see readTopologyOnFirstThread.
+  if (adjustedN > 0) {
+    (void)detail::adaptTopology();
   }
 }
 
@@ -286,6 +335,18 @@ ThreadPool::PerThreadData::~PerThreadData() {}
 // central queue on every iteration and each failure counts once; after that
 // each failure counts twice, and the central queue is checked only every
 // kQueueCheckInterval iterations (staggered by ring), the ring every time.
+//
+// Counting twice keeps failCount odd through the full phase, and the checks
+// below mask it as it is. So in that phase only odd-numbered rings poll the
+// central queue (every fourth iteration, as (odd + odd) & 7 cycles through
+// 0, 2, 4, 6), and no thread looks for a cold fork-join job: a spinner finds
+// one as it parks (the job check before waitOnThread). Halving failCount for
+// the masks, so every ring polls every eighth iteration and fork-join jobs are
+// seen while spinning, was tried on a 112-thread Xeon (2026-11): mostly-idle
+// pools took 25-30% longer and used 18-37% more CPU, small task sets on two
+// threads ran 16-30% slower, and nothing gained consistently. Half the
+// threads polling the shared queue, half as often each, is the faster policy;
+// keep it in mind when changing any of these intervals.
 // Override via -DDISPENSO_TUNE_SPIN_CHECK_INTERVAL / -DDISPENSO_TUNE_FIXED_SPIN_ITERS.
 #if defined(DISPENSO_TUNE_SPIN_CHECK_INTERVAL)
 static constexpr int kSpinCheckInterval = DISPENSO_TUNE_SPIN_CHECK_INTERVAL;
@@ -479,13 +540,20 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         // searching looks at the queue once more after it stops counting as searching. A producer
         // that saw threads searching may have woken nobody, and the queue hint may have been
         // cleared over its task; it fences after its enqueue (setQueueHint) before reading the
-        // sleep counts, so either it sees us asleep or we see its task here. While others still
-        // search, the last of them looks (size_approx reads every producer's queue, too costly for
-        // every thread that parks).
+        // sleep counts, and we fence before looking, so either it sees us asleep or we see its task
+        // here. Its fence is the light side of an asymmetric pair and ours the heavy one (a
+        // membarrier where the OS has one), so only this path, once per idle spell, pays. While
+        // others still search, the last of them looks (size_approx reads every producer's queue,
+        // too costly for every thread that parks).
         bool queued = false;
-        if (searchingThreads(*ws, ws->totalSleeping()) <= 0 && work_.size_approx() != 0) {
-          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
-          queued = true;
+        if (searchingThreads(*ws, ws->totalSleeping()) <= 0) {
+          // Pairs with producers' light enqueue fence: either they see our sleep bit or we see
+          // their task.
+          enqueueFence_.heavy();
+          if (work_.size_approx() != 0) {
+            centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+            queued = true;
+          }
         }
         if (jobAppeared || queued) {
           ws->exitSleep(ringIndex);
@@ -650,20 +718,20 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
   // The shared jobs this thread found nothing to take in: their slots only go from unclaimed to
   // claimed, so a later look at the same job finds nothing either. Each job's scan reads a line
   // per slot, and every idle participant of a region scans, so this keeps them off those lines.
-  struct Seen {
-    const ThreadPool* pool = nullptr;
-    uint64_t gen[kForkJoinSlots] = {};
-  };
-  static DISPENSO_THREAD_LOCAL Seen seen;
-  if (seen.pool != this) {
-    seen = Seen{};
-    seen.pool = this;
+  detail::ThreadState& state = detail::threadState();
+  static_assert(
+      sizeof(state.openJobsSeen) / sizeof(state.openJobsSeen[0]) == kForkJoinSlots,
+      "one generation per fork-join slot");
+  uint64_t* seenGen = state.openJobsSeen;
+  if (state.openJobsPool != this) {
+    std::fill(seenGen, seenGen + kForkJoinSlots, uint64_t{0});
+    state.openJobsPool = this;
   }
   size_t ran = 0;
   for (size_t k = 0; k < kForkJoinSlots; ++k) {
     ForkJoinSlot& o = fj().jobs[k];
     uint64_t gen = o.gen.load(std::memory_order_acquire);
-    if (!(gen & 1) || seen.gen[k] == gen) {
+    if (!(gen & 1) || seenGen[k] == gen) {
       continue;
     }
     detail::JobDescriptor* job = o.job.load(std::memory_order_acquire);
@@ -684,7 +752,7 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
         view, policy, hint * detail::ForkJoinTree::kFanout, detail::ForkJoinTree::kFanout);
     if (took == 0 && ownership != detail::JobOwnership::kOwned) {
       // (In an owned job, slots refused before the owners were late may be taken later.)
-      seen.gen[k] = gen;
+      seenGen[k] = gen;
     }
     ran += took;
   }
@@ -952,6 +1020,7 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     numRings_.store(n, std::memory_order_release);
 
     auto newWake = detail::makeAligned<detail::PoolWakeState>(static_cast<int32_t>(n));
+    setWakeNodes(*newWake, *processNodeSets(), n);
     auto* rawNewWake = newWake.get();
     // Retained for the lifetime of the pool — never freed here. Freeing a retired
     // PoolWakeState would race a concurrent lock-free schedule() that still holds
@@ -1069,9 +1138,11 @@ ThreadPool::~ThreadPool() {
 }
 ThreadPool& globalThreadPool() {
   // It should be illegal to access globalThreadPool after exiting main.
-  // We default to hardware threads minus one because the calling thread usually is involved in
-  // computation.
-  static ThreadPool pool(std::thread::hardware_concurrency() - 1);
+  // We default to the hardware threads this process may run on, minus one because the calling
+  // thread usually is involved in computation. Counting the affinity mask (taskset, cpusets, job
+  // objects) instead of hardware_concurrency() keeps a restricted process from oversubscribing, and
+  // on Windows counts every processor group, not only the calling thread's.
+  static ThreadPool pool(static_cast<size_t>(CpuSet::availableCount() - 1));
   return pool;
 }
 

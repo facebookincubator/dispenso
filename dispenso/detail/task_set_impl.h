@@ -17,6 +17,7 @@
 
 #include <exception>
 
+#include <dispenso/detail/module_slot.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/thread_pool.h>
 
@@ -68,7 +69,18 @@ struct ThreadTaskStack {
     ++size;
   }
 };
-DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStack();
+// The calling thread's stack, which the library owns.
+DISPENSO_DLL_ACCESS ThreadTaskStack& threadTaskStackImpl();
+
+// Through this module's slot (see ModuleSlot): it is read around every task.
+DISPENSO_INLINE ThreadTaskStack& threadTaskStack() {
+  ThreadTaskStack* s = ModuleSlot<ThreadTaskStack>::get();
+  if (DISPENSO_EXPECT(s == nullptr, false)) {
+    s = &threadTaskStackImpl();
+    ModuleSlot<ThreadTaskStack>::get() = s;
+  }
+  return *s;
+}
 
 // Makes a task set the thread's current parent for the scope, unless it already is (a set
 // running its own tasks recursively). One thread-local lookup for the push, the check and the

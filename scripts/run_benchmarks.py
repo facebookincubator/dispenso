@@ -42,6 +42,41 @@ DEFAULT_SOURCE_DIR = SCRIPT_DIR.parent
 DEFAULT_BUILD_DIR = Path(tempfile.gettempdir()) / "dispenso-build"
 
 
+ALIGN_LOOPS_FLAG = "-falign-loops=64"
+
+
+def with_loop_alignment(cmake_args: Optional[List[str]]) -> List[str]:
+    """cmake_args with -falign-loops=64 added to CMAKE_CXX_FLAGS, where the compiler takes it.
+
+    Tight-loop timings move by up to 50% with code placement alone (a change elsewhere shifts a
+    hot loop across a fetch boundary); aligning every loop to 64 bytes removes most of that, so an
+    A/B measures the change rather than where the linker put it. Probed with the compiler the
+    build will use, with -Werror, so a compiler that only warns about the flag is left alone.
+    """
+    args = list(cmake_args or [])
+    if platform.system() == "Windows" or any(ALIGN_LOOPS_FLAG in a for a in args):
+        return args
+    compiler = os.environ.get("CXX", "c++")
+    for a in args:
+        m = re.match(r"-DCMAKE_CXX_COMPILER(?::\w+)?=(.+)", a)
+        if m:
+            compiler = m.group(1)
+    try:
+        probe = subprocess.run(
+            [compiler, ALIGN_LOOPS_FLAG, "-Werror", "-fsyntax-only", "-x", "c++", "-"],
+            input="int main() { return 0; }\n", capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return args
+    if probe.returncode != 0:
+        return args
+    for i, a in enumerate(args):
+        m = re.match(r"(-DCMAKE_CXX_FLAGS(?::\w+)?=)(.*)", a)
+        if m:
+            args[i] = f"{m.group(1)}{m.group(2)} {ALIGN_LOOPS_FLAG}".replace("= ", "=")
+            return args
+    return args + [f"-DCMAKE_CXX_FLAGS={ALIGN_LOOPS_FLAG}"]
+
+
 def get_machine_info() -> Dict[str, Any]:
     """Gather machine information for benchmark context."""
     info = {
@@ -63,6 +98,17 @@ def get_machine_info() -> Dict[str, Any]:
             match = re.search(r"model name\s*:\s*(.+)", cpuinfo)
             if match:
                 info["cpu_model"] = match.group(1).strip()
+            # Arm kernels list no model name, only implementer and part numbers; lscpu maps
+            # those to names (Neoverse-N1, ...).
+            if "cpu_model" not in info:
+                lscpu = subprocess.run(["lscpu"], capture_output=True, text=True)
+                vendor = re.search(r"^Vendor ID:\s*(.+)$", lscpu.stdout, re.M)
+                model = re.search(r"^Model name:\s*(.+)$", lscpu.stdout, re.M)
+                if model:
+                    name = model.group(1).strip()
+                    if vendor and vendor.group(1).strip() not in name:
+                        name = f"{vendor.group(1).strip()} {name}"
+                    info["cpu_model"] = name
             # Count cores
             info["cpu_cores"] = cpuinfo.count("processor\t:")
             # Get cache info
@@ -108,6 +154,19 @@ def get_machine_info() -> Dict[str, Any]:
         except Exception as e:
             info["cpu_info_error"] = str(e)
 
+    elif platform.system() == "FreeBSD":
+        for key, field in (("hw.model", "cpu_model"), ("hw.ncpu", "cpu_cores"),
+                           ("hw.physmem", "memory_bytes")):
+            try:
+                result = subprocess.run(["sysctl", "-n", key], capture_output=True, text=True)
+                if result.returncode == 0 and result.stdout.strip():
+                    value = result.stdout.strip()
+                    info[field] = int(value) if field != "cpu_model" else value
+            except Exception as e:
+                info["cpu_info_error"] = str(e)
+        if "memory_bytes" in info:
+            info["memory_gb"] = round(info.pop("memory_bytes") / 1024 / 1024 / 1024, 1)
+
     elif platform.system() == "Windows":
         try:
             import winreg
@@ -136,6 +195,8 @@ def get_machine_info() -> Dict[str, Any]:
 
         info["cpu_cores"] = os.cpu_count()
 
+    if not info.get("cpu_cores"):
+        info["cpu_cores"] = os.cpu_count()
     return info
 
 
@@ -462,6 +523,21 @@ def _discover_benchmark_targets(build_dir: Path, pattern: str) -> List[str]:
         return []
 
 
+def _keep_going_flags(build_dir: Path) -> List[str]:
+    """Native build-tool flags that keep building past a failed target."""
+    try:
+        cache = (build_dir / "CMakeCache.txt").read_text(errors="replace")
+    except OSError:
+        return []
+    m = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", cache, re.M)
+    gen = m.group(1) if m else ""
+    if "Ninja" in gen:
+        return ["--", "-k", "0"]
+    if "Makefiles" in gen:
+        return ["--", "-k"]
+    return []  # MSBuild and Xcode already build the other targets.
+
+
 def configure_and_build(
     source_dir: Path,
     build_dir: Path,
@@ -469,6 +545,7 @@ def configure_and_build(
     clean: bool = False,
     benchmark_filter: Optional[str] = None,
     extra_cmake_args: Optional[List[str]] = None,
+    keep_going: bool = False,
 ) -> bool:
     """Configure and build dispenso benchmarks.
 
@@ -480,6 +557,8 @@ def configure_and_build(
         benchmark_filter: If set, attempt to build only matching benchmark targets.
         extra_cmake_args: Additional cmake flags (e.g., -DCMAKE_CXX_COMPILER=g++-13).
             Pass -G "generator" here to override CMake's default generator.
+        keep_going: Build every target that compiles even when some fail (the
+            result is still False then).
 
     Returns:
         True on success, False on failure.
@@ -535,6 +614,7 @@ def configure_and_build(
         if targets:
             print(f"Building {len(targets)} matching target(s): {', '.join(targets)}")
             sys.stdout.flush()
+            all_built = True
             for target in targets:
                 target_cmd = [
                     "cmake",
@@ -549,8 +629,10 @@ def configure_and_build(
                 result = subprocess.run(target_cmd)
                 if result.returncode != 0:
                     print(f"Error: build failed for target {target}")
-                    return False
-            return True
+                    if not keep_going:
+                        return False
+                    all_built = False
+            return all_built
         else:
             print("No matching targets discovered, building all...")
 
@@ -564,6 +646,8 @@ def configure_and_build(
         "--config",
         "Release",
     ]
+    if keep_going:
+        build_cmd += _keep_going_flags(build_dir)
     result = subprocess.run(build_cmd)
     if result.returncode != 0:
         print("Error: build failed")
@@ -907,7 +991,15 @@ def main():
         "auto-detected value for the same name.",
     )
 
+    parser.add_argument(
+        "--no-align-loops",
+        action="store_true",
+        help=f"do not add {ALIGN_LOOPS_FLAG} (added by default for GCC and Clang)",
+    )
+
     args = parser.parse_args()
+    if not args.no_align_loops:
+        args.cmake_args = with_loop_alignment(args.cmake_args)
 
     # Gather machine info
     print("Gathering machine information...")

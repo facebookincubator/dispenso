@@ -33,6 +33,11 @@ else()
   add_library(dispenso STATIC ${SOURCES} ${HEADERS})
 endif()
 
+if(NOT DISPENSO_ASYMMETRIC_FENCE)
+  # Only the library's own sources test it (asymmetric_fence.cpp); headers ask the library.
+  target_compile_definitions(dispenso PRIVATE DISPENSO_NO_ASYMMETRIC_FENCE)
+endif()
+
 # Same name the installed package exports, so consumers that vendor dispenso via
 # add_subdirectory() or FetchContent can link Dispenso::dispenso too, and switch
 # between vendored and installed copies without touching their CMake.

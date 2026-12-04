@@ -6,6 +6,7 @@
  */
 
 #include <dispenso/detail/small_buffer_allocator_impl.h>
+#include <dispenso/detail/thread_state.h>
 #include <dispenso/small_buffer_allocator.h>
 
 #include <new>
@@ -13,23 +14,20 @@
 namespace dispenso {
 namespace detail {
 
-namespace {
-DISPENSO_THREAD_LOCAL SmallBufferThreadCaches g_threadCaches;
-DISPENSO_THREAD_LOCAL bool g_threadCachesBound = false;
-} // namespace
-
 SmallBufferThreadCaches* smallBufferThreadCachesImpl() {
-  if (!g_threadCachesBound) {
-    SmallBufferAllocator<4>::bindThreadCache(g_threadCaches.bySize[0]);
-    SmallBufferAllocator<8>::bindThreadCache(g_threadCaches.bySize[1]);
-    SmallBufferAllocator<16>::bindThreadCache(g_threadCaches.bySize[2]);
-    SmallBufferAllocator<32>::bindThreadCache(g_threadCaches.bySize[3]);
-    SmallBufferAllocator<64>::bindThreadCache(g_threadCaches.bySize[4]);
-    SmallBufferAllocator<128>::bindThreadCache(g_threadCaches.bySize[5]);
-    SmallBufferAllocator<256>::bindThreadCache(g_threadCaches.bySize[6]);
-    g_threadCachesBound = true;
+  ThreadState& s = threadState();
+  SmallBufferThreadCaches& caches = s.caches;
+  if (!s.cachesBound) {
+    SmallBufferAllocator<4>::bindThreadCache(caches.bySize[0]);
+    SmallBufferAllocator<8>::bindThreadCache(caches.bySize[1]);
+    SmallBufferAllocator<16>::bindThreadCache(caches.bySize[2]);
+    SmallBufferAllocator<32>::bindThreadCache(caches.bySize[3]);
+    SmallBufferAllocator<64>::bindThreadCache(caches.bySize[4]);
+    SmallBufferAllocator<128>::bindThreadCache(caches.bySize[5]);
+    SmallBufferAllocator<256>::bindThreadCache(caches.bySize[6]);
+    s.cachesBound = true;
   }
-  return &g_threadCaches;
+  return &caches;
 }
 
 SmallBufferThreadCache& smallBufferThreadCacheEntry(size_t ordinal) {

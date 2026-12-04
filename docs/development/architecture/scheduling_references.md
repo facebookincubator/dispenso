@@ -113,6 +113,9 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 - **Leapfrogging.** D. B. Wagner, B. G. Calder. *Leapfrogging: A Portable Technique for Implementing
   Efficient Futures.* PPoPP 1993; as used in Wool and Lace. Took: nothing yet (the job region has
   no blocking joins). Status: **considered** for blocking joins.
+- **A-Steal.** K. Agrawal, Y. He, C. E. Leiserson. *Adaptive Work Stealing with Parallelism
+  Feedback.* PPoPP 2007. Took: nothing yet. Status: **considered** for sizing a job region's
+  participants by demand.
 
 - **Continuation stealing in C++.** C. J. Williams et al. (author list to confirm). *Libfork:
   Portable Continuation-Stealing With Stackless Coroutines.* IEEE TPDS 2025.
@@ -142,6 +145,16 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   that leaves work behind arms another steal token, so thieves multiply while the work lasts.
   Status: **adopted**.
 
+- **Asymmetric fences.** D. Goldblatt. *Asymmetric Fences.* WG21 P1202
+  (<https://wg21.link/p1202>); folly's `asymmetric_thread_fence_light`/`_heavy`
+  (`folly/synchronization/AsymmetricThreadFence.h`); liburcu's membarrier flavour (M. Desnoyers et
+  al., *User-Level Implementations of Read-Copy Update*, IEEE TPDS 2012); Linux `membarrier(2)` and
+  Windows `FlushProcessWriteBuffers`. Took: for the store-buffering handshake between a producer
+  and the last thread to stop searching (above), the producer's side, run on every enqueue, is a
+  compiler barrier, and the parking thread's side makes every running thread of the process
+  execute a full fence (`detail::AsymmetricFence`). Symmetric fences where the OS has no such
+  call. Status: **adopted**.
+
 - **Competitive spinning (ski rental).** A. R. Karlin, K. Li, M. S. Manasse, S. Owicki. *Empirical Studies of Competitive Spinning for a Shared-Memory Multiprocessor.* SOSP 1991. Took: spin about as long as giving up and coming back would cost; a job region participant waits a learned number of idle rounds before leaving the region, doubled each time it is brought back into the region it left. Status: **adopted** (job regions).
 
 ## Pipelines
@@ -165,6 +178,18 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   thread-count bucket. It learned spins of about 2.5 us and lost 17-41% on `mixed_workload`'s
   frames to a fixed 100 us spin, which also stops the permit from changing hands. Status: **tried
   / rejected** (fixed spin kept).
+- **Morsel-driven execution.** V. Leis, P. Boncz, A. Kemper, T. Neumann. *Morsel-Driven
+  Parallelism: A NUMA-Aware Query Evaluation Framework for the Many-Core Age.* SIGMOD 2014.
+  Took: nothing yet. Status: **considered** for carrying small batches through parallel stages
+  (roadmap, core scheduling: ideas for 1.8).
+
+## Graphs
+
+- **HEFT upward rank.** H. Topcuoglu, S. Hariri, M.-Y. Wu. *Performance-Effective and
+  Low-Complexity Task Scheduling for Heterogeneous Computing.* IEEE TPDS 2002. Took: nothing yet.
+  Status: **considered** for continuing with the ready dependent on the longest remaining path.
+- **OpenMP taskgraph.** *Taskgraph: A Low Contention OpenMP Tasking Framework*, arXiv:2212.04771.
+  Took: nothing yet. Status: **considered** for compiling a repeated graph into a replayable plan.
 
 ## Fork-join completion
 

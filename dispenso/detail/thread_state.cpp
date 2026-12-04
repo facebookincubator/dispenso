@@ -5,20 +5,19 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include <dispenso/detail/per_thread_info.h>
+#include <dispenso/detail/thread_state.h>
 
 namespace dispenso {
 namespace detail {
 
-namespace {
-DISPENSO_THREAD_LOCAL PerThreadInfo g_perThreadInfo;
-}
-PerThreadInfo& PerPoolPerThreadInfo::info() {
-  return g_perThreadInfo;
+DISPENSO_THREAD_LOCAL ThreadState g_threadState;
+
+PerThreadInfo& PerPoolPerThreadInfo::infoImpl() {
+  return threadState().info;
 }
 
-int& PerPoolPerThreadInfo::inlineDepth() {
-  return g_perThreadInfo.inlineDepth;
+RegionContext& regionContextImpl() {
+  return threadState().region;
 }
 
 } // namespace detail

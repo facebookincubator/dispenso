@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <dispenso/detail/module_slot.h>
 #include <dispenso/platform.h>
 
 namespace dispenso {
@@ -30,7 +31,11 @@ struct DISPENSO_CACHELINE_ALIGNED PerThreadInfo {
   int64_t inlineSeen = 0;
   uint32_t inlineAge = 0;
   const void* inlinePool = nullptr;
+  // The concurrent task set whose own deque this thread is draining (see
+  // ConcurrentTaskSet::drainOwn).
+  const void* drainingSet = nullptr;
 };
+static_assert(sizeof(PerThreadInfo) <= kCacheLineSize, "one line");
 
 class ParForRecursion {
  public:
@@ -74,27 +79,27 @@ class PerPoolPerThreadInfo {
     i.ringIndex = ringIndex;
   }
 
-  static void* producer(void* pool) {
+  DISPENSO_INLINE static void* producer(void* pool) {
     auto& i = info();
     return i.pool == pool ? i.producer : nullptr;
   }
 
-  static int32_t ringIndex(void* pool) {
+  DISPENSO_INLINE static int32_t ringIndex(void* pool) {
     auto& i = info();
     return i.pool == pool ? i.ringIndex : -1;
   }
 
-  static bool isParForRecursive(void* pool) {
+  DISPENSO_INLINE static bool isParForRecursive(void* pool) {
     auto& i = info();
     return (!i.pool || i.pool == pool) && i.parForRecursionLevel > 0;
   }
 
-  static bool isPoolRecursive(void* pool) {
+  DISPENSO_INLINE static bool isPoolRecursive(void* pool) {
     return info().pool == pool;
   }
 
   // The calling thread's record, for callers that read several of its fields at once.
-  static PerThreadInfo& current() {
+  DISPENSO_INLINE static PerThreadInfo& current() {
     return info();
   }
 
@@ -102,22 +107,39 @@ class PerPoolPerThreadInfo {
     return ParForRecursion(info().parForRecursionLevel);
   }
 
-  static int& parForRecursionLevel() {
+  DISPENSO_INLINE static int& parForRecursionLevel() {
     return info().parForRecursionLevel;
   }
 
-  DISPENSO_DLL_ACCESS static int& inlineDepth();
+  DISPENSO_INLINE static int& inlineDepth() {
+    return info().inlineDepth;
+  }
 
-  static bool canInlineSchedule() {
+  DISPENSO_INLINE static bool canInlineSchedule() {
     return inlineDepth() < kMaxInlineDepth;
   }
 
  private:
-  DISPENSO_DLL_ACCESS static PerThreadInfo& info();
+  // Through this module's slot (see ModuleSlot): the scheduler reads the record on every schedule
+  // and around every inline task.
+  DISPENSO_INLINE static PerThreadInfo& info() {
+    PerThreadInfo* i = ModuleSlot<PerThreadInfo>::get();
+    if (DISPENSO_EXPECT(i == nullptr, false)) {
+      i = &infoImpl();
+      ModuleSlot<PerThreadInfo>::get() = i;
+    }
+    return *i;
+  }
+  // The calling thread's record, which the library owns (one per thread across all modules).
+  DISPENSO_DLL_ACCESS static PerThreadInfo& infoImpl();
 };
 
 struct InlineDepthGuard {
   InlineDepthGuard() : depth_(PerPoolPerThreadInfo::inlineDepth()) {
+    ++depth_;
+  }
+  // For a caller holding the calling thread's record.
+  explicit InlineDepthGuard(PerThreadInfo& t) : depth_(t.inlineDepth) {
     ++depth_;
   }
   ~InlineDepthGuard() noexcept {

@@ -12,15 +12,12 @@
 #include <new>
 
 #include <dispenso/detail/mapped_pages.h>
+#include <dispenso/detail/thread_state.h>
 #include <dispenso/detail/weyl_probe.h>
 
 namespace dispenso {
 
 namespace detail {
-namespace {
-DISPENSO_THREAD_LOCAL ThreadTaskStack g_taskStack;
-} // namespace
-
 namespace {
 // Where the counters sit in their page: mid-page rather than at its start, since the pool's other
 // page-aligned data (job slots, region records) starts at offset 0, which maps to the same L1 set
@@ -32,27 +29,30 @@ size_t counterOffset() {
 // Each thread reuses the pages it released itself first: warm in its cache and on its NUMA node,
 // as counters inline in a set on its stack would be. Other pages come from and go to allocPages'
 // central cache, as do the pages a thread still holds when it exits.
+} // namespace
 struct ThreadCounterPages {
   static constexpr size_t kPages = 2;
   TaskSetCounters* pages[kPages] = {};
   ~ThreadCounterPages();
 };
-DISPENSO_THREAD_LOCAL ThreadCounterPages* g_threadPages = nullptr;
-// Set once the thread's cache is destroyed (thread exit): later task sets on this thread go to
-// allocPages directly.
-DISPENSO_THREAD_LOCAL bool g_threadPagesGone = false;
+namespace {
 
+// Once the thread's cache is destroyed (thread exit), later task sets on this thread go to
+// allocPages directly.
 ThreadCounterPages* threadCounterPages() {
-  if (g_threadPages == nullptr && !g_threadPagesGone) {
+  ThreadState& s = threadState();
+  if (s.counterPages == nullptr && !s.counterPagesGone) {
     static thread_local ThreadCounterPages holder;
-    g_threadPages = &holder;
+    s.counterPages = &holder;
   }
-  return g_threadPages;
+  return s.counterPages;
 }
 
 void freeCounterPage(TaskSetCounters* counters) {
   freePages(PageSpan{reinterpret_cast<char*>(counters) - counterOffset(), 1});
 }
+
+} // namespace
 
 ThreadCounterPages::~ThreadCounterPages() {
   for (TaskSetCounters*& c : pages) {
@@ -61,10 +61,10 @@ ThreadCounterPages::~ThreadCounterPages() {
       c = nullptr;
     }
   }
-  g_threadPages = nullptr;
-  g_threadPagesGone = true;
+  ThreadState& s = threadState();
+  s.counterPages = nullptr;
+  s.counterPagesGone = true;
 }
-} // namespace
 
 TaskSetCounters* acquireTaskSetCounters() {
   if (ThreadCounterPages* mine = threadCounterPages()) {
@@ -94,21 +94,22 @@ void releaseTaskSetCounters(TaskSetCounters* counters) {
   freeCounterPage(counters);
 }
 
-ThreadTaskStack& threadTaskStack() {
-  return g_taskStack;
+ThreadTaskStack& threadTaskStackImpl() {
+  return threadState().taskStack;
 }
 
 void pushThreadTaskSet(TaskSetBase* t) {
-  g_taskStack.push(t);
+  threadState().taskStack.push(t);
 }
 void popThreadTaskSet() {
+  ThreadTaskStack& stack = threadState().taskStack;
 #ifndef NDEBUG
-  if (g_taskStack.size <= 0) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", g_taskStack.size);
+  if (stack.size <= 0) {
+    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", stack.size);
     std::abort();
   }
 #endif // NDEBUG
-  --g_taskStack.size;
+  --stack.size;
 }
 } // namespace detail
 
@@ -116,7 +117,7 @@ TaskSetBase* parentTaskSet() {
   // Past kMaxSize the innermost set is not recorded. Report no parent rather than an older entry:
   // the stack records what this thread is running, which past a wait need not be an ancestor, so
   // an older entry could cascade cancellation from an unrelated set.
-  return detail::g_taskStack.top();
+  return detail::threadState().taskStack.top();
 }
 
 void TaskSetBase::trySetCurrentException(std::exception_ptr e) {
@@ -164,18 +165,13 @@ inline bool TaskSetBase::testAndResetException() {
 }
 
 namespace {
-// The set whose own deque this thread is draining (a task run from the drain drains nothing more
-// of the same set; the outer loop does).
-DISPENSO_THREAD_LOCAL const ConcurrentTaskSet* g_drainingSet = nullptr;
-// This thread's pop floor in the shared job (see wsPopFloor).
-DISPENSO_THREAD_LOCAL int64_t g_popFloor = INT64_MIN;
 // Per-thread victim sequence for the shared job's thieves and waiters.
-DISPENSO_THREAD_LOCAL detail::WeylProbe g_probe;
 detail::WeylProbe& sharedProbe(int32_t ring) {
-  if (g_probe.state == 0) {
-    g_probe = detail::WeylProbe(static_cast<uint32_t>(ring + 2)); // distinct start per thread
+  detail::WeylProbe& probe = detail::threadState().probe;
+  if (probe.state == 0) {
+    probe = detail::WeylProbe(static_cast<uint32_t>(ring + 2)); // distinct start per thread
   }
-  return g_probe;
+  return probe;
 }
 } // namespace
 
@@ -223,8 +219,9 @@ void wsDrainShared(ThreadPool& pool, WsJob* ws, int64_t mark) {
   popAndRun(ws, recordOf(pool, ws), mark);
 }
 
+// This thread's pop floor in the shared job.
 int64_t& wsPopFloor() {
-  return g_popFloor;
+  return threadState().popFloor;
 }
 
 void wsNoteSharedPush(ThreadPool& pool, WsJob* ws) {
@@ -242,7 +239,7 @@ bool wsHelpShared(ThreadPool& pool, WsJob* ws, size_t minSize) {
     return false;
   }
   const size_t own = recordOf(pool, ws);
-  bool ran = popAndRun(ws, own, g_popFloor);
+  bool ran = popAndRun(ws, own, threadState().popFloor);
   constexpr size_t kProbes = 16;
   ran |= stealAndRun(ws, own, minSize, kProbes);
   return ran;
@@ -278,23 +275,6 @@ void wsMopUp(WsJob* ws) {
   }
 }
 } // namespace detail
-
-void ConcurrentTaskSet::drainOwn() {
-  if (g_drainingSet == this) {
-    return;
-  }
-  detail::WsJob* ws = ws_.load(std::memory_order_acquire);
-  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
-  if (ws == nullptr || ring < 0 || static_cast<size_t>(ring) >= ws->numRecords) {
-    return;
-  }
-  const ConcurrentTaskSet* saved = g_drainingSet;
-  g_drainingSet = this;
-  while (detail::WsTask* t = ws->popOwn(static_cast<size_t>(ring))) {
-    t->runAndFree(t);
-  }
-  g_drainingSet = saved;
-}
 
 void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
   ws->tokens.fetch_add(1, std::memory_order_relaxed);

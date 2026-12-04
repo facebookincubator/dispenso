@@ -17,6 +17,7 @@
 #include <cstddef>
 
 #include <dispenso/detail/math.h>
+#include <dispenso/detail/module_slot.h>
 #include <dispenso/platform.h>
 
 namespace dispenso {
@@ -52,36 +53,12 @@ struct SmallBufferThreadCaches {
 // The calling thread's caches (set up on the thread's first call).
 DISPENSO_DLL_ACCESS SmallBufferThreadCaches* smallBufferThreadCachesImpl();
 
-#if defined(_WIN32)
-// Thread-locals are never shared between DLLs, so each module has its own slot.
-#define DISPENSO_MODULE_LOCAL
-#define DISPENSO_MODULE_TLS DISPENSO_THREAD_LOCAL
-#else
-// Hidden: one slot per module (not merged across shared objects at load time), so every access is
-// to the module's own variable. Where it is known to be safe (see DISPENSO_HAS_INITIAL_EXEC_TLS),
-// initial-exec makes each access an offset from the thread pointer rather than a call; the slot
-// is one pointer, well within the static TLS reserved for dlopen()ed libraries.
-#define DISPENSO_MODULE_LOCAL __attribute__((visibility("hidden")))
-#if DISPENSO_HAS_INITIAL_EXEC_TLS
-#define DISPENSO_MODULE_TLS __thread __attribute__((tls_model("initial-exec")))
-#else
-#define DISPENSO_MODULE_TLS DISPENSO_THREAD_LOCAL
-#endif
-#endif
-
-// This module's pointer to the calling thread's caches.
-template <int kUnused = 0>
-struct DISPENSO_MODULE_LOCAL SmallBufferCachesSlot {
-  static DISPENSO_MODULE_TLS SmallBufferThreadCaches* caches;
-};
-template <int kUnused>
-DISPENSO_MODULE_TLS SmallBufferThreadCaches* SmallBufferCachesSlot<kUnused>::caches = nullptr;
-
+// Through this module's slot (see ModuleSlot).
 inline SmallBufferThreadCaches* smallBufferThreadCaches() {
-  SmallBufferThreadCaches* c = SmallBufferCachesSlot<>::caches;
+  SmallBufferThreadCaches* c = ModuleSlot<SmallBufferThreadCaches>::get();
   if (DISPENSO_EXPECT(c == nullptr, false)) {
     c = smallBufferThreadCachesImpl();
-    SmallBufferCachesSlot<>::caches = c;
+    ModuleSlot<SmallBufferThreadCaches>::get() = c;
   }
   return c;
 }

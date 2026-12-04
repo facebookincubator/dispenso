@@ -29,6 +29,7 @@
 
 #include <dispenso/concurrent_object_arena.h>
 #include <dispenso/cpu_set.h>
+#include <dispenso/detail/asymmetric_fence.h>
 #include <dispenso/detail/fork_join_tree.h>
 #include <dispenso/detail/job_descriptor.h>
 #include <dispenso/detail/mapped_pages.h>
@@ -278,8 +279,12 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   bool tryExecuteNextFromProducerToken(moodycamel::ProducerToken& token);
   bool tryExecuteNextFromRings(size_t& startRing);
 
-  // Load-factor check shared by all inline-or-queue schedule overloads.
-  DISPENSO_INLINE bool shouldRunInline();
+  // Load-factor check shared by all inline-or-queue schedule overloads. t is the calling thread's
+  // record: callers that already hold it pass it, so the thread-local is read once per schedule.
+  DISPENSO_INLINE bool shouldRunInline() {
+    return shouldRunInline(detail::PerPoolPerThreadInfo::current());
+  }
+  DISPENSO_INLINE bool shouldRunInline(detail::PerThreadInfo& t);
 
   // Core scheduling: central queue + bulk-like wake (default, throughput-oriented).
   DISPENSO_INLINE void scheduleImpl(OnceFunction task, moodycamel::ProducerToken* token);
@@ -291,7 +296,21 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Shared body for all ForceQueuingTag overloads. kPlaced selects
   // scheduleImplPlaced (true) vs scheduleImpl (false).
   template <bool kPlaced, typename F>
-  inline void forceEnqueue(F&& f, moodycamel::ProducerToken* token);
+  inline void forceEnqueue(F&& f, moodycamel::ProducerToken* token) {
+    forceEnqueue<kPlaced>(std::forward<F>(f), token, detail::PerPoolPerThreadInfo::current());
+  }
+  template <bool kPlaced, typename F>
+  inline void forceEnqueue(F&& f, moodycamel::ProducerToken* token, detail::PerThreadInfo& t);
+
+  // schedule(token, f) for a caller holding the calling thread's record (TaskSet::schedule).
+  template <typename F>
+  void schedule(moodycamel::ProducerToken& token, F&& f, detail::PerThreadInfo& t) {
+    if (shouldRunInline(t)) {
+      f();
+    } else {
+      forceEnqueue<false>(std::forward<F>(f), &token, t);
+    }
+  }
 
   template <typename F>
   void schedule(moodycamel::ProducerToken& token, F&& f);
@@ -461,12 +480,17 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // threadLoopImpl) and sets the flag again, so such a task waits at most for
   // the searching threads to give up, never for a sleeping thread's timeout.
   alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
+  // Producers' enqueue fence (light) and the last searcher's before it looks at the queue on its
+  // way to sleep (heavy); see detail/asymmetric_fence.h.
+  const detail::AsymmetricFence enqueueFence_;
 
-  // After an enqueue. The fence pairs with the one a thread on its way to sleep
-  // issues after it counts itself asleep: either the producer's wake decision
-  // sees that thread asleep, or the thread sees the task.
+  // After an enqueue. The fence pairs with the one the last searching thread issues on its way to
+  // sleep, after it counts itself asleep: either the producer's wake decision sees that thread
+  // asleep, or the thread sees the task. The producer's side is the light one, a compiler barrier
+  // where the platform has a heavy fence (it ran on every enqueue: a full fence here cost ~100 ns
+  // per task with one worker, 2-3x on a two-thread pool).
   DISPENSO_INLINE void setQueueHint() {
-    std::atomic_thread_fence(std::memory_order_seq_cst);
+    enqueueFence_.light();
     centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
   }
   // After a try_dequeue found nothing.
@@ -725,6 +749,9 @@ struct ForkJoinAccess {
 /**
  * Get access to the global thread pool.
  *
+ * The pool starts with CpuSet::availableCount() - 1 threads: one per hardware thread the process
+ * may run on, less one for the calling thread, which usually takes part in the work.
+ *
  * @return the global thread pool
  **/
 DISPENSO_DLL_ACCESS ThreadPool& globalThreadPool();
@@ -738,7 +765,7 @@ DISPENSO_DLL_ACCESS void resizeGlobalThreadPool(size_t numThreads);
 
 // ----------------------------- Implementation details -------------------------------------
 
-DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
+DISPENSO_INLINE bool ThreadPool::shouldRunInline(detail::PerThreadInfo& t) {
   // Run inline while the pool holds more queued work than its load factor. The work count is
   // written by every enqueue and every finished task, so reading it on every schedule pulled its
   // line from the threads updating it: half of all cycles with 111 threads scheduling tiny tasks
@@ -746,7 +773,6 @@ DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
   // uses the count this thread last read or got back from its own enqueue (forceEnqueue). The
   // decision is a load proxy, not a correctness condition, so a count a few schedules old will do
   // to queue a task; running one inline always rests on the latest count this thread has seen.
-  detail::PerThreadInfo& t = detail::PerPoolPerThreadInfo::current();
   ssize_t curWork;
   if (t.inlineAge > 0 && t.inlinePool == this) {
     --t.inlineAge;
@@ -769,14 +795,14 @@ DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
 }
 
 template <bool kPlaced, typename F>
-inline void ThreadPool::forceEnqueue(F&& f, moodycamel::ProducerToken* token) {
+inline void
+ThreadPool::forceEnqueue(F&& f, moodycamel::ProducerToken* token, detail::PerThreadInfo& t) {
   if (!numThreads_.load(std::memory_order_relaxed)) {
     f();
     return;
   }
   const ssize_t queued = workRemaining_.fetch_add(1, std::memory_order_release) + 1;
   // The count is fresh here: let this thread's next shouldRunInline check use it.
-  detail::PerThreadInfo& t = detail::PerPoolPerThreadInfo::current();
   if (t.inlinePool == this) {
     t.inlineSeen = queued;
   }

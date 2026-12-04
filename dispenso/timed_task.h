@@ -287,6 +287,11 @@ class TimedTaskScheduler {
 
   void kickOffTask(std::shared_ptr<detail::TimedTaskImpl> next, double curTime);
 
+  // The run loop's sleep until the next deadline (or until wake()), and its wake for a new task or
+  // shutdown.
+  uint32_t sleepFor(uint32_t curEpoch, double seconds);
+  void wake();
+
   struct Compare {
     bool operator()(
         const std::shared_ptr<detail::TimedTaskImpl>& a,
@@ -305,6 +310,12 @@ class TimedTaskScheduler {
       tasks_;
   bool running_{true};
   detail::EpochWaiter epoch_;
+#if defined(_WIN32)
+  // A high-resolution waitable timer and an auto-reset event that wake() sets, for sleeps shorter
+  // than the millisecond timeouts of the epoch wait (null where unavailable).
+  void* timer_ = nullptr;
+  void* wakeEvent_ = nullptr;
+#endif // _WIN32
   std::thread thread_;
   ThreadPriority priority_;
 };

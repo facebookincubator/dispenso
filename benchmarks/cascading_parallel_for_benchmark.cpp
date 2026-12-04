@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <unordered_map>
 #include <vector>
 
 #if !defined(BENCHMARK_WITHOUT_TBB)

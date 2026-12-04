@@ -8,6 +8,9 @@
 #ifdef _WIN32
 #include <Windows.h>
 #include <timeapi.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#include <pthread/qos.h>
 #endif
 
 #include <dispenso/detail/quanta.h>
@@ -36,6 +39,15 @@ namespace detail {
 void registerFineSchedulerQuanta() {
   static OsQuantaSetter setter;
   (void)setter;
+}
+
+void raiseTimerThreadPriority() {
+  // Best effort: a thread at normal priority still runs its tasks, only later under load.
+#if defined(_WIN32)
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#elif defined(__APPLE__)
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif // platform
 }
 } // namespace detail
 } // namespace dispenso

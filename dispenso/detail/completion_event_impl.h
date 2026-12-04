@@ -270,21 +270,21 @@ class CompletionEventImpl {
 
   void notify(int completedStatus) {
     status_.store(completedStatus, std::memory_order_release);
-    WakeByAddressAll(&status_);
+    wakeByAddressAllWin(&status_);
   }
 
   void tryNotify() {
-    WakeByAddressAll(&status_);
+    wakeByAddressAllWin(&status_);
   }
 
   void waitUntilChanged(int currentValue) const {
-    WaitOnAddress(&status_, &currentValue, sizeof(int), kInfiniteWin);
+    waitOnAddressWin(&status_, &currentValue, sizeof(int), kInfiniteWin);
   }
 
   void wait(int completedStatus) const {
     int current;
     while ((current = status_.load(std::memory_order_acquire)) != completedStatus) {
-      WaitOnAddress(&status_, &current, sizeof(int), kInfiniteWin);
+      waitOnAddressWin(&status_, &current, sizeof(int), kInfiniteWin);
     }
   }
 
@@ -303,8 +303,7 @@ class CompletionEventImpl {
     // TODO: same open question as above about shortening the timeout after a spurious wake.
     int current;
     while ((current = status_.load(std::memory_order_acquire)) != completedStatus) {
-      if (!WaitOnAddress(&status_, &current, sizeof(int), msWait) &&
-          GetLastError() == kErrorTimeoutWin) {
+      if (!waitOnAddressWin(&status_, &current, sizeof(int), static_cast<unsigned long>(msWait))) {
         // Intentionally not re-checking status: returning false on timeout is consistent with
         // std::condition_variable::wait_for semantics. The benign race where notify arrives
         // concurrently with timeout is handled by the caller retrying if needed.

@@ -102,6 +102,10 @@ set(DISPENSO_USE_SYSTEM_CONCURRENTQUEUE OFF CACHE BOOL
 # -DDISPENSO_WERROR=ON.
 option(DISPENSO_WERROR "Treat compiler warnings as errors when building dispenso"
        ${DISPENSO_STANDALONE})
+# The pool's sleep/wake handshake uses the kernel's process-wide fence (Linux and FreeBSD
+# membarrier, Windows FlushProcessWriteBuffers) where available. A process running many small pools
+# that go idle often may prefer plain fences on both sides (see docs/building.md).
+option(DISPENSO_ASYMMETRIC_FENCE "Use process-wide (asymmetric) fences where available" ON)
 
 ###########################################################
 # Targets

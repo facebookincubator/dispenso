@@ -6,6 +6,7 @@
  */
 
 #include <dispenso/cpu_set.h>
+#include <dispenso/thread_pool.h>
 
 #include <algorithm>
 #include <set>
@@ -14,6 +15,8 @@
 
 #if defined(__linux__)
 #include <dirent.h>
+#include <pthread.h>
+#include <sched.h>
 
 #include <cstring>
 #endif // __linux__
@@ -580,6 +583,60 @@ TEST(CpuSet, AvailableCountIsPositive) {
   EXPECT_GE(available, 1);
   EXPECT_LE(available, CpuSet::all().count());
 }
+
+// Unrestricted, the count agrees with hardware_concurrency(). Skipped when the process is confined
+// to fewer CPUs than are online (taskset, cpusets), and on Windows past one processor group, where
+// hardware_concurrency() may count only the calling thread's group.
+TEST(CpuSet, AvailableCountMatchesHardwareConcurrencyWhenUnrestricted) {
+  const int32_t available = CpuSet::availableCount();
+  const auto hc = static_cast<int32_t>(std::thread::hardware_concurrency());
+  if (hc == 0) {
+    GTEST_SKIP() << "hardware_concurrency() unknown";
+  }
+#if defined(_WIN32)
+  if (available > 64 || hc > 64) {
+    GTEST_SKIP() << "more than one processor group";
+  }
+#endif
+  if (available < CpuSet::all().count()) {
+    GTEST_SKIP() << "process affinity is restricted";
+  }
+  EXPECT_EQ(available, hc);
+}
+
+TEST(CpuSet, GlobalThreadPoolDefaultsToAvailableCount) {
+  // Nothing in this binary resizes the global pool.
+  EXPECT_EQ(
+      static_cast<int32_t>(dispenso::globalThreadPool().numThreads()),
+      CpuSet::availableCount() - 1);
+}
+
+#if defined(__linux__)
+TEST(CpuSet, AvailableCountRespectsAffinity) {
+  cpu_set_t mask;
+  ASSERT_EQ(sched_getaffinity(0, sizeof(mask), &mask), 0);
+  int first = -1;
+  for (int c = 0; c < CPU_SETSIZE; ++c) {
+    if (CPU_ISSET(c, &mask)) {
+      first = c;
+      break;
+    }
+  }
+  ASSERT_GE(first, 0);
+  int32_t pinnedCount = 0;
+  std::thread t([&]() {
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(first, &one);
+    // sched_setaffinity(0, ...) pins the calling thread; Android has no pthread_setaffinity_np.
+    if (sched_setaffinity(0, sizeof(one), &one) == 0) {
+      pinnedCount = CpuSet::availableCount();
+    }
+  });
+  t.join();
+  EXPECT_EQ(pinnedCount, 1);
+}
+#endif // __linux__
 
 // =============================================================================
 // Topology Query Tests

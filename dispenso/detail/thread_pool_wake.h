@@ -202,7 +202,9 @@ class PoolWakeState {
   // one of its waiters, and return the index of a sleeper in that group. The
   // futex chooses which waiter wakes, so the index says which group was woken,
   // not which thread; don't reserve work for that thread. Returns -1 if no
-  // group has a sleeper to spare.
+  // group has a sleeper to spare. First fit: the waker's NUMA node first, from
+  // its first group, then the other nodes, so light work keeps landing on the
+  // same few threads near the waker while the rest stay asleep.
   DISPENSO_DLL_ACCESS int32_t claimAndWakeOne();
 
   // Wake threads in range [0, count) that are sleeping. Serial fork-join wake:
@@ -294,14 +296,20 @@ class PoolWakeState {
   // no-sleepers fast path, true otherwise.
   DISPENSO_DLL_ACCESS bool cascadeWakeSeed(int32_t count);
 
+  // The NUMA node of each wake group's threads (consecutive groups on a node). Set before the
+  // state is published; without it all groups count as one node.
+  DISPENSO_DLL_ACCESS void setGroupNodes(const std::vector<int32_t>& groupNodes);
+
  private:
+  // Per node (in binding order) its groups [nodeBegin_, nodeEnd_); nodeIndex_ maps a NUMA node
+  // number to that order, -1 for nodes without pool threads.
+  int32_t numNodes_ = 1;
+  std::vector<int32_t> nodeBegin_;
+  std::vector<int32_t> nodeEnd_;
+  std::vector<int32_t> nodeIndex_;
+
   decltype(detail::makeAlignedArray<WaiterBlock>(0)) waiterBlocks_;
   decltype(detail::makeAlignedArray<GroupWakeState>(0)) groupStates_;
-
-  // Round-robin hint for single-wake: avoids scanning all groups when only
-  // one thread needs waking (schedule, Future). Relaxed — no correctness
-  // concern if stale, just a perf hint.
-  alignas(kDestructiveInterferenceSize) std::atomic<int32_t> nextWakeGroup_{0};
 
   // Total sleeping threads. Incremented in enterSleep, decremented in
   // exitSleep (always by the sleeping thread itself — never by claimers).
@@ -312,10 +320,6 @@ class PoolWakeState {
   // Sum of the groups' pending wakes (see wakesInFlight()). Read with
   // totalSleeping_ by the same wake decisions, so it shares its line.
   std::atomic<int32_t> wakesInFlight_{0};
-
-  // Precomputed wrap-around table: nextGroupTable_[i] = (i + 1) % numGroups_.
-  // Avoids modulo in the hot path.
-  std::unique_ptr<int32_t[]> nextGroupTable_;
 
   // Pattern C cascade: cascadeTargets_[threadIdx] = group this thread cascades
   // to on wake, or -1 if not a cascade host. Built at construction.

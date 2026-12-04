@@ -74,6 +74,9 @@ constexpr unsigned kRseqNodeIdEnd = 24;
 #include <map>
 #include <string>
 
+// The topology tables below are built once and never destroyed (heap objects held by reference):
+// pool threads read them, and a pool's first thread may still be reading the topology while the
+// process exits and runs static destructors (a short-lived program that creates the global pool).
 namespace dispenso {
 
 namespace detail {
@@ -397,7 +400,7 @@ int32_t parseNodeDirName(const char* name) {
 #endif
 
 const std::vector<CpuSet>& getNumaSets() {
-  static const std::vector<CpuSet> numaSets = []() {
+  static const std::vector<CpuSet>& numaSets = *new std::vector<CpuSet>([]() {
     std::vector<CpuSet> sets;
 #if defined(__linux__)
     DIR* nodeDir = ::opendir("/sys/devices/system/node");
@@ -457,7 +460,7 @@ const std::vector<CpuSet>& getNumaSets() {
       sets.push_back(std::move(s));
     }
     return sets;
-  }();
+  }());
   return numaSets;
 }
 
@@ -682,21 +685,21 @@ using CacheGroupsByLevel = std::vector<std::vector<CacheGroup>>;
 
 // Groups for cache level 1 to 4 (data or unified), parsed on first use; empty otherwise.
 const std::vector<CacheGroup>& getCacheGroups(int level) {
-  static const std::vector<CacheGroup> none;
+  static const std::vector<CacheGroup>& none = *new std::vector<CacheGroup>();
   if (level < 1 || level > 4) {
     return none;
   }
 #if defined(__linux__)
-  static const CacheGroupsByLevel all = parseAllCacheGroups();
+  static const CacheGroupsByLevel& all = *new CacheGroupsByLevel(parseAllCacheGroups());
   return all[static_cast<size_t>(level - 1)];
 #elif defined(__FreeBSD__)
-  static const CacheGroupsByLevel all = [] {
+  static const CacheGroupsByLevel& all = *new CacheGroupsByLevel([] {
     CacheGroupsByLevel byLevel;
     for (int l = 1; l <= 4; ++l) {
       byLevel.push_back(parseCacheGroups(l));
     }
     return byLevel;
-  }();
+  }());
   return all[static_cast<size_t>(level - 1)];
 #else
   return none;
@@ -876,7 +879,7 @@ std::vector<int32_t> groupAffinityToCpuList(const GROUP_AFFINITY* masks, WORD gr
 }
 
 const std::vector<CpuSet>& getNumaSets() {
-  static const std::vector<CpuSet> numaSets = []() {
+  static const std::vector<CpuSet>& numaSets = *new std::vector<CpuSet>([]() {
     std::vector<CpuSet> sets;
     auto buf = getLogicalProcessorInfo(RelationNumaNode);
     if (buf.empty()) {
@@ -942,7 +945,7 @@ const std::vector<CpuSet>& getNumaSets() {
       sets.push_back(std::move(kv.second));
     }
     return sets;
-  }();
+  }());
   return numaSets;
 }
 
@@ -993,23 +996,27 @@ std::vector<CacheGroup> parseCacheGroupsWin(int cacheLevel) {
 const std::vector<CacheGroup>& getCacheGroups(int level) {
   switch (level) {
     case 1: {
-      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(1);
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(1));
       return groups;
     }
     case 2: {
-      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(2);
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(2));
       return groups;
     }
     case 3: {
-      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(3);
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(3));
       return groups;
     }
     case 4: {
-      static const std::vector<CacheGroup> groups = parseCacheGroupsWin(4);
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(4));
       return groups;
     }
     default: {
-      static const std::vector<CacheGroup> none;
+      static const std::vector<CacheGroup>& none = *new std::vector<CacheGroup>();
       return none;
     }
   }
@@ -1127,13 +1134,13 @@ namespace {
 const std::vector<CpuSet>& getNumaSets() {
   // Return a single-node fallback containing all CPUs so that node(0)
   // and all() work correctly on platforms without NUMA detection.
-  static const std::vector<CpuSet> fallback = []() {
+  static const std::vector<CpuSet>& fallback = *new std::vector<CpuSet>([]() {
     std::vector<CpuSet> sets;
     CpuSet s;
     s.addRange(0, static_cast<int32_t>(std::thread::hardware_concurrency()));
     sets.push_back(std::move(s));
     return sets;
-  }();
+  }());
   return fallback;
 }
 #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
@@ -1196,11 +1203,13 @@ const std::vector<CacheGroup>& getCacheGroups(int level) {
 #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
   switch (level) {
     case 1: {
-      static const std::vector<CacheGroup> groups = appleCacheGroups(1);
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(appleCacheGroups(1));
       return groups;
     }
     case 2: {
-      static const std::vector<CacheGroup> groups = appleCacheGroups(2);
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(appleCacheGroups(2));
       return groups;
     }
     default:
@@ -1209,7 +1218,7 @@ const std::vector<CacheGroup>& getCacheGroups(int level) {
 #else
   (void)level;
 #endif
-  static const std::vector<CacheGroup> empty;
+  static const std::vector<CacheGroup>& empty = *new std::vector<CacheGroup>();
   return empty;
 }
 const std::vector<CacheGroup>& getL2Groups() {
@@ -1239,7 +1248,7 @@ const CpuSet& CpuSet::node(int32_t numaNode) {
 }
 
 const CpuSet& CpuSet::all() {
-  static const CpuSet set = []() {
+  static const CpuSet& set = *new CpuSet([]() {
     // Build from union of all NUMA nodes (handles non-contiguous CPU IDs)
     const auto& nodes = getNumaSets();
     if (!nodes.empty()) {
@@ -1261,7 +1270,7 @@ const CpuSet& CpuSet::all() {
     CpuSet s;
     s.addRange(0, static_cast<int32_t>(std::thread::hardware_concurrency()));
     return s;
-  }();
+  }());
   return set;
 }
 
@@ -1537,26 +1546,26 @@ int32_t lookup(const std::vector<int32_t>& table, int32_t cpu) {
 } // namespace
 
 int32_t CpuSet::numaNodeOf(int32_t cpu) {
-  static const std::vector<int32_t> table = []() {
+  static const std::vector<int32_t>& table = *new std::vector<int32_t>([]() {
     std::vector<std::vector<int32_t>> nodes;
     for (int32_t n = 0; n < totalNumaNodes(); ++n) {
       nodes.push_back(cpusOfSet(node(n)));
     }
     return buildCpuIndex(
         nodes, [](const std::vector<int32_t>& v) -> const std::vector<int32_t>& { return v; });
-  }();
+  }());
   return lookup(table, cpu);
 }
 
 int32_t CpuSet::l2GroupOf(int32_t cpu) {
-  static const std::vector<int32_t> table = buildCpuIndex(
-      l2CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; });
+  static const std::vector<int32_t>& table = *new std::vector<int32_t>(buildCpuIndex(
+      l2CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; }));
   return lookup(table, cpu);
 }
 
 int32_t CpuSet::l3GroupOf(int32_t cpu) {
-  static const std::vector<int32_t> table = buildCpuIndex(
-      l3CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; });
+  static const std::vector<int32_t>& table = *new std::vector<int32_t>(buildCpuIndex(
+      l3CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; }));
   return lookup(table, cpu);
 }
 

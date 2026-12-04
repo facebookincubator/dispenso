@@ -54,6 +54,7 @@
 #include <dispenso/detail/epoch_waiter.h>
 #include <dispenso/detail/jd_cache.h>
 #include <dispenso/detail/mapped_pages.h>
+#include <dispenso/detail/module_slot.h>
 #include <dispenso/detail/weyl_probe.h>
 #include <dispenso/platform.h>
 #include <dispenso/small_buffer_allocator.h>
@@ -173,9 +174,16 @@ struct RegionContext {
   int64_t lastVictim = -1;
   WeylProbe probe;
 };
-inline RegionContext& regionContext() {
-  static DISPENSO_THREAD_LOCAL RegionContext c;
-  return c;
+// The calling thread's context, which the library owns (one per thread across all modules).
+DISPENSO_DLL_ACCESS RegionContext& regionContextImpl();
+// Through this module's slot (see ModuleSlot): read around every region task.
+DISPENSO_INLINE RegionContext& regionContext() {
+  RegionContext* c = ModuleSlot<RegionContext>::get();
+  if (DISPENSO_EXPECT(c == nullptr, false)) {
+    c = &regionContextImpl();
+    ModuleSlot<RegionContext>::get() = c;
+  }
+  return *c;
 }
 
 struct RegionJob : JobDescriptor {

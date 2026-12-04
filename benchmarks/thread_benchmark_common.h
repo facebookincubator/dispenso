@@ -11,6 +11,16 @@
 #include <sys/resource.h>
 #endif // _POSIX_C_SOURCE
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif // _WIN32
+
 #include <cmath>
 #include <iostream>
 #include <thread>
@@ -62,6 +72,72 @@ inline void endRusage(benchmark::State& state) {
 
   state.counters["\t0 User"] = userTime;
   state.counters["\t1 System"] = sysTime;
+}
+#elif defined(_WIN32)
+// The process's user and kernel time, as getrusage(RUSAGE_SELF) gives them elsewhere.
+inline void processTimes(double& user, double& sys) {
+  FILETIME creation, exit, kernel, userTime;
+  GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &userTime);
+  auto seconds = [](const FILETIME& t) {
+    return 1e-7 *
+        static_cast<double>((static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime);
+  };
+  user = seconds(userTime);
+  sys = seconds(kernel);
+}
+
+// GetProcessTimes advances in scheduler ticks (15.6 ms by default), too coarse for a run of a few
+// milliseconds. QueryProcessCycleTime counts the cycles of every thread of the process (user and
+// kernel together) exactly; it has no fixed rate, so it is converted with a rate measured once: a
+// thread spinning for 20 ms against QueryPerformanceCounter.
+inline double secondsPerCycle() {
+  static const double kRate = [] {
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    ULONG64 c0, c1;
+    HANDLE self = GetCurrentThread();
+    QueryPerformanceCounter(&t0);
+    QueryThreadCycleTime(self, &c0);
+    do {
+      QueryPerformanceCounter(&t1);
+    } while (t1.QuadPart - t0.QuadPart < freq.QuadPart / 50);
+    QueryThreadCycleTime(self, &c1);
+    const double seconds =
+        static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(freq.QuadPart);
+    return c1 > c0 ? seconds / static_cast<double>(c1 - c0) : 0.0;
+  }();
+  return kRate;
+}
+
+inline double processCpuSeconds() {
+  ULONG64 cycles = 0;
+  QueryProcessCycleTime(GetCurrentProcess(), &cycles);
+  return static_cast<double>(cycles) * secondsPerCycle();
+}
+
+double g_startUser;
+double g_startSys;
+double g_startCpu;
+
+inline void startRusage() {
+  (void)secondsPerCycle(); // calibrate outside the measured interval
+  std::atomic_thread_fence(std::memory_order_acquire);
+  processTimes(g_startUser, g_startSys);
+  g_startCpu = processCpuSeconds();
+  std::atomic_thread_fence(std::memory_order_release);
+}
+
+inline void endRusage(benchmark::State& state) {
+  std::atomic_thread_fence(std::memory_order_acquire);
+  double user, sys;
+  processTimes(user, sys);
+  const double cpu = processCpuSeconds();
+  std::atomic_thread_fence(std::memory_order_release);
+
+  state.counters["\t0 User"] = user - g_startUser;
+  state.counters["\t1 System"] = sys - g_startSys;
+  // User and kernel together, from cycle counts: exact where the two above round to ticks.
+  state.counters["\t2 CPU"] = cpu - g_startCpu;
 }
 #else
 inline void startRusage() {}
