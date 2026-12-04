@@ -656,8 +656,11 @@ def configure_and_build(
     return True
 
 
-def find_benchmarks(build_dir: Path, pattern: Optional[str] = None) -> List[Path]:
-    """Find benchmark executables in the build directory."""
+def find_benchmarks(
+    build_dir: Path, pattern: Optional[str] = None, host_binaries: bool = True
+) -> List[Path]:
+    """Find benchmark executables in the build directory. host_binaries is False for binaries
+    built for another system (Android, under --adb), which have no .exe even from a Windows host."""
     benchmarks = []
 
     # Search common locations and multi-config subdirectories (Release, Debug, etc.)
@@ -677,7 +680,7 @@ def find_benchmarks(build_dir: Path, pattern: Optional[str] = None) -> List[Path
                 continue
             name = f.name
             # Only consider executable files (on Windows, must end with .exe)
-            if platform.system() == "Windows" and not name.endswith(".exe"):
+            if host_binaries and platform.system() == "Windows" and not name.endswith(".exe"):
                 continue
             if "benchmark" in name.lower():
                 if pattern is None or re.search(pattern, name):
@@ -1091,7 +1094,7 @@ def main():
     print()
 
     # Find benchmarks
-    benchmarks = find_benchmarks(args.build_dir, args.benchmarks)
+    benchmarks = find_benchmarks(args.build_dir, args.benchmarks, host_binaries=not args.adb)
     if not benchmarks:
         print(f"No benchmarks found in {args.build_dir}")
         print("Make sure you've built with -DDISPENSO_BUILD_BENCHMARKS=ON")
