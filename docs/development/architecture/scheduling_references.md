@@ -11,7 +11,14 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   N. M. Lê, A. Pop, A. Cohen, F. Zappa Nardelli. *Correct and Efficient Work-Stealing for Weak
   Memory Models.* PPoPP 2013.
   Took: the bounded deque in `dispenso/chase_lev_deque.h` (cites both), with Lê et al.'s memory
-  orders. Status: **adopted** (public utility).
+  orders. Status: **adopted** (public utility; job regions; `ConcurrentTaskSet`'s work-stealing
+  job, `dispenso/detail/ws_job.h`).
+
+- **Work-first scheduling (Cilk-5).** M. Frigo, C. E. Leiserson, K. H. Randall. *The Implementation
+  of the Cilk-5 Multithreaded Language.* PLDI 1998. Took: a worker pushes its spawns onto its own
+  deque and runs them itself, newest first, while thieves take the oldest (biggest) from the other
+  end; in `ConcurrentTaskSet`'s work-stealing job a task runs its thread's pushes when its body
+  returns. Status: **adopted**.
 
 - **crossbeam-deque.** The Rust work-stealing deque (crossbeam-rs/crossbeam,
   `crossbeam-deque`). Took: on x86, the owner's pop uses a locked swap on `bottom` as its full
@@ -63,7 +70,11 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   A Run-Time Adaptive Work-Stealing Scheduler.* PPoPP 2010. <https://umiacs.umd.edu/node/17986>
   Took: expose new work only when it is wanted (otherwise keep it local); kAdaptive's time-sized
   claims are in its spirit (driven by measured time rather than iteration counts).
-  Status: **adopted** in spirit (kAdaptive).
+  `ConcurrentTaskSet`'s work-stealing job runs a new spawn inline once 16 of its thread's pushes
+  are still waiting: a bound rather than the strict rule (inline as soon as the last spawn is
+  untaken), which made `mixed_workload`'s whole frame 2x slower at 112 threads, since work run
+  inline cannot be taken by threads that free up later. Status: **adopted** in spirit (kAdaptive,
+  `ConcurrentTaskSet`).
 
 - **Guided self-scheduling.** C. D. Polychronopoulos, D. J. Kuck. *Guided Self-Scheduling: A Practical
   Scheduling Scheme for Parallel Supercomputers.* IEEE Transactions on Computers, 1987.
@@ -118,7 +129,11 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   that saw threads searching and woke nobody cannot strand a task (`ThreadPool::threadLoopImpl`,
   before a thread parks). Changed: on a backlog of two or more beyond the awake threads, a hop wakes
   two threads instead of one, since a futex wake here takes about 6 us and a strictly serial chain
-  started 16 futures over about 110 us. Status: **adopted**.
+  started 16 futures over about 110 us. Also in `ConcurrentTaskSet`'s work-stealing job: a thief
+  that leaves work behind arms another steal token, so thieves multiply while the work lasts.
+  Status: **adopted**.
+
+- **Competitive spinning (ski rental).** A. R. Karlin, K. Li, M. S. Manasse, S. Owicki. *Empirical Studies of Competitive Spinning for a Shared-Memory Multiprocessor.* SOSP 1991. Took: spin about as long as giving up and coming back would cost; a job region participant waits a learned number of idle rounds before leaving the region, doubled each time it is brought back into the region it left. Status: **adopted** (job regions).
 
 ## Fork-join completion
 

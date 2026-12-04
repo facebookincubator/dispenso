@@ -53,7 +53,8 @@
 
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
-#include <dispenso/detail/job_scratch.h>
+#include <dispenso/detail/jd_cache.h>
+#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/par_for_body.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/timestamp.h>
@@ -313,9 +314,16 @@ bool parallel_for_adaptForkJoin(
   const size_t stripeBytes = sizeof(AdaptStripe) * numSlots;
   const size_t numMembers =
       static_cast<size_t>(topo.numLeaves) * static_cast<size_t>(topo.leafCapacity);
-  const size_t bytes = stripeBytes + sizeof(std::atomic<int32_t>) * numMembers;
-  JobScratch::Region scratch(bytes);
-  char* buf = scratch.data();
+  // One block from the job descriptor cache: the descriptor, which every participant reads, on
+  // pages of its own, then from a page boundary the stripes, which every participant writes and
+  // steal scans read: on the stripes' pages the descriptor would be dragged between cores with
+  // them (the L2 streamer prefetches within a page).
+  using Desc = AdaptDesc<Job>;
+  const size_t page = MappedPages::pageSize();
+  const size_t descBytes = (sizeof(Desc) + page - 1) / page * page;
+  JdHold block(
+      JdKind::kAdaptive, descBytes + stripeBytes + sizeof(std::atomic<int32_t>) * numMembers);
+  char* buf = block.data() + descBytes;
   auto* stripes = reinterpret_cast<AdaptStripe*>(buf);
   auto* members = reinterpret_cast<std::atomic<int32_t>*>(buf + stripeBytes);
   for (uint32_t s = 0; s < numSlots; ++s) {
@@ -334,11 +342,16 @@ bool parallel_for_adaptForkJoin(
   size_t callerSlot = callerRing >= 0 && static_cast<uint32_t>(callerRing) < numSlots
       ? static_cast<size_t>(callerRing)
       : numSlots - 1;
-  // The job's descriptor lives in the calling thread's job scratch rather than on its stack, in a
-  // region of its own: on the stripes' pages, steal scans would drag it between cores (see
-  // JobScratch).
   const double ticksPerNs = timestampTicksPerNs();
-  ScratchObject<AdaptDesc<Job>> desc(
+  struct DescIn {
+    Desc* d;
+    ~DescIn() {
+      d->~Desc();
+    }
+    Desc& operator*() const {
+      return *d;
+    }
+  } desc{new (block.data()) Desc(
       &taskSet,
       states.begin(),
       &f,
@@ -351,7 +364,7 @@ bool parallel_for_adaptForkJoin(
       ticksPerNs > 0.0,
       stripes,
       members,
-      &topo);
+      &topo)};
   if (!ForkJoinAccess::runJob(taskSet.pool(), *desc, numSlots, numSlots, callerSlot)) {
     return false;
   }

@@ -530,6 +530,31 @@ static void BM_scene_graph_concurrent_task_set(benchmark::State& state) {
   }
 }
 
+static void BM_scene_graph_job_region(benchmark::State& state) {
+  dispenso::ThreadPool& threadPool = dispenso::globalThreadPool();
+
+  dispenso::Graph g;
+  Scene scene;
+  prepareGraph(threadPool, scene, g);
+
+  dispenso::JobRegionExecutor executor;
+
+  for (auto _ : state) {
+    state.PauseTiming();
+    setAllNodesIncomplete(g);
+    state.ResumeTiming();
+
+    executor(threadPool, g);
+
+#ifndef NDEBUG
+    state.PauseTiming();
+    assert(testScene(scene));
+    cleanScene(scene);
+    state.ResumeTiming();
+#endif
+  }
+}
+
 static void BM_scene_graph_partial_reeval(benchmark::State& state) {
   dispenso::ThreadPool& threadPool = dispenso::globalThreadPool();
 
@@ -628,6 +653,11 @@ static void BM_scene_graph_unbalanced_concurrent_task_set(benchmark::State& stat
   BM_scene_graph_concurrent_task_set(state);
 }
 
+static void BM_scene_graph_unbalanced_job_region(benchmark::State& state) {
+  params::ScopedShape shape({true, true});
+  BM_scene_graph_job_region(state);
+}
+
 static void BM_scene_graph_unbalanced_taskflow(benchmark::State& state) {
   params::ScopedShape shape({true, true});
   BM_scene_graph_taskflow(state);
@@ -649,12 +679,14 @@ BENCHMARK(BM_scene_graph_partial_reeval)->UseRealTime();
 #endif
 
 BENCHMARK(BM_scene_graph_concurrent_task_set)->UseRealTime();
+BENCHMARK(BM_scene_graph_job_region)->UseRealTime();
 BENCHMARK(BM_scene_graph_parallel_for)->UseRealTime();
 BENCHMARK(BM_scene_graph_taskflow)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK(BM_scene_graph_tbb)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB
 BENCHMARK(BM_scene_graph_unbalanced_concurrent_task_set)->UseRealTime();
+BENCHMARK(BM_scene_graph_unbalanced_job_region)->UseRealTime();
 BENCHMARK(BM_scene_graph_unbalanced_parallel_for)->UseRealTime();
 BENCHMARK(BM_scene_graph_unbalanced_taskflow)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)

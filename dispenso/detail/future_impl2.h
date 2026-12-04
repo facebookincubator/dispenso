@@ -142,24 +142,70 @@ struct InterceptionInvoker {
   OnceFunction savedOffFn;
 };
 
+// Waits for a when_any winner. The inputs' .then callbacks race to claim the winner and signal
+// done; get() on the result waits for that rather than for any one input, so it returns as soon as
+// the first input finishes. If no input has started after a short grace (every pool thread is busy,
+// perhaps waiting like us), it runs an unstarted input itself so the wait cannot strand.
+struct WhenAnyWaiter {
+  std::atomic<size_t> winner{SIZE_MAX};
+  CompletionEventImpl done{0};
+
+  // Returns true if idx is the winner.
+  bool claim(size_t idx) {
+    size_t expected = SIZE_MAX;
+    if (winner.compare_exchange_strong(expected, idx, std::memory_order_acq_rel)) {
+      done.notify(1);
+      return true;
+    }
+    return false;
+  }
+
+  template <typename AnyStarted, typename RunOneUnstarted>
+  size_t await(AnyStarted anyStarted, RunOneUnstarted runOneUnstarted) {
+    constexpr std::chrono::microseconds kGrace{50};
+    while (true) {
+      size_t w = winner.load(std::memory_order_acquire);
+      if (w != SIZE_MAX) {
+        return w;
+      }
+      if (anyStarted()) {
+        // A started input will finish and claim (if nothing beats it).
+        done.wait(1);
+        continue;
+      }
+      auto deadline = std::chrono::steady_clock::now() + kGrace;
+      bool started = false;
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (winner.load(std::memory_order_acquire) != SIZE_MAX || anyStarted()) {
+          started = true;
+          break;
+        }
+        cpuRelax();
+      }
+      if (!started) {
+        runOneUnstarted();
+      }
+    }
+  }
+};
+
 template <typename VecType>
 struct WhenAnySharedVec {
   VecType vec;
-  std::atomic<size_t> winner;
+  WhenAnyWaiter waiter;
   OnceFunction f;
 
   template <typename InputIt>
-  WhenAnySharedVec(InputIt first, InputIt last) : vec(first, last), winner(SIZE_MAX) {}
+  WhenAnySharedVec(InputIt first, InputIt last) : vec(first, last) {}
 };
 
 template <typename Tuple>
 struct WhenAnySharedTuple {
   Tuple tuple;
-  std::atomic<size_t> winner;
+  WhenAnyWaiter waiter;
   OnceFunction f;
   template <typename... Types>
-  WhenAnySharedTuple(Types&&... args)
-      : tuple(std::make_tuple(std::forward<Types>(args)...)), winner(SIZE_MAX) {}
+  WhenAnySharedTuple(Types&&... args) : tuple(std::make_tuple(std::forward<Types>(args)...)) {}
 };
 
 template <typename Invoker, typename... Futures>
@@ -249,31 +295,34 @@ auto whenAnyTuple(Invoker& invoker, Futures&&... futures) -> Future<size_t> {
   auto shared =
       std::make_shared<detail::WhenAnySharedTuple<TupleType>>(std::forward<Futures>(futures)...);
 
+  // Runs when the winner's .then fires (via shared->f), or inline from get() on the result before
+  // any input has finished; see WhenAnyWaiter.
   auto whenComplete = [shared]() -> size_t {
-    size_t w = shared->winner.load(std::memory_order_acquire);
-    if (w != SIZE_MAX) {
-      return w;
-    }
-    // Inline-execution path: see whenAnyIterators for the rationale. Wait on a
-    // single input (the first one forEach visits) and claim it if no .then
-    // callback has already picked a winner. The --idx scheme matches the
-    // registration loop below, so the index we assign is consistent with what
-    // that input's .then would have set. We do not force strictly-first
-    // completion here.
-    size_t idx = std::tuple_size<TupleType>::value;
-    forEach(shared->tuple, [&shared, &idx](auto& future) {
-      --idx;
-      future.wait();
-      size_t expected = SIZE_MAX;
-      shared->winner.compare_exchange_strong(expected, idx, std::memory_order_acq_rel);
-      return false; // one input resolved ⇒ winner is now set; stop iterating.
-    });
-    return shared->winner.load(std::memory_order_acquire);
+    return shared->waiter.await(
+        [&shared]() {
+          bool any = false;
+          forEach(shared->tuple, [&any](auto& future) {
+            any = !FutureAccess::impl(future)->notStarted();
+            return !any;
+          });
+          return any;
+        },
+        [&shared]() {
+          forEach(shared->tuple, [](auto& future) {
+            auto* impl = FutureAccess::impl(future);
+            if (impl->notStarted()) {
+              impl->tryRunInline();
+              return false;
+            }
+            return true;
+          });
+        });
   };
 
   ResultFuture res(std::move(whenComplete), invoker);
 
   shared->f = std::move(invoker.savedOffFn);
+  // forEach visits the tuple back to front; indices count down to match.
   size_t idx = std::tuple_size<TupleType>::value;
   auto& tuple = shared->tuple;
   forEach(tuple, [shared, &idx](auto& future) {
@@ -281,8 +330,7 @@ auto whenAnyTuple(Invoker& invoker, Futures&&... futures) -> Future<size_t> {
     size_t myIdx = idx;
     future.then(
         [shared, myIdx](auto&&) {
-          size_t expected = SIZE_MAX;
-          if (shared->winner.compare_exchange_strong(expected, myIdx, std::memory_order_acq_rel)) {
+          if (shared->waiter.claim(myIdx)) {
             shared->f();
           }
         },
@@ -305,23 +353,27 @@ Future<size_t> whenAnyIterators(Invoker& invoker, InputIt first, InputIt last) {
 
   auto shared = std::make_shared<detail::WhenAnySharedVec<VecType>>(first, last);
 
+  // Runs when the winner's .then fires (via shared->f), or inline from get() on the result before
+  // any input has finished; see WhenAnyWaiter.
   auto whenComplete = [shared]() -> size_t {
-    size_t w = shared->winner.load(std::memory_order_acquire);
-    if (w != SIZE_MAX) {
-      return w;
-    }
-    // Inline-execution path: get() ran the result inline before any .then
-    // callback fired shared->f. Block until at least one input is resolved,
-    // then return the winner. We deliberately wait on a single input rather
-    // than racing all of them for the strictly-first completion: when_any makes
-    // no such promise, and a wait-any over the inputs would only pessimize this
-    // rare fallback. If a .then callback claims an earlier-completing winner
-    // while we wait, our CAS fails and we return that winner instead. vec is
-    // non-empty here (the empty range returned above).
-    shared->vec[0].wait();
-    size_t expected = SIZE_MAX;
-    shared->winner.compare_exchange_strong(expected, size_t{0}, std::memory_order_acq_rel);
-    return shared->winner.load(std::memory_order_acquire);
+    return shared->waiter.await(
+        [&shared]() {
+          for (auto& f : shared->vec) {
+            if (!FutureAccess::impl(f)->notStarted()) {
+              return true;
+            }
+          }
+          return false;
+        },
+        [&shared]() {
+          for (auto& f : shared->vec) {
+            auto* impl = FutureAccess::impl(f);
+            if (impl->notStarted()) {
+              impl->tryRunInline();
+              return;
+            }
+          }
+        });
   };
 
   ResultFuture res(std::move(whenComplete), invoker);
@@ -331,8 +383,7 @@ Future<size_t> whenAnyIterators(Invoker& invoker, InputIt first, InputIt last) {
     auto& s = shared->vec[i];
     s.then(
         [shared, i](auto&&) {
-          size_t expected = SIZE_MAX;
-          if (shared->winner.compare_exchange_strong(expected, i, std::memory_order_acq_rel)) {
+          if (shared->waiter.claim(i)) {
             shared->f();
           }
         },

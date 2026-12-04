@@ -94,6 +94,22 @@ class ParentTaskSetScope {
   bool pushed_;
 };
 
+// A task set's scheduled and finished counts, kDestructiveInterferenceSize apart: producers write
+// pushed (and the doneSeen hint beside it) and finishing threads write completed, so neither
+// side's writes invalidate the lines the other writes. (On x86 the adjacent-line prefetcher moves
+// 64-byte lines in 128-byte pairs, so kCacheLineSize apart is not enough.)
+struct alignas(kDestructiveInterferenceSize) TaskSetCounters {
+  std::atomic<ssize_t> pushed{0};
+  mutable std::atomic<ssize_t> doneSeen{0};
+  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> completed{0};
+};
+
+// Counters on a page of their own, for a ConcurrentTaskSet, from a small cache. Every thread
+// scheduling through the set writes them, and the L2 streamer prefetches within a 4K page: on the
+// set's own page they would drag the lines schedule() reads (the pool, the cancel flag) into every
+// writer's cache. (A TaskSet has one producer at a time and keeps its counters inline.)
+DISPENSO_DLL_ACCESS TaskSetCounters* acquireTaskSetCounters();
+DISPENSO_DLL_ACCESS void releaseTaskSetCounters(TaskSetCounters* counters);
 } // namespace detail
 
 DISPENSO_DLL_ACCESS TaskSetBase* parentTaskSet();
@@ -104,7 +120,21 @@ class TaskSetBase {
       ThreadPool& p,
       ParentCascadeCancel registerForParentCancel = ParentCascadeCancel::kOff,
       ssize_t stealingLoadMultiplier = 4)
-      : pool_(p), taskSetLoadFactor_(stealingLoadMultiplier * p.numThreads()) {
+      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier, false) {}
+
+  TaskSetBase(TaskSetBase&& other) = delete;
+  TaskSetBase& operator=(TaskSetBase&& other) = delete;
+
+ protected:
+  // countersOnOwnPage: keep the counters on a page of their own (see acquireTaskSetCounters).
+  TaskSetBase(
+      ThreadPool& p,
+      ParentCascadeCancel registerForParentCancel,
+      ssize_t stealingLoadMultiplier,
+      bool countersOnOwnPage)
+      : counters_(countersOnOwnPage ? detail::acquireTaskSetCounters() : &inlineCounters_),
+        pool_(p),
+        taskSetLoadFactor_(stealingLoadMultiplier * p.numThreads()) {
 #if defined DISPENSO_DEBUG
     assert(stealingLoadMultiplier > 0);
     pool_.outstandingTaskSets_.fetch_add(1, std::memory_order_acquire);
@@ -120,9 +150,7 @@ class TaskSetBase {
     }
   }
 
-  TaskSetBase(TaskSetBase&& other) = delete;
-  TaskSetBase& operator=(TaskSetBase&& other) = delete;
-
+ public:
   ssize_t numPoolThreads() const {
     return pool_.numThreads();
   }
@@ -163,6 +191,9 @@ class TaskSetBase {
     if (parent_) {
       parent_->unregisterChild(this);
     }
+    if (counters_ != &inlineCounters_) {
+      detail::releaseTaskSetCounters(counters_);
+    }
   }
 
  protected:
@@ -173,48 +204,50 @@ class TaskSetBase {
   void notePushed(ssize_t n) {
     if (kSingleProducer) {
       // One producer at a time (TaskSet): no read-modify-write needed.
-      pushed_.store(pushed_.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+      counters_->pushed.store(
+          counters_->pushed.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
     } else {
-      pushed_.fetch_add(n, std::memory_order_relaxed);
+      counters_->pushed.fetch_add(n, std::memory_order_relaxed);
     }
   }
 
   // Counts one of this set's tasks as finished. Release: a waiter that sees the count sees the
   // task's effects.
   void noteCompleted() {
-    completed_.fetch_add(1, std::memory_order_release);
+    counters_->completed.fetch_add(1, std::memory_order_release);
   }
 
   // The completion count; futures scheduled through the set count their completion on it too.
   std::atomic<ssize_t>& completionCounter() {
-    return completed_;
+    return counters_->completed;
   }
 
   // Tasks scheduled and not yet finished, read exactly. Completions are read before pushes: every
-  // counted completion's push then precedes the read of pushed_, so a result of 0 means every
+  // counted completion's push then precedes the read of pushed, so a result of 0 means every
   // task pushed so far has finished, even with concurrent producers; the acquire makes the
   // finished tasks' effects visible. Waiters poll this, so it writes nothing.
   ssize_t outstanding() const {
-    ssize_t done = completed_.load(std::memory_order_acquire);
-    return pushed_.load(std::memory_order_acquire) - done;
+    ssize_t done = counters_->completed.load(std::memory_order_acquire);
+    return counters_->pushed.load(std::memory_order_acquire) - done;
   }
 
   // outstanding() for producers deciding whether to run inline: also remembers the completions
-  // read in doneSeen_ (when they moved) for outstandingAtMost().
+  // read in doneSeen (when they moved) for outstandingAtMost().
   ssize_t refreshOutstanding() const {
-    ssize_t done = completed_.load(std::memory_order_acquire);
+    ssize_t done = counters_->completed.load(std::memory_order_acquire);
     // Completions only grow, so a stale (smaller) value stored by a racing producer is still a
     // lower bound.
-    if (doneSeen_.load(std::memory_order_relaxed) != done) {
-      doneSeen_.store(done, std::memory_order_relaxed);
+    if (counters_->doneSeen.load(std::memory_order_relaxed) != done) {
+      counters_->doneSeen.store(done, std::memory_order_relaxed);
     }
-    return pushed_.load(std::memory_order_acquire) - done;
+    return counters_->pushed.load(std::memory_order_acquire) - done;
   }
 
   // An upper bound on outstanding() that reads only the line producers write: pushes minus the
   // completions last read. It never reads the line that finishing threads write.
   ssize_t outstandingAtMost() const {
-    return pushed_.load(std::memory_order_relaxed) - doneSeen_.load(std::memory_order_relaxed);
+    return counters_->pushed.load(std::memory_order_relaxed) -
+        counters_->doneSeen.load(std::memory_order_relaxed);
   }
 
   // Whether more than limit tasks are outstanding. Reads the completion line only when the cheap
@@ -516,15 +549,12 @@ class TaskSetBase {
     }
   }
 
-  // Tasks scheduled through this set, and tasks finished, kDestructiveInterferenceSize apart:
-  // producers write pushed_ (and the doneSeen_ hint beside it) and finishing threads write
-  // completed_, so neither side's writes invalidate the lines the other writes. (On x86 the
-  // adjacent-line prefetcher moves 64-byte lines in 128-byte pairs, so kCacheLineSize apart is
-  // not enough.) outstanding() is the difference.
-  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> pushed_{0};
-  mutable std::atomic<ssize_t> doneSeen_{0};
-  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> completed_{0};
-  alignas(kDestructiveInterferenceSize) ThreadPool& pool_;
+  // Tasks scheduled through this set and tasks finished (outstanding() is the difference): inline
+  // for a TaskSet, on a page of their own for a ConcurrentTaskSet (see acquireTaskSetCounters).
+  detail::TaskSetCounters inlineCounters_;
+  // Read by every schedule, like the rest of this line.
+  alignas(kDestructiveInterferenceSize) detail::TaskSetCounters* const counters_;
+  ThreadPool& pool_;
   alignas(kDestructiveInterferenceSize) std::atomic<bool> canceled_{false};
   const ssize_t taskSetLoadFactor_;
   // Always present to ensure stable ABI layout regardless of __cpp_exceptions.

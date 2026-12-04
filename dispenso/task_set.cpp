@@ -8,6 +8,9 @@
 #include "task_set.h"
 
 #include <cstdio>
+#include <new>
+
+#include <dispenso/detail/mapped_pages.h>
 
 namespace dispenso {
 
@@ -15,6 +18,79 @@ namespace detail {
 namespace {
 DISPENSO_THREAD_LOCAL ThreadTaskStack g_taskStack;
 } // namespace
+
+namespace {
+// Where the counters sit in their page: mid-page rather than at its start, since the pool's other
+// page-aligned data (job slots, region records) starts at offset 0, which maps to the same L1 set
+// on every page.
+size_t counterOffset() {
+  return MappedPages::pageSize() / 2;
+}
+
+// Each thread reuses the pages it released itself first: warm in its cache and on its NUMA node,
+// as counters inline in a set on its stack would be. Other pages come from and go to allocPages'
+// central cache, as do the pages a thread still holds when it exits.
+struct ThreadCounterPages {
+  static constexpr size_t kPages = 2;
+  TaskSetCounters* pages[kPages] = {};
+  ~ThreadCounterPages();
+};
+DISPENSO_THREAD_LOCAL ThreadCounterPages* g_threadPages = nullptr;
+// Set once the thread's cache is destroyed (thread exit): later task sets on this thread go to
+// allocPages directly.
+DISPENSO_THREAD_LOCAL bool g_threadPagesGone = false;
+
+ThreadCounterPages* threadCounterPages() {
+  if (g_threadPages == nullptr && !g_threadPagesGone) {
+    static thread_local ThreadCounterPages holder;
+    g_threadPages = &holder;
+  }
+  return g_threadPages;
+}
+
+void freeCounterPage(TaskSetCounters* counters) {
+  freePages(PageSpan{reinterpret_cast<char*>(counters) - counterOffset(), 1});
+}
+
+ThreadCounterPages::~ThreadCounterPages() {
+  for (TaskSetCounters*& c : pages) {
+    if (c != nullptr) {
+      freeCounterPage(c);
+      c = nullptr;
+    }
+  }
+  g_threadPages = nullptr;
+  g_threadPagesGone = true;
+}
+} // namespace
+
+TaskSetCounters* acquireTaskSetCounters() {
+  if (ThreadCounterPages* mine = threadCounterPages()) {
+    for (TaskSetCounters*& c : mine->pages) {
+      if (c != nullptr) {
+        TaskSetCounters* page = c;
+        c = nullptr;
+        return new (page) TaskSetCounters();
+      }
+    }
+  }
+  static_assert(sizeof(TaskSetCounters) <= 2048, "counters must fit in half of the smallest page");
+  char* page = static_cast<char*>(allocPages(1).data);
+  return new (page + counterOffset()) TaskSetCounters();
+}
+
+void releaseTaskSetCounters(TaskSetCounters* counters) {
+  counters->~TaskSetCounters();
+  if (ThreadCounterPages* mine = threadCounterPages()) {
+    for (TaskSetCounters*& c : mine->pages) {
+      if (c == nullptr) {
+        c = counters;
+        return;
+      }
+    }
+  }
+  freeCounterPage(counters);
+}
 
 ThreadTaskStack& threadTaskStack() {
   return g_taskStack;
@@ -82,6 +158,78 @@ inline bool TaskSetBase::testAndResetException() {
   return canceled_.load(std::memory_order_acquire);
 }
 
+namespace {
+// The set whose own deque this thread is draining (a task run from the drain drains nothing more
+// of the same set; the outer loop does).
+DISPENSO_THREAD_LOCAL const ConcurrentTaskSet* g_drainingSet = nullptr;
+} // namespace
+
+void ConcurrentTaskSet::drainOwn() {
+  if (g_drainingSet == this) {
+    return;
+  }
+  detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  if (ws == nullptr || ring < 0 || static_cast<size_t>(ring) >= ws->numRecords) {
+    return;
+  }
+  const ConcurrentTaskSet* saved = g_drainingSet;
+  g_drainingSet = this;
+  while (detail::WsTask* t = ws->popOwn(static_cast<size_t>(ring))) {
+    t->runAndFree(t);
+  }
+  g_drainingSet = saved;
+}
+
+void ConcurrentTaskSet::armToken(detail::WsJob* ws) {
+  ws->tokens.fetch_add(1, std::memory_order_relaxed);
+  pool_.schedulePlaced(packageTask<false>([this, ws]() { runToken(ws); }), ForceQueuingTag());
+}
+
+void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
+  // No longer queued. Pairs with the fence after a push (see spawnLocal): either the pusher sees
+  // no token queued and arms one, or our scans below see its push.
+  ws->tokens.fetch_sub(1, std::memory_order_seq_cst);
+  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  // Spread thieves: start each scan past this thread's own deque.
+  const size_t from = ring >= 0 ? (static_cast<size_t>(ring) + 1) % ws->numRecords : size_t{0};
+  for (;;) {
+    bool moreLeft = false;
+    detail::WsTask* t = ws->steal(from, moreLeft);
+    if (t == nullptr) {
+      break;
+    }
+    // Work left behind: bring in another thief, so thieves double while the work lasts (each
+    // successful thief invites one more). Capped so a burst cannot flood the queue with tokens.
+    if (moreLeft &&
+        ws->tokens.load(std::memory_order_relaxed) < static_cast<int32_t>(ws->numRecords / 2 + 1)) {
+      armToken(ws);
+    }
+    t->runAndFree(t);
+  }
+}
+
+bool ConcurrentTaskSet::helpFromDeques() {
+  detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+  if (ws == nullptr) {
+    return false;
+  }
+  bool ran = false;
+  const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+  if (ring >= 0 && static_cast<size_t>(ring) < ws->numRecords) {
+    while (detail::WsTask* t = ws->popOwn(static_cast<size_t>(ring))) {
+      t->runAndFree(t);
+      ran = true;
+    }
+  }
+  bool moreLeft;
+  while (detail::WsTask* t = ws->steal(0, moreLeft)) {
+    t->runAndFree(t);
+    ran = true;
+  }
+  return ran;
+}
+
 bool ConcurrentTaskSet::waitSlow() {
   // Steal work until our set is unblocked.  Note that this is not the
   // fastest possible way to unblock the current set, but it will alleviate
@@ -94,7 +242,9 @@ bool ConcurrentTaskSet::waitSlow() {
   // Work may be in the central queue or in per-thread rings (via proactive
   // wake). Drain each source fully before switching to avoid oscillation.
   size_t startRing = 0;
-  while (outstanding()) {
+  while (outstandingAll()) {
+    // Tasks pushed onto the set's deques
+    helpFromDeques();
     // Drain central queue
     while (pool_.tryExecuteNext()) {
     }
@@ -102,7 +252,7 @@ bool ConcurrentTaskSet::waitSlow() {
     while (pool_.tryExecuteNextFromRings(startRing)) {
     }
     // If neither had work, yield and retry
-    if (outstanding()) {
+    if (outstandingAll()) {
       std::this_thread::yield();
     }
   }
@@ -112,8 +262,13 @@ bool ConcurrentTaskSet::waitSlow() {
 
 bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   size_t startRing = 0;
-  while (outstanding() && maxToExecute) {
-    if (pool_.tryExecuteNext()) {
+  while (outstandingAll() && maxToExecute) {
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    bool moreLeft;
+    if (detail::WsTask* t = ws != nullptr ? ws->steal(0, moreLeft) : nullptr) {
+      t->runAndFree(t);
+      --maxToExecute;
+    } else if (pool_.tryExecuteNext()) {
       --maxToExecute;
     } else if (pool_.tryExecuteNextFromRings(startRing)) {
       --maxToExecute;
@@ -125,7 +280,7 @@ bool ConcurrentTaskSet::tryWait(size_t maxToExecute) {
   // Must check completion prior to checking exceptions, otherwise there could be a case where
   // exceptions are checked, then an exception is propagated, and then we return whether all items
   // have been completed, thus dropping the exception.
-  if (outstanding()) {
+  if (outstandingAll()) {
     return false;
   }
 

@@ -143,13 +143,31 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     return status_.intrusiveStatus().load(std::memory_order_acquire) == kReady;
   }
 
+  // True until some thread has begun running the functor.
+  bool notStarted() {
+    return status_.intrusiveStatus().load(std::memory_order_acquire) == kNotStarted;
+  }
+
+  // Runs the functor on this thread if nobody has started it. Returns true if the future is now
+  // ready, false if another thread is running it.
+  bool tryRunInline() {
+    return waitCommon(true);
+  }
+
   void run() {
     (void)run(kNotStarted);
     decRefCountMaybeDestroy();
   }
 
+  // Runs the functor here if nobody has started it. If another thread is running it, spins briefly
+  // (short computes finish within a futex wake's latency) and then sleeps. It deliberately does not
+  // run other pool work meanwhile: a task run on top of this frame could wait on something that
+  // needs this frame to continue, and deadlock.
   void wait() {
     if (waitCommon(true)) {
+      return;
+    }
+    if (spinUntilReady()) {
       return;
     }
     status_.wait(kReady);
@@ -313,6 +331,17 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     }
   }
 
+  bool spinUntilReady() {
+    constexpr int kSpins = 1 << 12;
+    for (int i = 0; i < kSpins; ++i) {
+      if (ready()) {
+        return true;
+      }
+      cpuRelax();
+    }
+    return false;
+  }
+
   inline bool waitCommon(bool allowInline) {
     int s = status_.intrusiveStatus().load(std::memory_order_acquire);
     return s == kReady || (allowInline && run(s));
@@ -460,6 +489,14 @@ struct TaskSetInterceptionInvoker {
   }
   TaskSetType& taskSet;
   OnceFunction savedOffFn;
+};
+
+// Lets detail code (when_any) reach a Future's shared state.
+struct FutureAccess {
+  template <typename FutureT>
+  static auto* impl(const FutureT& f) {
+    return f.impl_;
+  }
 };
 
 template <typename Result>

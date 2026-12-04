@@ -20,16 +20,27 @@
 // locality first (the last victim that had work, the slots on our own topology leaf, nearby
 // leaves) and then by a Weyl sequence over all slots ("Locality-aware stealing"). A participant
 // that keeps finding nothing yields its CPU now and then, so an owner the scheduler put on the
-// same CPU gets to run, and after longer parks on the job's epoch (woken by a push, by the end of
-// the region, or after 1 ms), so a long serial stretch runs on a quiet core. See
+// same CPU gets to run. After longer it leaves the region (sooner if the pool has other work
+// queued), free to run other pool work; how long it waits is learned per thread: a thread brought
+// back into the region it left waits twice as long next time (the ski-rental rule, with the cost
+// of coming back measured by experience). Threads come back through rejoin tokens, tasks on the
+// pool's queue armed by a push onto a backlog and by a thief that leaves work behind (as
+// ConcurrentTaskSet's steal tokens, ws_job.h). The caller never leaves; it parks on the job's epoch
+// (woken by a push, by the end of the region, or after 1 ms). Tokens hold the region's small
+// ticket, not its block, so the block returns to the cache when the region closes (RegionTicket).
+// See
+// docs/development/proposals/work_stealing_jobs.md and
 // docs/development/architecture/scheduling_references.md.
 //
-// Memory: the job's state is in pages of its own (allocPages), and each participant's deque is
-// in a page of its own thread's, so nothing a caller keeps nearby (its stack, say) shares a page
-// with the lines every participant polls.
+// Memory: a job is one block of pages of its own from the job descriptor cache (jd_cache.h): its
+// header and leaf membership, then, from a page boundary, a record for every slot, each record's
+// written lines kDestructiveInterferenceSize apart. Nothing a caller keeps nearby (its stack, say)
+// shares a page with the lines every participant polls, and a region of a steady size reuses a
+// block already laid out.
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <exception>
@@ -41,6 +52,7 @@
 #include <dispenso/chase_lev_deque.h>
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/epoch_waiter.h>
+#include <dispenso/detail/jd_cache.h>
 #include <dispenso/detail/mapped_pages.h>
 #include <dispenso/platform.h>
 #include <dispenso/small_buffer_allocator.h>
@@ -97,77 +109,60 @@ struct RegionTaskOf : RegionTask {
   }
 };
 
-// A participant's record: its deque, which other participants steal from. Each thread keeps its
-// records in pages of its own (see acquireRegionRecord).
+// A participant's record: its deque, which other participants steal from. Records live in their
+// job's block (see RegionJob::create); a record's deque is empty whenever no region is running in
+// the block, so a reused block needs no reset.
 struct alignas(kDestructiveInterferenceSize) RegionRecord {
   static constexpr size_t kDequeCapacity = 64;
   ChaseLevDeque<RegionTask*, kDequeCapacity> deque;
-  // Bookkeeping for the record itself, touched only when a job takes or returns it.
-  std::atomic<bool> busy{false}; // held by a job until that job is destroyed
-  bool cached = false; // one of its thread's reusable records (else freed with the job)
+  // Owner-only: whether the record's thread is inside the region now (a rejoin token it picks up
+  // while waiting deeper in its stack must not enter twice), and the region generation it last
+  // listed itself on a leaf for.
+  bool inUse = false;
+  uint64_t listedGen = 0;
+  // Owner-only: pushes since the owner last popped its own deque, a backlog estimate that reads
+  // no line thieves write (it overstates while thieves are taking work, when more threads help).
+  uint32_t pushedSincePop = 0;
+  // Owner-only: idle rounds at full backoff before this thread leaves, learned from rejoins (a
+  // thread brought back into the region it left waits longer next time, ski-rental style), and the
+  // region it last left.
+  uint32_t leaveAfter = 64;
+  uint64_t leftGen = 0;
 };
 
-// A thread's reusable records, a page each, up to kCachedRecords. A record belongs to the job it
-// serves until that job is destroyed (a thief of that job may reach it until then). A thread in
-// several live jobs at once (a caller runs other pool work while its job finishes, and that work
-// may open a region) takes another; beyond the cached ones, records are allocated for the job and
-// freed with it.
-struct RegionRecordCache {
-  static constexpr size_t kCachedRecords = 4;
-  RegionRecord* records[kCachedRecords] = {};
-  ~RegionRecordCache() {
-    for (RegionRecord* r : records) {
-      if (r != nullptr && !r->busy.load(std::memory_order_acquire)) {
-        r->~RegionRecord();
-        freePages(PageSpan{r, pagesFor(sizeof(RegionRecord))});
-      }
-    }
-  }
+// The part of a region's block that outlives each region in it: a count of the regions it has
+// held, which tells a record whether its owner-only notes are about this region.
+struct alignas(kDestructiveInterferenceSize) RegionBlockState {
+  std::atomic<uint64_t> gen{0};
 };
-
-inline RegionRecord* newRegionRecord(bool cached) {
-  auto* r = static_cast<RegionRecord*>(allocPages(pagesFor(sizeof(RegionRecord))).data);
-  new (r) RegionRecord();
-  r->cached = cached;
-  return r;
-}
-
-inline RegionRecord* acquireRegionRecord() {
-  static thread_local RegionRecordCache cache;
-  RegionRecord* r = nullptr;
-  for (RegionRecord*& c : cache.records) {
-    if (c == nullptr) {
-      c = newRegionRecord(true);
-    }
-    if (!c->busy.load(std::memory_order_acquire)) {
-      r = c;
-      // Fresh state for the new job (the last one left its deque empty; start from scratch).
-      r->~RegionRecord();
-      new (r) RegionRecord();
-      r->cached = true;
-      break;
-    }
-  }
-  if (r == nullptr) {
-    r = newRegionRecord(false);
-  }
-  r->busy.store(true, std::memory_order_relaxed);
-  return r;
-}
-
-inline void releaseRegionRecord(RegionRecord* r) {
-  if (r == nullptr) {
-    return;
-  }
-  if (r->cached) {
-    r->busy.store(false, std::memory_order_release);
-  } else {
-    r->~RegionRecord();
-    freePages(PageSpan{r, pagesFor(sizeof(RegionRecord))});
-  }
-}
 
 struct RegionJob;
+
+// What a region's rejoin tokens hold on to: a small object of its own, so the region's block goes
+// back to the cache as soon as the region closes, however long its tokens wait in the queue.
+// Freed by whichever of the region and its tokens lets go last.
+struct alignas(64) RegionTicket {
+  RegionJob* job;
+  // The region and its tokens not yet finished.
+  std::atomic<int32_t> refs{1};
+  std::atomic<bool> open{true};
+  // Threads that joined through a token and have not left.
+  std::atomic<int32_t> guests{0};
+  // Tokens queued and not yet started.
+  std::atomic<int32_t> queued{0};
+
+  explicit RegionTicket(RegionJob* j) : job(j) {}
+  static RegionTicket* make(RegionJob* j) {
+    return new (allocSmallBuffer<64>()) RegionTicket(j);
+  }
+  void drop() {
+    if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      this->~RegionTicket();
+      deallocSmallBuffer<64>(this);
+    }
+  }
+};
+static_assert(sizeof(RegionTicket) <= 64, "a ticket is one small buffer");
 struct RegionContext {
   RegionJob* job = nullptr;
   size_t slot = 0;
@@ -183,71 +178,104 @@ inline RegionContext& regionContext() {
 }
 
 struct RegionJob : JobDescriptor {
-  // A job lives in a block of pages of its own (allocPages), with its record pointers and leaf
-  // membership carved from the same block, each starting on its own interference region.
+  // The block's layout depends only on the topology and the block's capacity, so a reused block
+  // is already laid out: the header and leaf membership, then the records from a page boundary
+  // (records are written by their owners; the header and membership are read by every thief).
+  static size_t jobAt() {
+    return sizeof(RegionBlockState);
+  }
+  static size_t membersAt() {
+    constexpr size_t kAlign = kDestructiveInterferenceSize;
+    return (jobAt() + sizeof(RegionJob) + kAlign - 1) / kAlign * kAlign;
+  }
+  static size_t recordsAt(size_t numMembers) {
+    const size_t page = MappedPages::pageSize();
+    return (membersAt() + sizeof(std::atomic<int32_t>) * numMembers + page - 1) / page * page;
+  }
+
   static RegionJob* create(ThreadPool& p, size_t n) {
     const AdaptTopology* topo = &adaptTopology();
     const size_t numMembers =
         static_cast<size_t>(topo->numLeaves) * static_cast<size_t>(topo->leafCapacity);
-    // static: usable in the lambda without a capture (MSVC before C++17 requires one otherwise).
-    static constexpr size_t kAlign = kDestructiveInterferenceSize;
-    auto up = [](size_t x) { return (x + kAlign - 1) / kAlign * kAlign; };
-    const size_t slotsAt = up(sizeof(RegionJob));
-    const size_t membersAt = up(slotsAt + sizeof(std::atomic<RegionRecord*>) * n);
-    const PageSpan span =
-        allocPages(pagesFor(membersAt + sizeof(std::atomic<int32_t>) * numMembers));
-    char* block = static_cast<char*>(span.data);
-    return new (block) RegionJob(p, n, topo, block + slotsAt, block + membersAt, numMembers, span);
+    const size_t at = recordsAt(numMembers);
+    const JdBlock blk = jdAcquire(JdKind::kRegion, at + sizeof(RegionRecord) * n);
+    auto* records = reinterpret_cast<RegionRecord*>(blk.data + at);
+    auto* state = reinterpret_cast<RegionBlockState*>(blk.data);
+    if (blk.fresh) {
+      new (state) RegionBlockState();
+      for (size_t i = 0, cap = (blk.bytes - at) / sizeof(RegionRecord); i < cap; ++i) {
+        new (&records[i]) RegionRecord();
+      }
+    }
+    const uint64_t gen = state->gen.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto* job = new (blk.data + jobAt())
+        RegionJob(p, n, topo, blk.data + membersAt(), numMembers, records, blk, state, gen);
+    job->ticket = RegionTicket::make(job);
+    return job;
   }
-  static void destroy(RegionJob* job) {
-    const PageSpan span = job->block;
+
+  // Closes the region once its root and the fork-join job have finished: shuts its ticket, waits
+  // for guests to leave, and returns the block to the cache. Tokens still queued find the ticket
+  // shut and do nothing.
+  static void close(RegionJob* job) {
+    RegionTicket* ticket = job->ticket;
+    const JdBlock blk = job->block;
+    // Pairs with a joining token's seq_cst guests increment and open check: either it sees the
+    // ticket shut and backs out, or we see it counted and wait for it to leave (the region is
+    // done, so it leaves at once).
+    ticket->open.store(false, std::memory_order_seq_cst);
+    while (ticket->guests.load(std::memory_order_seq_cst) != 0) {
+      std::this_thread::yield();
+    }
     job->~RegionJob();
-    freePages(span);
+    jdRelease(JdKind::kRegion, blk);
+    ticket->drop();
   }
 
   RegionJob(
       ThreadPool& p,
       size_t n,
       const AdaptTopology* t,
-      char* slotMem,
       char* memberMem,
       size_t nMembers,
-      PageSpan blk)
+      RegionRecord* recs,
+      const JdBlock& blk,
+      RegionBlockState* st,
+      uint64_t g)
       : JobDescriptor{&runSlot},
         pool(&p),
         numSlots(n),
         topo(t),
-        slots(reinterpret_cast<std::atomic<RegionRecord*>*>(slotMem)),
+        records(recs),
         members(reinterpret_cast<std::atomic<int32_t>*>(memberMem)),
         numMembers(nMembers),
-        block(blk) {
-    for (size_t i = 0; i < numSlots; ++i) {
-      new (&slots[i]) std::atomic<RegionRecord*>(nullptr);
-    }
+        block(blk),
+        state(st),
+        gen(g) {
     for (size_t i = 0; i < numMembers; ++i) {
       new (&members[i]) std::atomic<int32_t>(-1);
-    }
-  }
-  // Every participant has left by now (the job has joined), so no thief can still reach the
-  // records: hand them back to their threads.
-  ~RegionJob() {
-    for (size_t i = 0; i < numSlots; ++i) {
-      releaseRegionRecord(slots[i].load(std::memory_order_acquire));
     }
   }
   RegionJob(const RegionJob&) = delete;
   RegionJob& operator=(const RegionJob&) = delete;
 
   ThreadPool* pool;
+  // Records: one per pool thread (its ring), and the last for a caller from outside the pool.
   size_t numSlots;
   const AdaptTopology* topo;
-  // Each participant's record (null until its runner arrives).
-  std::atomic<RegionRecord*>* slots;
+  // Each thread's record (its deque stays empty until the thread arrives).
+  RegionRecord* records;
   // The slots running on each topology leaf, leafCapacity entries per leaf (-1 = none).
   std::atomic<int32_t>* members;
   size_t numMembers;
-  PageSpan block;
+  JdBlock block;
+  RegionBlockState* state;
+  uint64_t gen;
+  RegionTicket* ticket = nullptr;
+  // The caller's record; the caller's thread never leaves (it waits for the region).
   size_t callerSlot = 0;
+  // The fork-join slot whose runner runs the root.
+  size_t rootSlot = 0;
   RegionTask root{nullptr, nullptr, nullptr};
   void (*rootBody)(void*) = nullptr;
   void* rootCtx = nullptr;
@@ -261,15 +289,62 @@ struct RegionJob : JobDescriptor {
   } idle;
   alignas(kDestructiveInterferenceSize) EpochWaiter waiter;
   static constexpr uint32_t kParkAfter = 64; // attempts at full backoff before parking
+  static constexpr uint32_t kMaxLeaveAfter = 1024;
   static constexpr uint64_t kParkTimeoutUs = 1000;
 
-  // After a push: wake one parked participant, if any. Not fenced against a participant that is
-  // just parking, which can therefore sleep through this push; the timeout bounds that, and the
-  // participants still awake see the task.
-  void notePush() {
+  // Participants that run out of work leave the region (only the caller parks), and threads come
+  // back through rejoin tokens: tasks on the pool's queue that enter the region as guests. Tokens
+  // are armed like ConcurrentTaskSet's steal tokens (see ws_job.h): by a push when none is queued,
+  // or while the pusher's deque holds a backlog and few are queued, and by a thief that leaves
+  // work behind.
+  static constexpr int32_t kPushArmQueued = 8;
+
+  // After a push: wake the parked caller, if it is parked, and bring in another thread if the
+  // work may want one. Not fenced against a caller that is just parking, which can therefore sleep
+  // through this push; the timeout bounds that.
+  void notePush(RegionRecord& me) {
     if (idle.parked.load(std::memory_order_relaxed) > 0) {
       waiter.bumpAndWake();
     }
+    // Tokens only add threads: the caller never leaves, so no work is stranded without them, and
+    // no fence is needed. A push looks at shared state only once its own deque holds a backlog.
+    if (++me.pushedSincePop >= 2 &&
+        ticket->queued.load(std::memory_order_relaxed) <= kPushArmQueued) {
+      armRejoin();
+    }
+  }
+
+  // Whether the pool holds queued work other than our own rejoin tokens.
+  bool otherQueuedWork() const {
+    return ForkJoinAccess::queuedWork(*pool) > ticket->queued.load(std::memory_order_relaxed);
+  }
+
+  void armRejoin() {
+    ticket->queued.fetch_add(1, std::memory_order_relaxed);
+    ticket->refs.fetch_add(1, std::memory_order_relaxed);
+    RegionTicket* t = ticket;
+    pool->schedule([t]() { rejoin(t); }, ForceQueuingTag());
+  }
+
+  // A rejoin token: enters the region as a guest if it is still open and running, and this thread
+  // is not inside it already.
+  static void rejoin(RegionTicket* t) {
+    t->queued.fetch_sub(1, std::memory_order_relaxed);
+    if (t->open.load(std::memory_order_acquire)) {
+      t->guests.fetch_add(1, std::memory_order_seq_cst);
+      // Pairs with close: the region (and its block) stays alive while we are counted.
+      if (t->open.load(std::memory_order_seq_cst)) {
+        RegionJob* self = t->job;
+        const int32_t ring = PerPoolPerThreadInfo::ringIndex(self->pool);
+        if (!self->done.load(std::memory_order_acquire) && ring >= 0 &&
+            static_cast<size_t>(ring) + 1 < self->numSlots &&
+            !self->recordAt(static_cast<size_t>(ring))->inUse) {
+          self->enter(static_cast<size_t>(ring), /*runRoot=*/false);
+        }
+      }
+      t->guests.fetch_sub(1, std::memory_order_seq_cst);
+    }
+    t->drop();
   }
 
   // Ends the region for parked participants. Exact: done and the parked count are both seq_cst,
@@ -289,7 +364,8 @@ struct RegionJob : JobDescriptor {
     // to wake us).
     bool ran = false;
     if (!done.load(std::memory_order_seq_cst)) {
-      ran = runOne(ctx);
+      ran = runOne(ctx) ||
+          (ctx.slot != callerSlot && ForkJoinAccess::helpOpenJobs(*pool, ctx.slot) > 0);
       if (!ran && !done.load(std::memory_order_seq_cst)) {
         waiter.waitFor(epoch, kParkTimeoutUs);
       }
@@ -308,7 +384,7 @@ struct RegionJob : JobDescriptor {
   static constexpr int kProbes = 4;
 
   RegionRecord* recordAt(size_t i) const {
-    return slots[i].load(std::memory_order_acquire);
+    return &records[i];
   }
 
   void capture(std::exception_ptr e) {
@@ -363,12 +439,13 @@ struct RegionJob : JobDescriptor {
       return false;
     }
     RegionRecord* v = recordAt(victim);
-    if (v == nullptr) {
-      return false; // its runner has not arrived
-    }
     RegionTask* t;
     if (!v->deque.try_steal(t)) {
       return false;
+    }
+    // Work left behind: bring in another thread, so participants multiply while the work lasts.
+    if (!v->deque.empty() && ticket->queued.load(std::memory_order_relaxed) == 0) {
+      armRejoin();
     }
     ctx.lastVictim = static_cast<int64_t>(victim);
     runTask(ctx, t);
@@ -421,6 +498,7 @@ struct RegionJob : JobDescriptor {
   bool runOne(RegionContext& ctx) {
     RegionTask* t;
     if (ctx.me->deque.try_pop(t)) {
+      ctx.me->pushedSincePop = 0;
       runTask(ctx, t);
       return true;
     }
@@ -464,12 +542,18 @@ struct RegionJob : JobDescriptor {
     return leaf;
   }
 
-  // Loops until the region is done: runs work while there is some, backs off when there is not.
+  // Loops until the region is done, or, for any thread but the caller, until it finds no work for
+  // a while: runs work while there is some, backs off when there is not, then leaves (sooner when
+  // the pool has other work queued), free to run other pool work; tokens bring threads back.
   void participate(RegionContext& ctx) {
     uint32_t backoff = 1;
     uint32_t saturated = 0;
+    // The caller's thread is waiting for the region: it never leaves, parks instead, and does not
+    // help other jobs, since a job it took on could hold that wait up.
+    const bool isCaller = ctx.slot == callerSlot;
+    const bool mayHelp = !isCaller;
     while (!done.load(std::memory_order_acquire)) {
-      if (runOne(ctx)) {
+      if (runOne(ctx) || (mayHelp && ForkJoinAccess::helpOpenJobs(*pool, ctx.slot) > 0)) {
         backoff = 1;
         saturated = 0;
         continue;
@@ -481,6 +565,11 @@ struct RegionJob : JobDescriptor {
         backoff *= 2;
       } else {
         ++saturated;
+        if (!isCaller &&
+            (saturated >= ctx.me->leaveAfter || (saturated >= kYieldAfter && otherQueuedWork()))) {
+          ctx.me->leftGen = gen;
+          return; // leave (our deque is empty)
+        }
         if (saturated >= kParkAfter) {
           if (park(ctx)) {
             backoff = 1;
@@ -495,19 +584,42 @@ struct RegionJob : JobDescriptor {
     }
   }
 
+  // A fork-join slot's runner: enters with its thread's record (the root runs in rootSlot).
   static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
     RegionJob& job = static_cast<RegionJob&>(d);
+    const int32_t ring = PerPoolPerThreadInfo::ringIndex(job.pool);
+    const size_t rec = ring >= 0 && static_cast<size_t>(ring) + 1 < job.numSlots
+        ? static_cast<size_t>(ring)
+        : job.numSlots - 1;
+    job.enter(rec, slot == job.rootSlot);
+  }
+
+  void enter(size_t rec, bool runRoot) {
+    RegionJob& job = *this;
     RegionContext& ctx = regionContext();
     const RegionContext saved = ctx;
+    RegionRecord* me = job.recordAt(rec);
+    me->inUse = true;
     ctx.job = &job;
-    ctx.slot = slot;
-    ctx.me = acquireRegionRecord();
-    job.slots[slot].store(ctx.me, std::memory_order_release);
+    ctx.slot = rec;
+    ctx.me = me;
     ctx.current = nullptr;
     ctx.lastVictim = -1;
-    ctx.probe = static_cast<uint32_t>(slot) * 0x9E3779B9u;
-    ctx.leaf = job.registerSlot(slot);
-    if (slot == job.callerSlot) {
+    ctx.probe = static_cast<uint32_t>(rec) * 0x9E3779B9u;
+    if (me->listedGen != job.gen) {
+      me->listedGen = job.gen;
+      ctx.leaf = job.registerSlot(rec);
+      // A new region: forget part of what the last one taught.
+      me->leaveAfter =
+          std::max<uint32_t>(uint32_t{kParkAfter}, me->leaveAfter - me->leaveAfter / 4);
+    } else {
+      ctx.leaf = topo->currentLeaf();
+      if (me->leftGen == job.gen) {
+        // Brought back into the region we left: we left too early.
+        me->leaveAfter = std::min<uint32_t>(uint32_t{kMaxLeaveAfter}, me->leaveAfter * 2);
+      }
+    }
+    if (runRoot) {
       ctx.current = &job.root;
 #if defined(__cpp_exceptions)
       try {
@@ -522,6 +634,7 @@ struct RegionJob : JobDescriptor {
       job.finish(&job.root);
     }
     job.participate(ctx);
+    me->inUse = false;
     ctx = saved;
   }
 };
@@ -542,7 +655,7 @@ void jobSpawn(F&& f) {
     job->runTask(ctx, rec); // deque full: run it now
     return;
   }
-  job->notePush();
+  job->notePush(*ctx.me);
 }
 
 // Runs root() as a region on pool and returns once it and everything it spawned have finished.
@@ -553,10 +666,21 @@ void jobRegion(ThreadPool& pool, F&& root) {
     // Nested in a region on the same pool: a scope that waits for its own spawns, helping
     // meanwhile. A region on another pool starts its own job below (enter() saves and restores
     // this thread's context around it), so the work runs where the caller asked.
+    // If root throws, the scope's spawns (which point at scope) still finish before the exception
+    // leaves.
     RegionTask scope{nullptr, nullptr, nullptr};
     RegionTask* saved = ctx.current;
     ctx.current = &scope;
+#if defined(__cpp_exceptions)
+    std::exception_ptr thrown;
+    try {
+      std::forward<F>(root)();
+    } catch (...) {
+      thrown = std::current_exception();
+    }
+#else
     std::forward<F>(root)();
+#endif // __cpp_exceptions
     ctx.current = saved;
     scope.pending.fetch_sub(1, std::memory_order_acq_rel);
     while (scope.pending.load(std::memory_order_acquire) != 0) {
@@ -564,6 +688,11 @@ void jobRegion(ThreadPool& pool, F&& root) {
         cpuRelax();
       }
     }
+#if defined(__cpp_exceptions)
+    if (thrown) {
+      std::rethrow_exception(thrown);
+    }
+#endif // __cpp_exceptions
     return;
   }
   const size_t numSlots = pool.numThreads() + 1;
@@ -574,7 +703,7 @@ void jobRegion(ThreadPool& pool, F&& root) {
   struct JobHolder {
     RegionJob* job;
     ~JobHolder() {
-      RegionJob::destroy(job);
+      RegionJob::close(job);
     }
   } holder{RegionJob::create(pool, numSlots)};
   RegionJob& job = *holder.job;
@@ -583,16 +712,28 @@ void jobRegion(ThreadPool& pool, F&& root) {
   job.rootBody = [](void* p) { (*static_cast<RootFn*>(p))(); };
   job.rootCtx = &rootFn;
   const int32_t ring = PerPoolPerThreadInfo::ringIndex(&pool);
-  job.callerSlot =
-      ring >= 0 && static_cast<size_t>(ring) < numSlots ? static_cast<size_t>(ring) : numSlots - 1;
-  // Shared: the slots are interchangeable (a slot only says where its runner registers), so a
-  // participant takes any unclaimed one at once, and slots of threads still asleep when the work
-  // is done are closed right away instead of after the steal grace.
+  job.callerSlot = ring >= 0 && static_cast<size_t>(ring) + 1 < numSlots ? static_cast<size_t>(ring)
+                                                                         : numSlots - 1;
+  // The region opens as a fork-join job with a slot for every thread, so warm threads join at once
+  // (opening with fewer slots and recruiting the rest through tokens ramped too slowly for long
+  // builds); threads that leave come back through rejoin tokens. The root runs in the caller's
+  // slot. Shared: the slots are interchangeable, so a participant takes any unclaimed one at once,
+  // and slots of threads still asleep when the work is done are closed right away instead of after
+  // the steal grace. Threads waiting to join other fork-join jobs never help with a region (see
+  // kSharedNoHelpers).
+  job.rootSlot = job.callerSlot;
   if (!ForkJoinAccess::runJob(
-          pool, job, numSlots, numSlots, job.callerSlot, JobOwnership::kShared)) {
+          pool, job, numSlots, numSlots, job.rootSlot, JobOwnership::kSharedNoHelpers)) {
     // No job slot free: run it on this thread (spawns run inline outside a region).
     rootFn();
     return;
+  }
+  // The fork-join job can end before the region does: another thread may have taken the root's
+  // slot (the slots are shared), and participants other than the caller leave when they find no
+  // work, so every slot can finish while spawned work still runs on threads that came back
+  // through tokens. Wait for the region as its caller: the caller's record never leaves.
+  if (!job.done.load(std::memory_order_acquire)) {
+    job.enter(job.callerSlot, /*runRoot=*/false);
   }
 #if defined(__cpp_exceptions)
   if (job.failed.load(std::memory_order_acquire)) {

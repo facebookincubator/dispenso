@@ -1480,4 +1480,162 @@ void BM_8ary_dispenso_rg(benchmark::State& state) {
 }
 BENCHMARK(BM_8ary_dispenso_rg)->UseRealTime();
 
+// ============================================================================
+// Waiting parallel_invoke (parallel_invoke(f...)): each call returns once its functors finish,
+// the same shape as the TBB builders. Runs on the job region; nested calls are scopes.
+// ============================================================================
+Node* dispensoInvokeTree(Allocator& allocator, uint32_t depth, uint32_t bitset, uint32_t modulo) {
+  --depth;
+  Node* node = allocator.alloc();
+  node->setValue(bitset, modulo);
+  if (!depth) {
+    node->left = nullptr;
+    node->right = nullptr;
+    return node;
+  }
+  dispenso::parallel_invoke(
+      [&]() { node->left = dispensoInvokeTree(allocator, depth, (bitset << 1), modulo); },
+      [&]() { node->right = dispensoInvokeTree(allocator, depth, (bitset << 1) | 1, modulo); });
+  return node;
+}
+
+template <size_t depth>
+void BM_dispenso_invoke_tree(benchmark::State& state) {
+  Allocator alloc;
+  alloc.reset(depth);
+  getModulos();
+  uint32_t modulo = 0;
+  Node* root = nullptr;
+  size_t m = 0;
+  for (auto UNUSED_VAR : state) {
+    alloc.reset(depth);
+    modulo = getModulos()[m];
+    root = dispensoInvokeTree(alloc, depth, 1, modulo);
+    m = (m + 1 == getModulos().size()) ? 0 : m + 1;
+  }
+  checkTree(root, depth, modulo);
+}
+
+Node* dispensoInvokeTreeWork(
+    Allocator& allocator,
+    uint32_t depth,
+    uint32_t bitset,
+    uint32_t modulo,
+    size_t workIters) {
+  --depth;
+  Node* node = allocator.alloc();
+  node->setValueWithWork(bitset, modulo, workIters);
+  if (!depth) {
+    node->left = nullptr;
+    node->right = nullptr;
+    return node;
+  }
+  dispenso::parallel_invoke(
+      [&]() {
+        node->left = dispensoInvokeTreeWork(allocator, depth, (bitset << 1), modulo, workIters);
+      },
+      [&]() {
+        node->right =
+            dispensoInvokeTreeWork(allocator, depth, (bitset << 1) | 1, modulo, workIters);
+      });
+  return node;
+}
+
+template <size_t depth, size_t workIters>
+void BM_dispenso_invoke_tree_work(benchmark::State& state) {
+  Allocator alloc;
+  alloc.reset(depth);
+  getModulos();
+  uint32_t modulo = 0;
+  Node* root = nullptr;
+  size_t m = 0;
+  for (auto UNUSED_VAR : state) {
+    alloc.reset(depth);
+    modulo = getModulos()[m];
+    root = dispensoInvokeTreeWork(alloc, depth, 1, modulo, workIters);
+    benchmark::DoNotOptimize(root->workResult);
+    m = (m + 1 == getModulos().size()) ? 0 : m + 1;
+  }
+  checkTree(root, depth, modulo);
+}
+
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree, kSmallSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree, kLargeSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree_work, kMediumSize, kLightWork)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree_work, kMediumSize, kHeavyWork)->UseRealTime();
+
+void kdInvoke(KdPoint* begin, KdPoint* end, int depth) {
+  size_t n = static_cast<size_t>(end - begin);
+  if (n <= kKdMinChunk) {
+    return;
+  }
+  KdPoint* mid = begin + n / 2;
+  kdNodePartition(begin, mid, end, depth % 3);
+  dispenso::parallel_invoke(
+      [=] { kdInvoke(begin, mid, depth + 1); }, [=] { kdInvoke(mid + 1, end, depth + 1); });
+}
+
+void BM_kdtree_dispenso_invoke(benchmark::State& state) {
+  const auto& master = kdMaster();
+  std::vector<KdPoint> work(master.size());
+  for (auto UNUSED_VAR : state) {
+    std::copy(master.begin(), master.end(), work.begin());
+    kdInvoke(work.data(), work.data() + work.size(), 0);
+    benchmark::DoNotOptimize(work.data());
+  }
+}
+BENCHMARK(BM_kdtree_dispenso_invoke)->UseRealTime();
+
+uint32_t dispensoFourAryInvoke(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  if (depth == 0) {
+    return v;
+  }
+  --depth;
+  uint32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  dispenso::parallel_invoke(
+      [&] { s0 = dispensoFourAryInvoke(depth, (bitset << 2) | 0, workIters); },
+      [&] { s1 = dispensoFourAryInvoke(depth, (bitset << 2) | 1, workIters); },
+      [&] { s2 = dispensoFourAryInvoke(depth, (bitset << 2) | 2, workIters); },
+      [&] { s3 = dispensoFourAryInvoke(depth, (bitset << 2) | 3, workIters); });
+  return v + s0 + s1 + s2 + s3;
+}
+
+void BM_4ary_dispenso_invoke(benchmark::State& state) {
+  uint32_t result = 0;
+  for (auto UNUSED_VAR : state) {
+    result = dispensoFourAryInvoke(k4AryDepth, 1, kHeavyWork);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_4ary_dispenso_invoke)->UseRealTime();
+
+uint32_t dispensoEightAryInvoke(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  if (depth == 0) {
+    return v;
+  }
+  --depth;
+  uint32_t s[8] = {};
+  dispenso::parallel_invoke(
+      [&] { s[0] = dispensoEightAryInvoke(depth, (bitset << 3) | 0, workIters); },
+      [&] { s[1] = dispensoEightAryInvoke(depth, (bitset << 3) | 1, workIters); },
+      [&] { s[2] = dispensoEightAryInvoke(depth, (bitset << 3) | 2, workIters); },
+      [&] { s[3] = dispensoEightAryInvoke(depth, (bitset << 3) | 3, workIters); },
+      [&] { s[4] = dispensoEightAryInvoke(depth, (bitset << 3) | 4, workIters); },
+      [&] { s[5] = dispensoEightAryInvoke(depth, (bitset << 3) | 5, workIters); },
+      [&] { s[6] = dispensoEightAryInvoke(depth, (bitset << 3) | 6, workIters); },
+      [&] { s[7] = dispensoEightAryInvoke(depth, (bitset << 3) | 7, workIters); });
+  return v + s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7];
+}
+
+void BM_8ary_dispenso_invoke(benchmark::State& state) {
+  uint32_t result = 0;
+  for (auto UNUSED_VAR : state) {
+    result = dispensoEightAryInvoke(k8AryDepth, 1, kHeavyWork);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_8ary_dispenso_invoke)->UseRealTime();
+
 BENCHMARK_MAIN();

@@ -1103,6 +1103,43 @@ TEST(Future, WhenAnyTwoElementIteratorRangeUsesIteratorOverload) {
   EXPECT_TRUE(futures[idx].is_ready());
 }
 
+// when_any's result is ready once any input is ready, so get() must not wait for an input that is
+// still running. Input 0 is running and blocked until get() returns; input 1 finishes at once.
+template <typename MakeWinner>
+void whenAnyDoesNotWaitForRunningInput(MakeWinner makeWinner) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<bool> started(false);
+  std::atomic<bool> release(false);
+  dispenso::Future<int> blocked(
+      [&]() {
+        started.store(true, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        return 0;
+      },
+      pool);
+  while (!started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  dispenso::Future<int> quick([]() { return 1; }, pool);
+  EXPECT_EQ(makeWinner(blocked, quick).get(), 1u);
+  release.store(true, std::memory_order_release);
+  blocked.wait();
+}
+
+TEST(Future, WhenAnyDoesNotWaitForRunningInputIters) {
+  whenAnyDoesNotWaitForRunningInput([](dispenso::Future<int>& a, dispenso::Future<int>& b) {
+    std::vector<dispenso::Future<int>> v{a, b};
+    return dispenso::when_any(v.begin(), v.end());
+  });
+}
+
+TEST(Future, WhenAnyDoesNotWaitForRunningInputTuple) {
+  whenAnyDoesNotWaitForRunningInput(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
+}
+
 TEST(Future, WhenAllTreeBuildIters) {
   std::atomic<uint32_t> val(0);
   auto result = makeTreeIters(6, val);

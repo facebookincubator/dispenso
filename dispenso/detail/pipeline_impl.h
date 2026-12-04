@@ -63,7 +63,7 @@ class LimitGatedScheduler {
       };
 
       if (unlimited_) {
-        tasks_.schedule([this, fPipe = std::move(fPipe)]() mutable {
+        tasks_.scheduleQueued([this, fPipe = std::move(fPipe)]() mutable {
           OutstandingGuard oGuard{outstanding_};
           if (!tasks_.hasException()) {
             fPipe([]() {});
@@ -115,7 +115,7 @@ class LimitGatedScheduler {
                   tasks_.schedule(std::move(func), ForceQueuingTag());
                 }
               } else {
-                tasks_.schedule(std::move(func));
+                tasks_.scheduleQueued(std::move(func));
               }
             } else {
               resources_.fetch_add(1, std::memory_order_acq_rel);
@@ -135,7 +135,7 @@ class LimitGatedScheduler {
         bool deqd = queue_.try_dequeue(func);
         DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_END();
         if (deqd) {
-          tasks_.schedule(std::move(func));
+          tasks_.scheduleQueued(std::move(func));
         } else {
           break;
         }
@@ -181,7 +181,7 @@ class LimitGatedScheduler {
                 std::this_thread::yield();
               }
             }
-            tasks_.schedule(std::move(func));
+            tasks_.scheduleQueued(std::move(func));
           next_item:;
           } else if (!tasks_.tryExecuteNext()) {
             std::this_thread::yield();
@@ -216,7 +216,7 @@ class LimitGatedScheduler {
               std::this_thread::yield();
             }
           }
-          tasks_.schedule(std::move(func));
+          tasks_.scheduleQueued(std::move(func));
         } else if (!tasks_.tryExecuteNext()) {
           std::this_thread::yield();
         }

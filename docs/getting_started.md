@@ -316,7 +316,9 @@ Complete program: [examples/graph_example.cpp](https://github.com/facebookincuba
 
 Key points:
 - Use `dependsOn()` to specify prerequisites
-- Multiple executors available: single-thread, parallel_for, ConcurrentTaskSet
+- Multiple executors available: single-thread, parallel_for, ConcurrentTaskSet, and
+  `JobRegionExecutor` (`executor(pool, graph)`, no task set), much the fastest for large graphs
+  of small nodes; keep `ConcurrentTaskSetExecutor` for nodes that run parallel loops of their own
 - Graphs can be re-executed after calling `setAllNodesIncomplete()`
 - Subgraphs help organize large graphs
 
@@ -413,6 +415,25 @@ Key points:
 - Does *not* call `wait()` — the caller drives synchronization
 - Composes naturally with recursive divide-and-conquer algorithms
 - No type erasure or allocation overhead
+
+**Waiting form:** `parallel_invoke(f...)` (global pool) and
+`parallel_invoke(pool, f...)` return once every functor has finished, like
+`tbb::parallel_invoke`. Nested calls wait only for their own functors and
+share the outermost call's work-stealing job, so recursive builders need no
+task set:
+
+```cpp
+void build(Node* n) {
+  if (n->isLeaf()) return;
+  dispenso::parallel_invoke(
+      [&]() { build(n->left); },
+      [&]() { build(n->right); });
+}
+```
+
+It is fastest for long recursive builds. For short bursts (well under a
+millisecond of work) on machines with many threads, the task-set form above
+currently costs less, since the waiting form brings in every pool thread.
 
 ---
 

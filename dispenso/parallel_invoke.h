@@ -7,8 +7,10 @@
 
 #pragma once
 
+#include <type_traits>
 #include <utility>
 
+#include <dispenso/detail/job_region.h>
 #include <dispenso/platform.h>
 #include <dispenso/task_set.h>
 
@@ -51,6 +53,65 @@ DISPENSO_INLINE void parallel_invoke(ConcurrentTaskSet& tasks, F1&& f1, F2&& f2,
   // pattern.
   tasks.schedule(std::forward<F1>(f1), /*skipRecheck=*/true);
   parallel_invoke(tasks, std::forward<F2>(f2), std::forward<Fs>(fs)...);
+}
+
+namespace detail {
+template <typename F>
+DISPENSO_INLINE void invokeSpawnRest(F&& f) {
+  std::forward<F>(f)();
+}
+
+template <typename F1, typename F2, typename... Fs>
+DISPENSO_INLINE void invokeSpawnRest(F1&& f1, F2&& f2, Fs&&... fs) {
+  // Captured by reference: the enclosing region or scope waits for the spawn.
+  jobSpawn([&f1]() { f1(); });
+  invokeSpawnRest(std::forward<F2>(f2), std::forward<Fs>(fs)...);
+}
+
+template <typename T>
+using IsInvokeTarget = std::integral_constant<
+    bool,
+    !std::is_base_of<ThreadPool, std::decay_t<T>>::value &&
+        !std::is_base_of<ConcurrentTaskSet, std::decay_t<T>>::value &&
+        !std::is_base_of<TaskSet, std::decay_t<T>>::value>;
+} // namespace detail
+
+/**
+ * Invokes two or more functors in parallel on <code>pool</code> and returns once all of them have
+ * finished. The last functor runs on the calling thread; the others are spawned for idle pool
+ * threads to take, and the caller runs any that are still waiting when it is done with its own.
+ *
+ * Calls may nest (for recursive divide and conquer): a nested call on the same pool waits only for
+ * its own functors, running queued work meanwhile, and spawns into the outermost call's job instead
+ * of starting a new one. A nested call on another pool runs as a call of its own on that pool. If a functor throws, the exception is rethrown once the functors have
+ * finished: by the outermost call, or (for the functor a nested call runs itself) by that call.
+ *
+ * Built on dispenso's job region (work-stealing deques); see
+ * docs/development/architecture/scheduling_references.md.
+ *
+ * @param pool The pool whose threads may run the functors.
+ * @param fs   Nullary functors to execute concurrently.
+ **/
+template <typename... Fs>
+void parallel_invoke(ThreadPool& pool, Fs&&... fs) {
+  static_assert(sizeof...(Fs) >= 1, "parallel_invoke needs at least one functor");
+  if (sizeof...(Fs) == 1) {
+    detail::invokeSpawnRest(std::forward<Fs>(fs)...);
+    return;
+  }
+  detail::jobRegion(pool, [&]() { detail::invokeSpawnRest(std::forward<Fs>(fs)...); });
+}
+
+/**
+ * Invokes two or more functors in parallel on the global thread pool and returns once all of them
+ * have finished. See <code>parallel_invoke(ThreadPool&, ...)</code>.
+ *
+ * @param f  The first functor.
+ * @param fs The remaining nullary functors.
+ **/
+template <typename F, typename... Fs, typename = std::enable_if_t<detail::IsInvokeTarget<F>::value>>
+void parallel_invoke(F&& f, Fs&&... fs) {
+  parallel_invoke(globalThreadPool(), std::forward<F>(f), std::forward<Fs>(fs)...);
 }
 
 } // namespace dispenso
