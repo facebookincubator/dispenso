@@ -77,20 +77,31 @@ namespace dispenso {
 
 /**
  * @def DISPENSO_DEPRECATED
- * @brief Macro that expands to <code>[[deprecated(msg)]]</code> on C++17+ and to nothing on C++14.
+ * @brief Marks a function, type or variable as deprecated, with a message. It is the standard
+ * <code>[[deprecated]]</code>, which every supported standard (C++14 on) has.
  *
- * Use on enumerators, functions, types, etc. to mark them as deprecated. The C++14 fallback is a
- * no-op so deprecation messages disappear silently on older toolchains — newer toolchains will see
- * the warning. (The standard attribute on enumerators only became valid in C++17, hence the
- * version gate.)
+ * @def DISPENSO_DEPRECATED_ENUMERATOR
+ * @brief Marks an enumerator as deprecated. Standard attributes on enumerators arrived in C++17;
+ * under C++14, GCC and Clang get their own attribute instead, and other compilers no warning.
  *
- * Example: <code>kAuto DISPENSO_DEPRECATED("Use kAdaptive") = kAdaptive,</code>
+ * Define DISPENSO_NO_DEPRECATION_WARNINGS before including dispenso (or on the command line) to
+ * turn both off, e.g. for a build that treats warnings as errors and cannot migrate yet.
+ *
+ * Example: <code>kAuto DISPENSO_DEPRECATED_ENUMERATOR("Use kAdaptive") = kAdaptive,</code>
  **/
-#if DISPENSO_CPLUSPLUS >= 201703L
-#define DISPENSO_DEPRECATED(msg) [[deprecated(msg)]]
-#else
+#if defined(DISPENSO_NO_DEPRECATION_WARNINGS)
 #define DISPENSO_DEPRECATED(msg)
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg)
+#else
+#define DISPENSO_DEPRECATED(msg) [[deprecated(msg)]]
+#if DISPENSO_CPLUSPLUS >= 201703L
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg) [[deprecated(msg)]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg) __attribute__((deprecated(msg)))
+#else
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg)
 #endif
+#endif // DISPENSO_NO_DEPRECATION_WARNINGS
 
 #if defined(DISPENSO_SHARED_LIB)
 #if defined _WIN32
