@@ -71,7 +71,7 @@ concept ParallelForStateIndexFunc = std::invocable<F, StateRef, IntegerT>;
  * conjunction with other parallel_for calls or with other task submissions to a TaskSet, some
  * dynamic load balancing is automatically introduced, and selecting kStatic load balancing here can
  * be better.  If the workload per iteration deviates a lot from constant, and some ranges may be
- * much cheaper than others, select kAdaptive (or its alias kAuto).
+ * much cheaper than others, select kAdaptive.
  *
  * kAdaptive partitions the iteration space into P contiguous stripes (one per worker), each
  * consumed front-to-back by its owner via fetch_add on a per-stripe atomic cursor. When a worker's
@@ -79,8 +79,8 @@ concept ParallelForStateIndexFunc = std::invocable<F, StateRef, IntegerT>;
  * cache-group victims first to keep stolen data warm in the shared L3 (CCD on AMD, tile/SNC on
  * Intel). Chunk size is fixed per call (auto-derived from range size / worker count).
  *
- * kAuto is kept as a compatibility alias for kAdaptive. New code should prefer kAdaptive; kAuto
- * will be deprecated in a future release and removed in 2.0.
+ * kAuto is a deprecated alias for kAdaptive, to be removed in 2.0; use kAdaptive. (Compilers warn
+ * about it from C++17, which first allows attributes on enumerators.)
  **/
 enum class ParForChunking {
   kStatic,
