@@ -12,8 +12,8 @@
 // fraction of jobs no other thread helped with.
 //
 //   pfor    parallel_for over the items
-//   region  recursive two-way split over the items (dispenso: job region with jobSpawn; TBB:
-//           parallel_invoke)
+//   region  recursive two-way split over the items with each library's waiting parallel_invoke
+//           (it returns once both halves finish), written the same way for both
 //
 // Sizes: short jobs are ~50 us of single-threaded work, long ones ~3 ms. Args are
 // (launchers, kind, size).
@@ -31,8 +31,8 @@
 #include <sys/resource.h>
 #endif // !_WIN32
 
-#include <dispenso/detail/job_region.h>
 #include <dispenso/parallel_for.h>
+#include <dispenso/parallel_invoke.h>
 
 #include "thread_benchmark_common.h"
 
@@ -44,7 +44,12 @@
 
 namespace {
 
-constexpr int kPoolThreads = 112;
+// The pool spans the CPUs this process may run on, as dispenso's default pool and TBB's do.
+int poolThreads() {
+  static const int n = benchmarkMaxThreads();
+  return n;
+}
+
 constexpr uint32_t kItemWork = 32; // LCG steps per item, ~40-50 ns
 constexpr size_t kShortItems = 1024;
 constexpr size_t kLongItems = 65536;
@@ -243,27 +248,26 @@ void runCase(benchmark::State& state, RunJob runJob) {
 }
 
 void dispensoRegionSplit(Job& job, size_t b, size_t e) {
-  while (e - b > g_grain) {
-    size_t m = b + (e - b) / 2;
-    dispenso::detail::jobSpawn([&job, b, m]() { dispensoRegionSplit(job, b, m); });
-    b = m;
+  if (e - b <= g_grain) {
+    job.range(b, e);
+    return;
   }
-  job.range(b, e);
+  size_t m = b + (e - b) / 2;
+  dispenso::parallel_invoke(
+      [&job, b, m]() { dispensoRegionSplit(job, b, m); },
+      [&job, m, e]() { dispensoRegionSplit(job, m, e); });
 }
 
 void BM_dispenso(benchmark::State& state) {
   g_grain = 16;
-  dispenso::resizeGlobalThreadPool(kPoolThreads - 1);
-  auto& pool = dispenso::globalThreadPool();
+  dispenso::resizeGlobalThreadPool(poolThreads() - 1);
   const size_t n = itemsFor(state.range(2));
   if (state.range(1) == kPfor) {
     runCase(state, [n](Job& job) {
       dispenso::parallel_for(size_t{0}, n, [&job](size_t i) { job.item(i); });
     });
   } else {
-    runCase(state, [n, &pool](Job& job) {
-      dispenso::detail::jobRegion(pool, [&job, n]() { dispensoRegionSplit(job, 0, n); });
-    });
+    runCase(state, [n](Job& job) { dispensoRegionSplit(job, 0, n); });
   }
 }
 
@@ -280,7 +284,7 @@ void tbbRegionSplit(Job& job, size_t b, size_t e) {
 
 void BM_tbb(benchmark::State& state) {
   g_grain = 16;
-  tbb_compat::task_scheduler_init init(kPoolThreads);
+  tbb_compat::task_scheduler_init init(poolThreads());
   const size_t n = itemsFor(state.range(2));
   if (state.range(1) == kPfor) {
     runCase(state, [n](Job& job) {
@@ -297,8 +301,7 @@ void BM_tbb(benchmark::State& state) {
 void BM_dispenso_cold(benchmark::State& state) {
   g_grain = static_cast<size_t>(state.range(1));
   const int idleMs = static_cast<int>(state.range(2));
-  dispenso::resizeGlobalThreadPool(kPoolThreads - 1);
-  auto& pool = dispenso::globalThreadPool();
+  dispenso::resizeGlobalThreadPool(poolThreads() - 1);
   const size_t n = static_cast<size_t>(state.range(0));
   uint32_t thr = 0;
   int64_t jobs = 0;
@@ -309,7 +312,7 @@ void BM_dispenso_cold(benchmark::State& state) {
     Job job;
     job.id = g_jobIds.fetch_add(1, std::memory_order_relaxed) + 1;
     state.ResumeTiming();
-    dispenso::detail::jobRegion(pool, [&job, n]() { dispensoRegionSplit(job, 0, n); });
+    dispensoRegionSplit(job, 0, n);
     thr += job.threads.load(std::memory_order_relaxed);
     ++jobs;
   }
@@ -320,7 +323,7 @@ void BM_dispenso_cold(benchmark::State& state) {
 void BM_tbb_cold(benchmark::State& state) {
   g_grain = static_cast<size_t>(state.range(1));
   const int idleMs = static_cast<int>(state.range(2));
-  tbb_compat::task_scheduler_init init(kPoolThreads);
+  tbb_compat::task_scheduler_init init(poolThreads());
   const size_t n = static_cast<size_t>(state.range(0));
   uint32_t thr = 0;
   int64_t jobs = 0;
@@ -355,11 +358,25 @@ void coldCases(benchmark::internal::Benchmark* b) {
   }
 }
 
+// Launcher counts: benchmarkThreadCounts() up to half the machine, so the launchers and the pool
+// they share do not by themselves oversubscribe the CPUs (1, 2, 4, 8, 32, 56 on 112 CPUs; 1, 2, 4
+// on 10). Each launcher is a thread of its own, on top of the pool.
+std::vector<int> launcherCounts() {
+  std::vector<int> counts;
+  const int half = std::max(1, benchmarkMaxThreads() / 2);
+  for (int n : benchmarkThreadCounts()) {
+    if (n <= half) {
+      counts.push_back(n);
+    }
+  }
+  return counts;
+}
+
 void cases(benchmark::internal::Benchmark* b) {
   b->ArgNames({"launchers", "kind", "size"});
   for (int size : {0, 1}) {
     for (int kind : {kPfor, kRegion}) {
-      for (int k : {1, 2, 8, 16, 32}) {
+      for (int k : launcherCounts()) {
         b->Args({k, kind, size});
       }
     }

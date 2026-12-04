@@ -958,10 +958,12 @@ TEST(ThreadPool, ForkJoinRethrowsAfterAllSlotsRun) {
 }
 #endif // __cpp_exceptions
 
-// A slot that blocks (without stealing) on another pool task must not deadlock: the waiting
-// caller runs pending pool work. With one pool thread, that thread can be the blocked one.
-TEST(ThreadPool, ForkJoinSlotBlockedOnPoolTask) {
-  dispenso::ThreadPool pool(1);
+// A slot that blocks (without stealing) on another pool task finishes once a free pool thread runs
+// that task. The job has two slots and the pool two threads, so whichever thread blocks in slot 0,
+// a pool thread is left to run the task. (With no free thread this would deadlock: a waiting
+// caller runs only its own job, see docs/blocking_and_deadlock.md.)
+TEST(ThreadPool, ForkJoinSlotBlockedOnPoolTaskRunsOnAFreeThread) {
+  dispenso::ThreadPool pool(2);
   struct Ctx {
     dispenso::ThreadPool* pool;
     std::atomic<bool> released{false};

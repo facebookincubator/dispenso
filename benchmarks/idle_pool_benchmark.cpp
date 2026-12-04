@@ -338,7 +338,7 @@ void BM_dispenso_periodic_burst(benchmark::State& state) {
 }
 
 static void CustomArgumentsBurst(benchmark::internal::Benchmark* b) {
-  const int kMax = static_cast<int>(std::thread::hardware_concurrency());
+  const int kMax = benchmarkMaxThreads();
   int last = 0;
   for (int n = 1; n <= kMax; n *= 4) {
     b->Args({n});

@@ -285,7 +285,7 @@ void check(const Frame& f, const char* who) {
 struct CpuMeter {
   double start = 0;
   static double now() {
-#if defined(_POSIX_C_SOURCE) || defined(__APPLE__)
+#if defined(DISPENSO_BENCH_HAS_RUSAGE)
     struct rusage r;
     getrusage(RUSAGE_SELF, &r);
     return duration({0, 0}, r.ru_utime) + duration({0, 0}, r.ru_stime);

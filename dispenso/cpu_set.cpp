@@ -350,13 +350,17 @@ namespace {
 
 #if defined(__linux__)
 // Read a small file into a NUL-terminated buffer. Returns empty string on failure.
+//
+// A sysfs attribute is at most a page and comes back whole from the first read, so the buffer is a
+// page and a short read ends the loop: reading on to the zero-byte read at the end doubled the
+// reads (topology detection reads ~600 files, and sysfs syscalls cost 5-10 us each).
 std::vector<char> readSmallFile(int dirFd, const char* path) {
   int fd = ::openat(dirFd, path, O_RDONLY);
   if (fd < 0) {
     return {};
   }
 
-  constexpr ssize_t kChunkSize = 256;
+  constexpr ssize_t kChunkSize = 4096;
   std::vector<char> buf(kChunkSize + 1);
   ssize_t totalRead = 0;
 
@@ -369,6 +373,9 @@ std::vector<char> readSmallFile(int dirFd, const char* path) {
       break;
     }
     totalRead += n;
+    if (n < kChunkSize) {
+      break;
+    }
     buf.resize(static_cast<size_t>(totalRead) + kChunkSize + 1);
   }
   ::close(fd);
@@ -524,29 +531,27 @@ int32_t readCacheId(int cpuDirFd, int32_t cpu, const char* indexStr) {
   return detail::parseIntClamped(idBuf.data());
 }
 
-// Read the `level` of cpu's `indexStr` cache entry, or 0 if it is an instruction cache or has no
-// readable level.
+// Read the `level` of cpu's `indexStr` cache entry, or 0 if it has no readable level.
 //
 // The directory number is not the cache level. index2 is L2 on a conventional
 // x86 layout only because the kernel happened to enumerate L1d, L1i, L2, L3 in
 // that order; nothing guarantees it, and it does not hold generally. The level
 // has to come from the `level` file.
-//
-// Instruction caches are rejected because only unified and data caches describe
-// the sharing that scheduling cares about.
 int cacheIndexLevel(int cpuDirFd, int32_t cpu, const char* indexStr) {
   char path[kCachePathMax];
   snprintf(path, sizeof(path), "cpu%d/cache/%s/level", cpu, indexStr);
   auto levelBuf = readSmallFile(cpuDirFd, path);
-  if (levelBuf.empty()) {
-    return 0;
-  }
-  const int level = detail::parseIntClamped(levelBuf.data());
+  return levelBuf.empty() ? 0 : detail::parseIntClamped(levelBuf.data());
+}
+
+// Whether cpu's `indexStr` cache entry is an instruction cache. Those are rejected because only
+// unified and data caches describe the sharing that scheduling cares about. An absent `type` is
+// treated as usable; only an explicit "Instruction" is rejected.
+bool cacheIndexIsInstruction(int cpuDirFd, int32_t cpu, const char* indexStr) {
+  char path[kCachePathMax];
   snprintf(path, sizeof(path), "cpu%d/cache/%s/type", cpu, indexStr);
   auto typeBuf = readSmallFile(cpuDirFd, path);
-  // An absent `type` is treated as usable; only an explicit "Instruction" is
-  // rejected.
-  return typeBuf.empty() || typeBuf[0] != 'I' ? level : 0;
+  return !typeBuf.empty() && typeBuf[0] == 'I';
 }
 
 // Read the shared_cpu_list for a CPU/cache into `outCpus` (CPU IDs in [0, maxCpu]).
@@ -575,10 +580,13 @@ bool readCacheCpuList(
 constexpr int kMaxCacheLevel = 4;
 
 // Cache sharing groups for levels 1 to kMaxCacheLevel (index level - 1), in one pass over the
-// CPUs: each CPU's cache directory is listed once and each entry's files read once. A CPU that
-// shares an earlier CPU's L1 data cache (an SMT sibling) shares its whole hierarchy, so it is
-// skipped: on a two-way SMT machine this reads half the CPUs. Reading sysfs is slow (thousands of
-// opens on a large machine), so this runs once per process.
+// CPUs: each CPU's cache directory is listed once and each entry's files read at most once. A CPU
+// that shares an earlier CPU's L1 data cache (an SMT sibling) shares its whole hierarchy, so it is
+// skipped: on a two-way SMT machine this reads half the CPUs. An entry's `type` is read only for a
+// level not yet found on this CPU, and its sharing list and ID only for a CPU in no group found so
+// far at that level (each L3 is read once, not once per core). Reading sysfs is slow (850 files and
+// 18 ms on a two-socket 112-thread Xeon before these skips, ~600 files after), so this runs once
+// per process.
 std::vector<std::vector<CacheGroup>> parseAllCacheGroups() {
   std::vector<std::vector<CacheGroup>> out(kMaxCacheLevel);
   DIR* cpuDir = ::opendir("/sys/devices/system/cpu");
@@ -597,6 +605,9 @@ std::vector<std::vector<CacheGroup>> parseAllCacheGroups() {
   // all derive the same one.
   std::vector<std::map<int32_t, CacheGroup>> byFirstCpu(kMaxCacheLevel);
   std::vector<char> sibling(static_cast<size_t>(maxCpuSeen) + 1, 0);
+  // inGroup[level - 1][cpu]: cpu is in a group already found at that level.
+  std::vector<std::vector<char>> inGroup(
+      kMaxCacheLevel, std::vector<char>(static_cast<size_t>(maxCpuSeen) + 1, 0));
   for (int32_t cpu : cpuIndices) {
     if (sibling[static_cast<size_t>(cpu)]) {
       continue;
@@ -624,10 +635,16 @@ std::vector<std::vector<CacheGroup>> parseAllCacheGroups() {
       }
       memcpy(indexStr, entry->d_name, nameLen + 1);
       const int level = cacheIndexLevel(cpuDirFd, cpu, indexStr);
-      if (level < 1 || level > kMaxCacheLevel || levelDone[level - 1]) {
+      if (level < 1 || level > kMaxCacheLevel || levelDone[level - 1] ||
+          cacheIndexIsInstruction(cpuDirFd, cpu, indexStr)) {
         continue;
       }
       levelDone[level - 1] = true;
+      std::vector<char>& known = inGroup[static_cast<size_t>(level - 1)];
+      if (known[static_cast<size_t>(cpu)]) {
+        // An earlier CPU's list at this level included this one: the same group, already found.
+        continue;
+      }
       CacheGroup group;
       if (!readCacheCpuList(cpuDirFd, cpu, indexStr, maxCpuSeen, group.cpus) ||
           group.cpus.empty()) {
@@ -635,6 +652,9 @@ std::vector<std::vector<CacheGroup>> parseAllCacheGroups() {
       }
       const int32_t cacheId = readCacheId(cpuDirFd, cpu, indexStr);
       group.cacheId = (cacheId >= 0) ? cacheId : group.cpus.front();
+      for (int32_t c : group.cpus) {
+        known[static_cast<size_t>(c)] = 1;
+      }
       if (level == 1) {
         for (int32_t c : group.cpus) {
           if (c != cpu) {

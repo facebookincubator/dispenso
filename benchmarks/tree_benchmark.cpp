@@ -36,7 +36,10 @@ constexpr size_t kLargeSize = 19;
 //
 // dispenso is measured with the same programming models on every tree workload, so the published
 // results compare models rather than per-workload tricks:
-//   - parallel_invoke, which is built for fork-join tree recursion;
+//   - waiting parallel_invoke(f...), which returns once its functors finish, as
+//     tbb::parallel_invoke does (BM_*dispenso_invoke*);
+//   - parallel_invoke(ConcurrentTaskSet&, f...), which schedules into a task set waited on once
+//     at the top;
 //   - TaskSet::schedule of one child plus inline recursion into the other, the more flexible
 //     model that also suits graphs and irregular recursion;
 //   - parallel_for over a serially built frontier (plain and work trees only), restructuring the
@@ -115,9 +118,9 @@ class Allocator {
   std::vector<Node> nodes_;
   std::atomic<uint64_t> epoch_{0};
   // Claimed by every thread, so kept off the lines every alloc reads (128 bytes: lines are
-  // prefetched in pairs).
+  // prefetched in pairs). As the last member, alignas also pads the class to 128 bytes, so
+  // nothing after an Allocator shares the pair either.
   alignas(128) std::atomic<size_t> next_{0};
-  char pad_[128 - sizeof(std::atomic<size_t>)];
 };
 
 const std::vector<uint32_t>& getModulos() {
@@ -277,7 +280,7 @@ folly::SemiFuture<folly::Unit> follyTree(
 
 template <size_t depth>
 void BM_folly_tree(benchmark::State& state) {
-  folly::CPUThreadPoolExecutor follyExec{std::thread::hardware_concurrency()};
+  folly::CPUThreadPoolExecutor follyExec{static_cast<size_t>(benchmarkMaxThreads())};
   Allocator alloc;
   alloc.reset(depth);
 
@@ -1331,6 +1334,11 @@ BENCHMARK(BM_8ary_dispenso_parallel_invoke)->UseRealTime();
 // Job region with non-blocking spawns (dispenso::detail::jobRegion / jobSpawn), structured like
 // the parallel_invoke(ConcurrentTaskSet) builders: children are spawned, the last runs inline,
 // and the region (not each level) waits.
+//
+// Not published (_reference): jobRegion and jobSpawn are internal (detail::). These builders show
+// what fire-and-forget spawns with one join at the end are worth against the waiting
+// parallel_invoke, which joins at every node (light-work tree on the 112-thread Xeon: 421 vs
+// 698 us). They become the public region-and-spawn API's builders when it lands (roadmap, 1.8).
 // ============================================================================
 void rgTree(Node* node, Allocator& allocator, uint32_t depth, uint32_t bitset, uint32_t modulo) {
   node->setValue(bitset, modulo);
@@ -1349,7 +1357,7 @@ void rgTree(Node* node, Allocator& allocator, uint32_t depth, uint32_t bitset, u
 }
 
 template <size_t depth>
-void BM_dispenso_rg_tree(benchmark::State& state) {
+void BM_dispenso_rg_tree_reference(benchmark::State& state) {
   Allocator alloc;
   alloc.reset(depth);
   getModulos();
@@ -1389,7 +1397,7 @@ void rgTreeWork(
 }
 
 template <size_t depth, size_t workIters>
-void BM_dispenso_rg_tree_work(benchmark::State& state) {
+void BM_dispenso_rg_tree_work_reference(benchmark::State& state) {
   Allocator alloc;
   alloc.reset(depth);
   getModulos();
@@ -1419,7 +1427,7 @@ void kdRg(KdPoint* begin, KdPoint* end, int depth) {
   kdRg(mid + 1, end, depth + 1);
 }
 
-void BM_kdtree_dispenso_rg(benchmark::State& state) {
+void BM_kdtree_dispenso_rg_reference(benchmark::State& state) {
   const auto& master = kdMaster();
   std::vector<KdPoint> work(master.size());
   for (auto UNUSED_VAR : state) {
@@ -1444,19 +1452,19 @@ void rgFourAry(uint32_t depth, uint32_t bitset, size_t workIters) {
   rgFourAry(depth, (bitset << 2) | 3, workIters);
 }
 
-void BM_4ary_dispenso_rg(benchmark::State& state) {
+void BM_4ary_dispenso_rg_reference(benchmark::State& state) {
   for (auto UNUSED_VAR : state) {
     dispenso::detail::jobRegion(
         dispenso::globalThreadPool(), [&]() { rgFourAry(k4AryDepth, 1, kHeavyWork); });
   }
 }
 
-BENCHMARK_TEMPLATE(BM_dispenso_rg_tree, kSmallSize)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_rg_tree, kLargeSize)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_work, kMediumSize, kLightWork)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_work, kMediumSize, kHeavyWork)->UseRealTime();
-BENCHMARK(BM_kdtree_dispenso_rg)->UseRealTime();
-BENCHMARK(BM_4ary_dispenso_rg)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_reference, kSmallSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_reference, kLargeSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_work_reference, kMediumSize, kLightWork)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_rg_tree_work_reference, kMediumSize, kHeavyWork)->UseRealTime();
+BENCHMARK(BM_kdtree_dispenso_rg_reference)->UseRealTime();
+BENCHMARK(BM_4ary_dispenso_rg_reference)->UseRealTime();
 
 void rgEightAry(uint32_t depth, uint32_t bitset, size_t workIters) {
   uint32_t v = fourAryKernel(bitset, workIters);
@@ -1472,13 +1480,13 @@ void rgEightAry(uint32_t depth, uint32_t bitset, size_t workIters) {
   rgEightAry(depth, (bitset << 3) | 7, workIters);
 }
 
-void BM_8ary_dispenso_rg(benchmark::State& state) {
+void BM_8ary_dispenso_rg_reference(benchmark::State& state) {
   for (auto UNUSED_VAR : state) {
     dispenso::detail::jobRegion(
         dispenso::globalThreadPool(), [&]() { rgEightAry(k8AryDepth, 1, kHeavyWork); });
   }
 }
-BENCHMARK(BM_8ary_dispenso_rg)->UseRealTime();
+BENCHMARK(BM_8ary_dispenso_rg_reference)->UseRealTime();
 
 // ============================================================================
 // Waiting parallel_invoke (parallel_invoke(f...)): each call returns once its functors finish,

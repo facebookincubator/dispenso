@@ -13,7 +13,7 @@
 
 #include <dispenso/pipeline.h>
 
-#include "benchmark_common.h"
+#include "thread_benchmark_common.h"
 
 #if !defined(BENCHMARK_WITHOUT_TBB)
 #include "tbb_compat.h"
@@ -194,7 +194,7 @@ void runTBB(std::vector<std::unique_ptr<uint8_t[]>>& results) {
 
   size_t counter = 0;
   tbb::parallel_pipeline(
-      /*max_number_of_live_token=*/std::thread::hardware_concurrency(),
+      /*max_number_of_live_token=*/static_cast<size_t>(benchmarkMaxThreads()),
       tbb::make_filter<void, Work*>(
           tbb_compat::filter::serial,
           [&counter](tbb::flow_control& fc) -> Work* {
@@ -233,7 +233,7 @@ void runTBBPar(std::vector<std::unique_ptr<uint8_t[]>>& results) {
 
   std::atomic<size_t> counter(0);
   tbb::parallel_pipeline(
-      /*max_number_of_live_token=*/std::thread::hardware_concurrency(),
+      /*max_number_of_live_token=*/static_cast<size_t>(benchmarkMaxThreads()),
       tbb::make_filter<void, Work*>(
           tbb_compat::filter::parallel,
           [&counter](tbb::flow_control& fc) -> Work* {
@@ -280,7 +280,7 @@ void runTaskflow(std::vector<std::unique_ptr<uint8_t[]>>& results, tf::Executor&
   size_t counter2 = 0;
   size_t counter3 = 0;
   tf::Pipeline pl(
-      std::thread::hardware_concurrency(),
+      static_cast<size_t>(benchmarkMaxThreads()),
       tf::Pipe{
           tf::PipeType::SERIAL,
           [&work](auto& pf) mutable {
@@ -306,7 +306,7 @@ void runTaskflow(std::vector<std::unique_ptr<uint8_t[]>>& results, tf::Executor&
 
 void BM_taskflow(benchmark::State& state) {
   std::vector<std::unique_ptr<uint8_t[]>> results;
-  tf::Executor executor(std::thread::hardware_concurrency());
+  tf::Executor executor(static_cast<size_t>(benchmarkMaxThreads()));
 
   for (auto UNUSED_VAR : state) {
     runTaskflow(results, executor);
@@ -326,7 +326,7 @@ void runTaskflowPar(std::vector<std::unique_ptr<uint8_t[]>>& results, tf::Execut
   tf::Taskflow taskflow;
 
   tf::Pipeline pl(
-      std::thread::hardware_concurrency(),
+      static_cast<size_t>(benchmarkMaxThreads()),
       tf::Pipe{
           tf::PipeType::SERIAL, // First pipe must be serial in taskflow
           [&work](tf::Pipeflow& pf) {
@@ -353,7 +353,7 @@ void runTaskflowPar(std::vector<std::unique_ptr<uint8_t[]>>& results, tf::Execut
 
 void BM_taskflow_par(benchmark::State& state) {
   std::vector<std::unique_ptr<uint8_t[]>> results;
-  tf::Executor executor(std::thread::hardware_concurrency());
+  tf::Executor executor(static_cast<size_t>(benchmarkMaxThreads()));
 
   for (auto UNUSED_VAR : state) {
     runTaskflowPar(results, executor);

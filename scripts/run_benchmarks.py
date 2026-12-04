@@ -714,6 +714,33 @@ def default_timeout_seconds(cpu_count: Optional[int] = None) -> int:
     return min(_BASE_TIMEOUT_SECONDS * steps, _MAX_TIMEOUT_SECONDS)
 
 
+def benchmark_args(
+    stem: str,
+    extra_args: Optional[List[str]] = None,
+    filter_pattern: Optional[str] = None,
+    include_reference: bool = False,
+) -> List[str]:
+    """The arguments a benchmark executable runs with (after its path)."""
+    args = ["--benchmark_format=json"]
+    if extra_args:
+        args.extend(extra_args)
+
+    # google-benchmark takes a single --benchmark_filter, so at most one of
+    # these applies.
+    if filter_pattern:
+        args.append(f"--benchmark_filter={filter_pattern}")
+    elif stem == "nested_for_benchmark":
+        # Exclude async benchmarks (extremely slow, not competitive)
+        # Only include serial, omp, tbb, and dispenso tests
+        args.append("--benchmark_filter=BM_(serial|omp|tbb|dispenso)")
+    elif not include_reference:
+        # _reference benchmarks are kept for development comparisons and never
+        # published (scripts/BENCHMARKING.md), so a results run skips them. A
+        # leading '-' negates the filter (google-benchmark 1.6.0 and later).
+        args.append("--benchmark_filter=-_reference([</]|$)")
+    return args
+
+
 def run_benchmark(
     benchmark_path: Path,
     extra_args: Optional[List[str]] = None,
@@ -725,23 +752,9 @@ def run_benchmark(
     """Run a single benchmark and return results."""
     if timeout_seconds is None:
         timeout_seconds = default_timeout_seconds()
-    args = [str(benchmark_path), "--benchmark_format=json"]
-    if extra_args:
-        args.extend(extra_args)
-
-    # google-benchmark takes a single --benchmark_filter, so at most one of
-    # these applies.
-    if filter_pattern:
-        args.append(f"--benchmark_filter={filter_pattern}")
-    elif benchmark_path.stem == "nested_for_benchmark":
-        # Exclude async benchmarks (extremely slow, not competitive)
-        # Only include serial, omp, tbb, and dispenso tests
-        args.append("--benchmark_filter=BM_(serial|omp|tbb|dispenso)")
-    elif not include_reference:
-        # _reference benchmarks are kept for development comparisons and never
-        # published (scripts/BENCHMARKING.md), so a results run skips them. A
-        # leading '-' negates the filter (google-benchmark 1.6.0 and later).
-        args.append("--benchmark_filter=-_reference([</]|$)")
+    args = [str(benchmark_path)] + benchmark_args(
+        benchmark_path.stem, extra_args, filter_pattern, include_reference
+    )
 
     # Set up environment
     env = None
@@ -779,6 +792,9 @@ def run_benchmark(
             context = data.get("context") if isinstance(data, dict) else None
             if isinstance(context, dict) and isinstance(context.get("executable"), str):
                 context["executable"] = _strip_dirs(context["executable"])
+            if isinstance(context, dict):
+                # The machine's name says nothing about the results and may name its owner.
+                context.pop("host_name", None)
             return {
                 "name": benchmark_path.name,
                 "success": True,
@@ -997,19 +1013,48 @@ def main():
         help=f"do not add {ALIGN_LOOPS_FLAG} (added by default for GCC and Clang)",
     )
 
+    parser.add_argument(
+        "--adb",
+        action="store_true",
+        help="run the (NDK cross-built) benchmarks on an Android device over adb; "
+        "see 'Android' in scripts/BENCHMARKING.md",
+    )
+    parser.add_argument(
+        "--adb-serial", default=None, help="device serial for --adb (default: the only device)"
+    )
+    parser.add_argument(
+        "--adb-lib",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="PATH",
+        help="with --adb: a shared library (or a directory of them) to push besides the "
+        "build's own and the NDK's libc++_shared.so, e.g. a cross-built TBB",
+    )
     args = parser.parse_args()
+    device = None
+    if args.adb:
+        import android_device
+
+        device = android_device.Device(args.adb_serial)
+        device.check_connected()
     if not args.no_align_loops:
         args.cmake_args = with_loop_alignment(args.cmake_args)
 
     # Gather machine info
     print("Gathering machine information...")
-    machine_info = get_machine_info()
+    if device is not None:
+        machine_info = android_device.machine_info(device, datetime.now().isoformat())
+    else:
+        machine_info = get_machine_info()
     print(f"  CPU: {machine_info.get('cpu_model', 'unknown')}")
     print(f"  Hardware Threads: {machine_info.get('cpu_cores', 'unknown')}")
     print(f"  Memory: {machine_info.get('memory_gb', 'unknown')} GB")
 
     # Platform identifier (auto-detect or user-specified)
-    platform_id = args.platform or generate_platform_id(machine_info)
+    platform_id = (
+        args.platform or machine_info.get("platform_id") or generate_platform_id(machine_info)
+    )
     machine_info["platform_id"] = platform_id
     print(f"  Platform: {platform_id}")
 
@@ -1059,18 +1104,36 @@ def main():
 
     # Run benchmarks
     env_override = _build_windows_env_override(args.cmake_args)
+    if device is not None:
+        libs = android_device.shared_libraries(args.build_dir, args.adb_lib)
+        print(f"Pushing {len(benchmarks)} benchmark(s) and {len(libs)} libraries to the device...")
+        device.push(libs + benchmarks)
+        device_timeout = args.timeout_seconds or default_timeout_seconds(
+            machine_info.get("cpu_cores")
+        )
 
     results = []
     for benchmark in benchmarks:
         extra_args = _build_extra_benchmark_args(args, benchmark.stem)
-        result = run_benchmark(
-            benchmark,
-            extra_args if extra_args else None,
-            args.filter,
-            env_override=env_override,
-            timeout_seconds=args.timeout_seconds,
-            include_reference=args.include_reference,
-        )
+        if device is not None:
+            result = android_device.run_benchmark(
+                device,
+                benchmark.name,
+                benchmark_args(
+                    benchmark.stem, extra_args, args.filter, args.include_reference
+                ),
+                device_timeout,
+                _strip_dirs,
+            )
+        else:
+            result = run_benchmark(
+                benchmark,
+                extra_args if extra_args else None,
+                args.filter,
+                env_override=env_override,
+                timeout_seconds=args.timeout_seconds,
+                include_reference=args.include_reference,
+            )
         results.append(result)
         if result["success"]:
             print(f"  OK {benchmark.name}")

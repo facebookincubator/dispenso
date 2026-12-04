@@ -214,7 +214,7 @@ void BM_tbb(benchmark::State& state) {
 
 static void CustomArguments(benchmark::internal::Benchmark* b) {
   for (size_t j : {kSmallSize, kMediumSize, kLargeSize}) {
-    for (int i : {1, 4, 16, 64, 128}) {
+    for (int i : benchmarkThreadCounts()) {
       b->Args({i, static_cast<int64_t>(j)});
     }
   }

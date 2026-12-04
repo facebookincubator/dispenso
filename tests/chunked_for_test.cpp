@@ -1208,11 +1208,12 @@ TEST(ChunkedFor, NestedFanOutOnlyWhereSet) {
   EXPECT_EQ(multiThreadInnermost.load(), 0);
 }
 
-// A loop body that blocks (without stealing) on another pool task must not deadlock: the
-// waiting caller runs pending pool work, as TaskSet::wait does. With one pool thread, the
-// pool thread can be the one blocked, so only the caller can run the task.
-TEST(ChunkedFor, StaticBodyBlockedOnPoolTask) {
-  dispenso::ThreadPool pool(1);
+// A loop body that blocks (without stealing) on another pool task finishes once a free pool
+// thread runs that task. Two chunks and two pool threads: whichever thread blocks in chunk 0, a
+// pool thread is left to run the task. (With no free thread this would deadlock: the waiting caller
+// runs only its own loop, see docs/blocking_and_deadlock.md.)
+TEST(ChunkedFor, StaticBodyBlockedOnPoolTaskRunsOnAFreeThread) {
+  dispenso::ThreadPool pool(2);
   for (int rep = 0; rep < 200; ++rep) {
     std::atomic<bool> released(false);
     bool ok = true;

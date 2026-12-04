@@ -182,6 +182,49 @@ TEST(Pipeline, SingleStageParallelPassPrebuiltStage) {
   EXPECT_LE(counter.load(std::memory_order_acquire), 10 + kMaxConcurrency);
 }
 
+// A stage passed by name to stage() is the caller's object, as one passed without stage() is: the
+// same functor serves several pipelines, and its state is the caller's to read afterwards.
+TEST(Pipeline, NamedStageWithLimitIsReused) {
+  struct Square {
+    std::atomic<int> calls{0}; // not copyable: a copy would not compile
+    int operator()(int x) {
+      calls.fetch_add(1, std::memory_order_relaxed);
+      return x * x;
+    }
+  } square;
+  for (int run = 0; run < 2; ++run) {
+    int i = 0;
+    std::atomic<int> sum(0);
+    dispenso::pipeline(
+        [&i]() -> dispenso::OpResult<int> {
+          if (i < 100) {
+            return i++;
+          }
+          return {};
+        },
+        dispenso::stage(square, 4),
+        [&sum](int x) { sum.fetch_add(x, std::memory_order_relaxed); });
+    EXPECT_EQ(sum.load(), 328350);
+  }
+  EXPECT_EQ(square.calls.load(), 200);
+}
+
+TEST(Pipeline, ConstNamedStageWithLimit) {
+  const auto twice = [](int x) { return 2 * x; };
+  int i = 0;
+  std::atomic<int> sum(0);
+  dispenso::pipeline(
+      [&i]() -> dispenso::OpResult<int> {
+        if (i < 100) {
+          return i++;
+        }
+        return {};
+      },
+      dispenso::stage(twice, dispenso::kStageNoLimit),
+      [&sum](int x) { sum.fetch_add(x, std::memory_order_relaxed); });
+  EXPECT_EQ(sum.load(), 9900);
+}
+
 TEST(Pipeline, MultiStageGenIsParallel) {
   constexpr int kNumInputs = 1000;
   std::vector<int> inputs(kNumInputs);

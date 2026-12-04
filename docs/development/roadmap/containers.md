@@ -27,6 +27,7 @@ Current design: [concurrent_vector](../architecture/concurrent_vector.md).
   malloc. Re-measure on EPYC, Windows and macOS. Other containers with large
   growing blocks (`ConcurrentHashMap` bucket arrays, `ConcurrentObjectArena`)
   should allocate through the same path.
+- **Iterate a bucket at a time (1.8).** `ConcurrentVectorIterator::operator++` checks for the end of a bucket on every element; MSVC lays that branch out as the fall-through, so each element takes two taken branches, and the loop never vectorizes. On the 112-thread Xeon under Windows, `[[unlikely]]` on that check took iteration from 808 to 625 us (C++20 with `/QIntel-jcc-erratum`), but the gain depends on code placement. A per-bucket span or iteration API gives the inner loop no bucket-boundary branch at all and is the robust fix; a `DISPENSO_UNLIKELY` macro (`[[unlikely]]` from C++20, nothing before; MSVC has no `__builtin_expect`) is the cheap partial one. Iteration times there also swing 30-50% with code placement (the Skylake JCC erratum: identical instructions, 816 us in one build and 1184 us in another), so compare builds with `/QIntel-jcc-erratum`.
 - **Serial `push_back`** still costs an atomic add per element (about 13 ns on
   the Xeon, the same for TBB). `grow_by` and `reserve` remain the fast paths for
   bulk serial fills.

@@ -610,29 +610,37 @@ def build_future_charts(benchmarks, suite):
 # programming models (see the comment at the top of tree_benchmark.cpp). Each
 # published benchmark maps to (chart, implementation); a tree benchmark not
 # listed here stops generation, so a new one is classified deliberately.
-_TREE_PI = "dispenso::parallel_invoke"
+_TREE_INV = "dispenso::parallel_invoke"
+_TREE_PI = "dispenso::parallel_invoke (TaskSet)"
 _TREE_TS = "dispenso::TaskSet (inline)"
 _TREE_PF = "dispenso::parallel_for (frontier)"
 _TREE_SERIES = {
     "BM_serial_tree": ("build", "serial"),
     "BM_tbb_tree": ("build", "TBB"),
     "BM_folly_tree": ("build", "folly"),
+    "BM_dispenso_invoke_tree": ("build", _TREE_INV),
     "BM_dispenso_taskset_tree_parallel_invoke": ("build", _TREE_PI),
     "BM_dispenso_taskset_tree_inline": ("build", _TREE_TS),
     "BM_dispenso_parfor_tree": ("build", _TREE_PF),
     "BM_serial_tree_work": ("work", "serial"),
     "BM_tbb_tree_work": ("work", "TBB"),
+    "BM_dispenso_invoke_tree_work": ("work", _TREE_INV),
     "BM_dispenso_taskset_tree_parallel_invoke_work": ("work", _TREE_PI),
     "BM_dispenso_taskset_tree_inline_work": ("work", _TREE_TS),
     "BM_dispenso_parfor_tree_work": ("work", _TREE_PF),
     "BM_kdtree_serial": ("kdtree", "serial"),
     "BM_kdtree_tbb": ("kdtree", "TBB"),
+    "BM_kdtree_dispenso_invoke": ("kdtree", _TREE_INV),
     "BM_kdtree_dispenso_parallel_invoke": ("kdtree", _TREE_PI),
     "BM_kdtree_dispenso_taskset_inline": ("kdtree", _TREE_TS),
     "BM_4ary_serial": ("4ary", "serial"),
     "BM_4ary_tbb": ("4ary", "TBB"),
     "BM_4ary_dispenso_parallel_invoke": ("4ary", _TREE_PI),
+    "BM_4ary_dispenso_invoke": ("4ary", _TREE_INV),
     "BM_4ary_dispenso_manual_inline": ("4ary", _TREE_TS),
+    "BM_8ary_tbb": ("8ary", "TBB"),
+    "BM_8ary_dispenso_invoke": ("8ary", _TREE_INV),
+    "BM_8ary_dispenso_parallel_invoke": ("8ary", _TREE_PI),
 }
 _TREE_CHARTS = [
     # (chart, title, {template arguments: category})
@@ -648,13 +656,15 @@ _TREE_CHARTS = [
     ),
     ("kdtree", "KD-Tree Partition (1M points)", {None: "1M points"}),
     ("4ary", "4-ary Tree with Heavy Work (64K leaves)", {None: "64K leaves"}),
+    ("8ary", "8-ary Tree with Heavy Work (32K leaves)", {None: "32K leaves"}),
 ]
-_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_PI, _TREE_TS, _TREE_PF]
+_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_INV, _TREE_PI, _TREE_TS, _TREE_PF]
 _TREE_COLORS = {
     "serial": get_color("serial"),
     "TBB": get_color("tbb"),
     "folly": get_color("folly"),
-    _TREE_PI: "#2ecc71",  # green, as dispenso elsewhere
+    _TREE_INV: "#2ecc71",  # green, as dispenso elsewhere
+    _TREE_PI: "#82e0aa",  # light green
     _TREE_TS: "#1e8449",  # dark green
     _TREE_PF: "#00bcd4",  # cyan
 }
@@ -1231,9 +1241,12 @@ def build_pipeline_charts(benchmarks, suite):
 # fixed 100 ms sleep, so only its CPU is charted.
 _IDLE_SCENARIOS = [
     ("mostly_idle", "Chain of {} Tasks, One Runnable at a Time", True),
+    ("mixed_chain_kWorkThenSchedule", "Mixed-Cost Chain of {} Tasks, Work Then Schedule", True),
+    ("mixed_chain_kScheduleThenWork", "Mixed-Cost Chain of {} Tasks, Schedule Then Work", True),
     ("periodic_burst", "Burst After 5 ms Idle (1M-Element Dot Product)", True),
     ("very_idle", "CPU Used Across a 100 ms Idle Period", False),
 ]
+_MIXED_CHAIN_RE = re.compile(r"^BM_(\w+?)_mixed_chain<(k\w+)>/(\d+)/(\d+)")
 # Counters the benchmark records with getrusage(RUSAGE_SELF): the whole
 # process's user and system CPU seconds over a repetition. POSIX only.
 _RUSAGE_COUNTERS = ("\t0 User", "\t1 System")
@@ -1264,8 +1277,16 @@ def build_idle_pool_charts(benchmarks, suite):
     for bm in benchmarks:
         if bm.get("run_type") != "iteration" or bm.get("error_occurred"):
             continue
-        parsed = parse_benchmark_name(bm["name"].replace("BM_", ""))
-        threads = parsed.get("threads")
+        # mixed_chain is a template over the chain order: BM_<lib>_mixed_chain<kOrder>/<threads>/<n>,
+        # which parse_benchmark_name reads as a worksize; give each order its own scenario.
+        chain = _MIXED_CHAIN_RE.match(bm["name"])
+        if chain:
+            lib, order, threads, ws = chain.groups()
+            parsed = {"library": f"{lib}_mixed_chain_{order}", "worksize": ws}
+            threads = int(threads)
+        else:
+            parsed = parse_benchmark_name(bm["name"].replace("BM_", ""))
+            threads = parsed.get("threads")
         for scenario, _, _ in _IDLE_SCENARIOS:
             if parsed["library"].endswith("_" + scenario):
                 lib = parsed["library"][: -len(scenario) - 1]
@@ -1695,6 +1716,8 @@ body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans',
 .info-card .label {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.5px; color:var(--text-muted); margin-bottom:4px; }}
 .info-card .value {{ font-size:16px; font-weight:600; }}
 .info-card .detail {{ font-size:12px; color:var(--text-secondary); margin-top:2px; }}
+.info-card.notes {{ grid-column:1 / -1; }}
+.info-card.notes .detail {{ font-size:13px; line-height:1.5; }}
 .info-card.deps {{ grid-column:span 2; }}
 @media (max-width:900px) {{ .info-card.deps {{ grid-column:span 1; }} }}
 .dep-table {{ width:100%; border-collapse:collapse; margin-top:6px; font-size:12px; }}
@@ -2079,6 +2102,15 @@ function buildDepsCard(deps) {{
          `<table class="dep-table">${{rows}}</table></div>`;
 }}
 
+// machine_info.run_notes: how the run was set up or assembled, where that differs from a plain
+// run_benchmarks.py run (a kernel option, results merged from several runs). Shown as written.
+function buildNotesCard(notes) {{
+  if (!notes) return '';
+  const esc = String(notes).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return '<div class="info-card notes"><div class="label">Run Setup</div>' +
+         `<div class="detail">${{esc}}</div></div>`;
+}}
+
 function buildInfoCards(machine) {{
   const compiler = machine.compiler || {{}};
   document.getElementById('infoCards').innerHTML = `
@@ -2087,6 +2119,7 @@ function buildInfoCards(machine) {{
     <div class="info-card"><div class="label">Compiler</div><div class="value">${{compiler.compiler_summary||'Unknown'}}</div><div class="detail">C++${{compiler.cxx_standard||'??'}} &middot; ${{compiler.build_type||''}}</div></div>
     <div class="info-card"><div class="label">Run Date</div><div class="value">${{(machine.timestamp||'').slice(0,10)}}</div><div class="detail">${{(machine.timestamp||'').slice(11,19)}}</div></div>
     ${{buildDepsCard(machine.dependencies)}}
+    ${{buildNotesCard(machine.run_notes)}}
   `;
 }}
 
@@ -2194,6 +2227,12 @@ _UNPUBLISHED_BEFORE_RENAME = {
     "BM_dispenso_taskset_tree_hybrid_work",
     "BM_kdtree_dispenso_taskset_bulk",
     "BM_4ary_dispenso_bulk",
+    # The job-region builders (detail:: API), renamed for 1.7 after its results were recorded.
+    "BM_dispenso_rg_tree",
+    "BM_dispenso_rg_tree_work",
+    "BM_kdtree_dispenso_rg",
+    "BM_4ary_dispenso_rg",
+    "BM_8ary_dispenso_rg",
 }
 
 # Benchmark functions seen in tree results, across all inputs.

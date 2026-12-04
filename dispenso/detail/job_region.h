@@ -601,6 +601,16 @@ struct RegionJob : JobDescriptor {
     job.enter(rec, slot == job.rootSlot);
   }
 
+  // The fork-join job's waitHelp: while its caller waits for slots other threads run (the root's,
+  // if one took it), it works on the region as its caller, parking when there is nothing to do,
+  // until the region is done, rather than spinning or taking on other pool work.
+  static void waitAsCaller(JobDescriptor& d) {
+    RegionJob& job = static_cast<RegionJob&>(d);
+    if (!job.done.load(std::memory_order_acquire) && !job.recordAt(job.callerSlot)->inUse) {
+      job.enter(job.callerSlot, /*runRoot=*/false);
+    }
+  }
+
   void enter(size_t rec, bool runRoot) {
     RegionJob& job = *this;
     RegionContext& ctx = regionContext();
@@ -730,7 +740,13 @@ void jobRegion(ThreadPool& pool, F&& root) {
   // kSharedNoHelpers).
   job.rootSlot = job.callerSlot;
   if (!ForkJoinAccess::runJob(
-          pool, job, numSlots, numSlots, job.rootSlot, JobOwnership::kSharedNoHelpers)) {
+          pool,
+          job,
+          numSlots,
+          numSlots,
+          job.rootSlot,
+          JobOwnership::kSharedNoHelpers,
+          &RegionJob::waitAsCaller)) {
     // No job slot free: run it on this thread (spawns run inline outside a region).
     rootFn();
     return;
@@ -738,7 +754,8 @@ void jobRegion(ThreadPool& pool, F&& root) {
   // The fork-join job can end before the region does: another thread may have taken the root's
   // slot (the slots are shared), and participants other than the caller leave when they find no
   // work, so every slot can finish while spawned work still runs on threads that came back
-  // through tokens. Wait for the region as its caller: the caller's record never leaves.
+  // through tokens. Wait for the region as its caller (if the caller has not already, while it
+  // waited for the fork-join job's slots): the caller's record never leaves.
   if (!job.done.load(std::memory_order_acquire)) {
     job.enter(job.callerSlot, /*runRoot=*/false);
   }
