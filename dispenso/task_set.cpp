@@ -7,10 +7,12 @@
 
 #include "task_set.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <new>
 
 #include <dispenso/detail/mapped_pages.h>
+#include <dispenso/detail/weyl_probe.h>
 
 namespace dispenso {
 
@@ -141,6 +143,9 @@ void TaskSetBase::trySetCurrentException(std::exception_ptr e) {
 }
 
 inline bool TaskSetBase::testAndResetException() {
+  // Every task has finished: the set is reset for what is scheduled next, whether we return or
+  // rethrow a task's exception (see takeCanceled).
+  const bool wasCanceled = takeCanceled();
 #if defined(__cpp_exceptions)
   if (guardException_.load(std::memory_order_acquire) == kSet) {
     auto exception = std::move(exception_);
@@ -149,20 +154,130 @@ inline bool TaskSetBase::testAndResetException() {
     // captured. Rethrowing null is undefined behaviour -- in practice the MSVC
     // runtime turns it into a std::bad_exception, which is what an earlier
     // version of this code produced and which tells the caller nothing. The
-    // set is still cancelled, so report that instead of inventing an exception.
+    // set was cancelled, so report that instead of inventing an exception.
     if (exception) {
       std::rethrow_exception(exception);
     }
   }
 #endif // __cpp_exceptions
-  return canceled_.load(std::memory_order_acquire);
+  return wasCanceled;
 }
 
 namespace {
 // The set whose own deque this thread is draining (a task run from the drain drains nothing more
 // of the same set; the outer loop does).
 DISPENSO_THREAD_LOCAL const ConcurrentTaskSet* g_drainingSet = nullptr;
+// This thread's pop floor in the shared job (see wsPopFloor).
+DISPENSO_THREAD_LOCAL int64_t g_popFloor = INT64_MIN;
+// Per-thread victim sequence for the shared job's thieves and waiters.
+DISPENSO_THREAD_LOCAL detail::WeylProbe g_probe;
+detail::WeylProbe& sharedProbe(int32_t ring) {
+  if (g_probe.state == 0) {
+    g_probe = detail::WeylProbe(static_cast<uint32_t>(ring + 2)); // distinct start per thread
+  }
+  return g_probe;
+}
 } // namespace
+
+namespace detail {
+namespace {
+// This thread's record in ws, or numRecords off the pool.
+size_t recordOf(ThreadPool& pool, const WsJob* ws) {
+  const int32_t ring = PerPoolPerThreadInfo::ringIndex(&pool);
+  return ring >= 0 && static_cast<size_t>(ring) < ws->numRecords ? static_cast<size_t>(ring)
+                                                                 : ws->numRecords;
+}
+
+// Runs what this thread's deque holds above `floor`, newest first.
+bool popAndRun(WsJob* ws, size_t own, int64_t floor) {
+  bool ran = false;
+  if (own < ws->numRecords) {
+    while (WsTask* t = ws->popOwnAbove(own, floor)) {
+      t->runAndFree(t);
+      ran = true;
+    }
+  }
+  return ran;
+}
+
+// Steals from other threads' deques, a few probes per try from a per-thread start, until a try
+// finds nothing (or once, with full scans). Never this thread's own deque.
+bool stealAndRun(WsJob* ws, size_t own, size_t minSize, size_t probes) {
+  WeylProbe& probe = sharedProbe(static_cast<int32_t>(own));
+  bool ran = false;
+  bool moreLeft;
+  while (WsTask* t = ws->steal(probe.next(ws->numRecords), moreLeft, minSize, probes, own)) {
+    t->runAndFree(t);
+    ran = true;
+  }
+  return ran;
+}
+} // namespace
+
+int64_t wsBottom(ThreadPool& pool, WsJob* ws) {
+  const size_t own = recordOf(pool, ws);
+  return own < ws->numRecords ? ws->record(own).deque.bottomIndex() : INT64_MAX;
+}
+
+void wsDrainShared(ThreadPool& pool, WsJob* ws, int64_t mark) {
+  popAndRun(ws, recordOf(pool, ws), mark);
+}
+
+int64_t& wsPopFloor() {
+  return g_popFloor;
+}
+
+void wsNoteSharedPush(ThreadPool& pool, WsJob* ws) {
+  // Pairs with the fence in wsIdleShared: either it sees our push in its rescan, or we see the
+  // hint it cleared and set it again.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (!ws->hint.load(std::memory_order_relaxed)) {
+    ws->hint.store(true, std::memory_order_relaxed);
+    ForkJoinAccess::wakeOneSleeper(pool);
+  }
+}
+
+bool wsHelpShared(ThreadPool& pool, WsJob* ws, size_t minSize) {
+  if (ws == nullptr) {
+    return false;
+  }
+  const size_t own = recordOf(pool, ws);
+  bool ran = popAndRun(ws, own, g_popFloor);
+  constexpr size_t kProbes = 16;
+  ran |= stealAndRun(ws, own, minSize, kProbes);
+  return ran;
+}
+
+bool wsIdleShared(ThreadPool& pool, WsJob* ws, bool atTopLevel) {
+  const size_t own = recordOf(pool, ws);
+  if (atTopLevel && popAndRun(ws, own, INT64_MIN)) {
+    return true;
+  }
+  if (!ws->hint.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  constexpr size_t kProbes = 16;
+  if (stealAndRun(ws, own, 1, kProbes)) {
+    return true;
+  }
+  // Nothing found by probing: clear the hint only once a full scan, after the clear, finds every
+  // deque empty. Pairs with the fence in wsNoteSharedPush: a push we miss sets the hint again.
+  ws->hint.store(false, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (ws->anyWork()) {
+    ws->hint.store(true, std::memory_order_relaxed);
+    return stealAndRun(ws, own, 1, ~size_t{0});
+  }
+  return false;
+}
+
+void wsMopUp(WsJob* ws) {
+  bool moreLeft;
+  while (WsTask* t = ws->steal(0, moreLeft)) {
+    t->runAndFree(t);
+  }
+}
+} // namespace detail
 
 void ConcurrentTaskSet::drainOwn() {
   if (g_drainingSet == this) {
@@ -192,10 +307,15 @@ void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
   ws->tokens.fetch_sub(1, std::memory_order_seq_cst);
   const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
   // Spread thieves: start each scan past this thread's own deque.
-  const size_t from = ring >= 0 ? (static_cast<size_t>(ring) + 1) % ws->numRecords : size_t{0};
+  const size_t next = static_cast<size_t>(ring) + 1;
+  const size_t from = ring >= 0 && next < ws->numRecords ? next : size_t{0};
+  // Off the pool (a waiter took this token from the queue), leave a deque's last task to its owner,
+  // which runs it next: stealing it moved a chain off its thread one task at a time. The set's
+  // waiter takes it once it stops moving (see waitSlow).
+  const size_t minSize = ring >= 0 ? size_t{1} : size_t{2};
   for (;;) {
     bool moreLeft = false;
-    detail::WsTask* t = ws->steal(from, moreLeft);
+    detail::WsTask* t = ws->steal(from, moreLeft, minSize);
     if (t == nullptr) {
       break;
     }
@@ -209,7 +329,7 @@ void ConcurrentTaskSet::runToken(detail::WsJob* ws) {
   }
 }
 
-bool ConcurrentTaskSet::helpFromDeques() {
+bool ConcurrentTaskSet::helpFromDeques(size_t minSize) {
   detail::WsJob* ws = ws_.load(std::memory_order_acquire);
   if (ws == nullptr) {
     return false;
@@ -223,7 +343,7 @@ bool ConcurrentTaskSet::helpFromDeques() {
     }
   }
   bool moreLeft;
-  while (detail::WsTask* t = ws->steal(0, moreLeft)) {
+  while (detail::WsTask* t = ws->steal(0, moreLeft, minSize)) {
     t->runAndFree(t);
     ran = true;
   }
@@ -242,17 +362,38 @@ bool ConcurrentTaskSet::waitSlow() {
   // Work may be in the central queue or in per-thread rings (via proactive
   // wake). Drain each source fully before switching to avoid oscillation.
   size_t startRing = 0;
+  // Rounds with nothing to run back off (up to 4 << 6 pauses before each yield), so a waiter
+  // polling the counts and deques does not pull their lines from the threads writing them.
+  constexpr int kBackoff = 4;
+  int idle = 0;
+  int64_t lastPushed = -1;
   while (outstandingAll()) {
-    // Tasks pushed onto the set's deques
-    helpFromDeques();
+    // Tasks pushed onto the set's deques. Off the pool, leave a deque's last task to its owner (it
+    // runs it next) while its thread keeps pushing; take it once nothing was pushed since our last
+    // look (the owner is busy or blocked).
+    size_t minSize = 1;
+    if (detail::PerPoolPerThreadInfo::ringIndex(&pool_) < 0) {
+      if (detail::WsJob* ws = ws_.load(std::memory_order_acquire)) {
+        const int64_t pushedNow = ws->sumPushed();
+        minSize = pushedNow != lastPushed ? 2 : 1;
+        lastPushed = pushedNow;
+      }
+    }
+    bool ran = helpFromDeques(minSize);
     // Drain central queue
     while (pool_.tryExecuteNext()) {
+      ran = true;
     }
     // Drain rings — work may have been pushed via proactive wake
     while (pool_.tryExecuteNextFromRings(startRing)) {
+      ran = true;
     }
+    idle = ran ? 0 : idle + 1;
     // If neither had work, yield and retry
     if (outstandingAll()) {
+      for (int i = 0, n = kBackoff << std::min(idle, 6); i < n; ++i) {
+        cpuRelax();
+      }
       std::this_thread::yield();
     }
   }
@@ -305,15 +446,41 @@ bool TaskSet::waitSlow() {
 
   // Then drain central queue, rings, repeat until done.
   size_t startRing = 0;
+  // This set's tasks may be in the pool's shared job. While we wait, this
+  // thread pops its deque only down to the set's first push: tasks below it belong to the sets
+  // enclosing this one, and running them here would nest their work inside our wait.
+  int64_t& floor = detail::wsPopFloor();
+  const int64_t savedFloor = floor;
+  if (wsMark_ != kNoMark) {
+    floor = detail::PerPoolPerThreadInfo::ringIndex(&pool_) == wsMarkRing_ ? wsMark_ : INT64_MAX;
+    floor = std::max(floor, savedFloor);
+  }
+  // Rounds that find nothing back off (up to 4 << 6 pauses before each yield), so a
+  // waiter whose remaining tasks run elsewhere does not keep pulling other threads' deque lines
+  // (as ConcurrentTaskSet::waitSlow).
+  constexpr int kBackoff = 4;
+  int idle = 0;
   while (outstanding()) {
+    bool ran = false;
+    if (detail::WsJob* ws = pool_.sharedWs_.load(std::memory_order_acquire)) {
+      ran = detail::wsHelpShared(pool_, ws, 1);
+    }
     while (pool_.tryExecuteNext()) {
+      ran = true;
     }
     while (pool_.tryExecuteNextFromRings(startRing)) {
+      ran = true;
     }
     if (outstanding()) {
+      idle = ran ? 0 : idle + 1;
+      for (int i = 0, n = kBackoff << std::min(idle, 6); i < n; ++i) {
+        cpuRelax();
+      }
       std::this_thread::yield();
     }
   }
+  floor = savedFloor;
+  wsMark_ = kNoMark;
 
   return testAndResetException();
 }
@@ -332,6 +499,27 @@ bool TaskSet::tryWait(size_t maxToExecute) {
   // exceptions are checked, then an exception is propagated, and then we return whether all items
   // have been completed, thus dropping the exception.
 
+  // This set's tasks in its owner's deque, newest first and no lower than its first push (as
+  // in waitSlow); only the owner thread can pop them.
+  if (wsMark_ != kNoMark && maxToExe &&
+      detail::PerPoolPerThreadInfo::ringIndex(&pool_) == wsMarkRing_) {
+    if (detail::WsJob* ws = pool_.sharedWs_.load(std::memory_order_acquire)) {
+      const size_t own = static_cast<size_t>(wsMarkRing_);
+      int64_t& floor = detail::wsPopFloor();
+      const int64_t savedFloor = floor;
+      floor = std::max(wsMark_, savedFloor);
+      while (own < ws->numRecords && outstanding() && maxToExe) {
+        detail::WsTask* t = ws->popOwnAbove(own, floor);
+        if (t == nullptr) {
+          break;
+        }
+        t->runAndFree(t);
+        --maxToExe;
+      }
+      floor = savedFloor;
+    }
+  }
+
   size_t startRing = 0;
   while (outstanding() && maxToExe) {
     if (pool_.tryExecuteNext()) {
@@ -347,6 +535,7 @@ bool TaskSet::tryWait(size_t maxToExecute) {
     return false;
   }
 
+  wsMark_ = kNoMark;
   return !testAndResetException();
 }
 

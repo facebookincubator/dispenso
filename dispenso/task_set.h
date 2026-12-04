@@ -51,6 +51,9 @@ enum class TaskCost { kLightweight, kHeavy };
 #include <dispenso/detail/ws_job.h>
 
 namespace dispenso {
+namespace detail {
+class ExecutorBase;
+} // namespace detail
 
 constexpr ssize_t kDefaultStealingMultiplier = 4;
 
@@ -112,7 +115,7 @@ class TaskSet : public TaskSetBase {
     }
     if (outstandingOver(taskSetLoadFactor_)) {
       f();
-    } else {
+    } else if (!spawnShared(f)) {
       pool_.schedule(token(), packageTask<true>(std::forward<F>(f)));
     }
   }
@@ -178,12 +181,15 @@ class TaskSet : public TaskSetBase {
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
    *
-   * @return true if the TaskSet was canceled, false otherwise
+   * @return true if the TaskSet was canceled, false otherwise. Either way the set is no longer
+   * canceled afterwards (unless a canceled parent set still cascades to it), so tasks scheduled
+   * after <code>wait</code> run; this holds when <code>wait</code> rethrows a task's exception too.
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
     if (outstanding() == 0 && !hasException()) {
-      return canceled_.load(std::memory_order_acquire);
+      wsMark_ = kNoMark;
+      return takeCanceled();
     }
     return waitSlow();
   }
@@ -238,6 +244,88 @@ class TaskSet : public TaskSetBase {
       moodycamel::ConcurrentQueue<OnceFunction>& pool);
 
   DISPENSO_DLL_ACCESS bool waitSlow();
+
+  // On a pool thread, pushes f onto the thread's deque in the pool's shared work-stealing job (or
+  // runs it inline once 16 of the thread's pushes are still waiting there), instead of the pool's
+  // queue. Returns false (f untouched) elsewhere.
+  template <typename F>
+  bool spawnShared(F& f) {
+    const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+    if (ring < 0 || (wsMark_ != kNoMark && wsMarkRing_ != ring)) {
+      return false;
+    }
+    detail::WsJob* ws = pool_.sharedWsJob();
+    const size_t r = static_cast<size_t>(ring);
+    if (r >= ws->numRecords) {
+      return false;
+    }
+    // Inline when this thread's earlier pushes still wait (nobody needed them): 16 of them, or 2
+    // while work is already advertised to idle threads (the job's hint is set) and none has taken
+    // it, so no thread is hungry. Local signals only: the pool's shared count stays unread.
+    // Also inline while every pool thread is busy: nobody could take the task before we do.
+    const size_t waiting = ws->record(r).deque.size();
+    if ((waiting >= detail::WsJob::kSpawnLimit ||
+         (waiting >= 2 && ws->hint.load(std::memory_order_relaxed)) ||
+         detail::ForkJoinAccess::allThreadsWorking(pool_)) &&
+        detail::PerPoolPerThreadInfo::canInlineSchedule()) {
+      detail::InlineDepthGuard depthGuard;
+      f();
+      return true;
+    }
+    // A full deque: the task goes to the pool's queue instead (the caller's queue path).
+    auto& deque = ws->record(r).deque;
+    if (deque.size() >= detail::WsRecord::kDequeCapacity) {
+      return false;
+    }
+    // The set's tasks start at this position of its owner's deque: its wait pops no lower.
+    // Run as the set's tasks are (this set as the thread's parent, skipped once canceled,
+    // exceptions captured for wait()); counted finished with a plain store on the owner's thread
+    // and an atomic add elsewhere; then its thread runs what the task pushed meanwhile.
+    auto task = [this, ws, ring, f = std::move(f)]() mutable {
+      ThreadPool* pool = &pool_;
+      // Where the running thread's deque stands now: the drain below runs only what f pushes.
+      const int64_t mark = detail::wsBottom(*pool, ws);
+      {
+        detail::ParentTaskSetScope parent(this);
+        if (!canceled_.load(std::memory_order_acquire)) {
+#if defined(__cpp_exceptions)
+          try {
+            f();
+          } catch (...) {
+            trySetCurrentException(std::current_exception());
+          }
+#else
+          f();
+#endif // __cpp_exceptions
+        }
+      }
+      if (detail::PerPoolPerThreadInfo::ringIndex(pool) == ring) {
+        noteOwnCompleted();
+      } else {
+        noteCompleted();
+      }
+      detail::wsDrainShared(*pool, ws, mark);
+    };
+    using Task = detail::WsTaskOf<decltype(task)>;
+    detail::WsTask* t = Task::make(std::move(task));
+    if (wsMark_ == kNoMark) {
+      wsMark_ = deque.bottomIndex();
+      wsMarkRing_ = ring;
+    }
+    notePushed<true>(1);
+    // Cannot fail: only this thread pushes, and the deque had room.
+    ws->push(r, t);
+    // Idle pool threads find it through the job's hint (see WsJob::hint).
+    detail::wsNoteSharedPush(pool_, ws);
+    return true;
+  }
+
+  static constexpr int64_t kNoMark = INT64_MIN;
+  // The owner deque position of this set's first push since its last
+  // wait (kNoMark: none).
+  int64_t wsMark_ = kNoMark;
+  // Before the next wait, only this deque can use the single-writer completion count.
+  int32_t wsMarkRing_ = -1;
 
   // The producer token for this set's tasks in the pool's queue, made the first time a task is
   // scheduled: making one walks the queue's producer list, and a set whose work all runs as a
@@ -372,7 +460,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+          pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -380,7 +468,7 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedule(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedule(packageQueued(std::forward<F>(f)), ForceQueuingTag());
   }
 
  public:
@@ -400,10 +488,10 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedule(F&& f, ForceQueuingTag fq) {
     if (cost_ == TaskCost::kHeavy) {
-      pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), fq);
+      pool_.schedulePlaced(packageQueued(std::forward<F>(f)), fq);
       return;
     }
-    pool_.schedule(packageTask<false>(std::forward<F>(f)), fq);
+    pool_.schedule(packageQueued(std::forward<F>(f)), fq);
   }
 
   /**
@@ -456,11 +544,16 @@ class ConcurrentTaskSet : public TaskSetBase {
   /**
    * Wait for all currently scheduled functors to finish execution.  If exceptions are thrown
    * during execution of the set of tasks, <code>wait</code> will propagate the first exception.
+   *
+   * @return true if the ConcurrentTaskSet was canceled, false otherwise. Either way the set is no
+   * longer canceled afterwards (unless a canceled parent set still cascades to it), so tasks
+   * scheduled after <code>wait</code> run; this holds when <code>wait</code> rethrows a task's
+   * exception too.
    **/
   bool wait() {
     // Nothing outstanding and nothing thrown: done, without calling into the library.
     if (outstandingAll() == 0 && !hasException()) {
-      return canceled_.load(std::memory_order_acquire);
+      return takeCanceled();
     }
     return waitSlow();
   }
@@ -561,13 +654,40 @@ class ConcurrentTaskSet : public TaskSetBase {
     // queued and arm one, or a queued token's scan sees our push.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     // One token whenever none is queued; more only while this thread's deque has a backlog (a burst
-    // of spawns), so a chain of single tasks does not wake threads it cannot use.
+    // of spawns), so a chain of single tasks does not wake threads it cannot use. None in a pool of
+    // one thread: there is no other pool thread to invite, and a token taken from the queue by a
+    // waiter outside the pool only moved the chain off its thread (idle_pool's chains 3x slower).
+    // The pushes still run: their thread runs them when its task returns, and the set's waiter
+    // takes them once they stop moving (see waitSlow).
     const int32_t queued = ws->tokens.load(std::memory_order_relaxed);
-    if (queued == 0 ||
-        (queued <= detail::WsJob::kPushArmQueued && ws->record(r).deque.size() >= 2)) {
+    if (pool_.numThreads() > 1 &&
+        (queued == 0 ||
+         (queued <= detail::WsJob::kPushArmQueued && ws->record(r).deque.size() >= 2))) {
       armToken(ws);
     }
     return true;
+  }
+
+  // A task queued on the pool. Once its body returns (or throws), its thread runs what the body
+  // pushed, newest first, as a task from the deques does (see packageWs): the pushes do not wait
+  // for a steal token, and the first task of a chain keeps the chain on its thread.
+  template <typename F>
+  struct DrainAfter {
+    ConcurrentTaskSet* set;
+    F f;
+    void operator()() {
+      struct Drain {
+        ConcurrentTaskSet* set;
+        ~Drain() {
+          set->drainOwn();
+        }
+      } drain{set};
+      f();
+    }
+  };
+  template <typename F>
+  auto packageQueued(F&& f) {
+    return packageTask<false>(DrainAfter<std::decay_t<F>>{this, std::forward<F>(f)});
   }
 
   // A task in the set's deques, run as the set's tasks are (this set as the thread's parent,
@@ -612,8 +732,9 @@ class ConcurrentTaskSet : public TaskSetBase {
   DISPENSO_DLL_ACCESS void drainOwn();
   DISPENSO_DLL_ACCESS void armToken(detail::WsJob* ws);
   DISPENSO_DLL_ACCESS void runToken(detail::WsJob* ws);
-  // Runs tasks from the deques (own first) until none is found; for waiters.
-  DISPENSO_DLL_ACCESS bool helpFromDeques();
+  // Runs tasks from the deques (own first) until none is found; for waiters. Other threads' deques
+  // holding fewer than minSize tasks are left to their owners.
+  DISPENSO_DLL_ACCESS bool helpFromDeques(size_t minSize = 1);
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
@@ -635,7 +756,7 @@ class ConcurrentTaskSet : public TaskSetBase {
       if ((detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) && curWork > quickFactor) ||
           curWork > pool_.poolLoadFactor_.load(std::memory_order_relaxed)) {
         if (!detail::PerPoolPerThreadInfo::canInlineSchedule()) {
-          pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+          pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
           return;
         }
         detail::InlineDepthGuard depthGuard;
@@ -643,13 +764,13 @@ class ConcurrentTaskSet : public TaskSetBase {
         return;
       }
     }
-    pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
   }
 
   template <typename F>
   DISPENSO_REQUIRES(OnceCallableFunc<F>)
   void schedulePlaced(F&& f, ForceQueuingTag) {
-    pool_.schedulePlaced(packageTask<false>(std::forward<F>(f)), ForceQueuingTag());
+    pool_.schedulePlaced(packageQueued(std::forward<F>(f)), ForceQueuingTag());
   }
 
   template <typename Result>
@@ -658,6 +779,19 @@ class ConcurrentTaskSet : public TaskSetBase {
   friend class detail::FutureImplBase;
 
   friend class detail::LimitGatedScheduler;
+  friend class detail::ExecutorBase;
+
+  // Whether the calling pool thread's deque holds tasks of this set that other threads could
+  // steal. For lazy splitting (see ExecutorBase::evaluateStartRange): split off work only when
+  // thieves would otherwise find none here. True off the pool (nothing to split into).
+  bool hasLocalBacklog() const {
+    const int32_t ring = detail::PerPoolPerThreadInfo::ringIndex(&pool_);
+    detail::WsJob* ws = ws_.load(std::memory_order_acquire);
+    if (ring < 0 || ws == nullptr || static_cast<size_t>(ring) >= ws->numRecords) {
+      return ring < 0;
+    }
+    return ws->record(static_cast<size_t>(ring)).deque.size() > 0;
+  }
 
   TaskCost cost_{TaskCost::kHeavy};
   std::atomic<detail::WsJob*> ws_{nullptr};

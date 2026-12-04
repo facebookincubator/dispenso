@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -1052,4 +1055,188 @@ TEST(TaskSet, NestingDeeperThanParentStack) {
   // Recorded levels report their set as parent; the levels past the stack report none.
   const int recorded = dispenso::detail::ThreadTaskStack::kMaxSize;
   EXPECT_EQ(parentsSeen, recorded);
+}
+
+// wait() resets the set: after a cancel, or after rethrowing a task's exception, tasks scheduled
+// next run, and the following wait() reports no cancellation.
+template <typename Set>
+void expectWaitResetsCancel() {
+  dispenso::ThreadPool pool(4);
+  Set tasks(pool);
+  tasks.cancel();
+  tasks.schedule([]() {});
+  EXPECT_TRUE(tasks.wait());
+  EXPECT_FALSE(tasks.canceled());
+  std::atomic<int> ran{0};
+  for (int i = 0; i < 100; ++i) {
+    tasks.schedule([&ran]() { ran.fetch_add(1); });
+  }
+  EXPECT_FALSE(tasks.wait());
+  EXPECT_EQ(ran.load(), 100);
+}
+
+TEST(TaskSet, WaitResetsCancel) {
+  expectWaitResetsCancel<dispenso::TaskSet>();
+}
+
+TEST(ConcurrentTaskSet, WaitResetsCancel) {
+  expectWaitResetsCancel<dispenso::ConcurrentTaskSet>();
+}
+
+#if defined(__cpp_exceptions)
+template <typename Set>
+void expectWaitResetsAfterException() {
+  dispenso::ThreadPool pool(4);
+  Set tasks(pool);
+  for (int round = 0; round < 3; ++round) {
+    // schedule() may run a task inline under load and rethrow from there; otherwise wait() does.
+    bool threw = false;
+    for (int i = 0; i < 50; ++i) {
+      try {
+        tasks.schedule([i]() {
+          if (i == 25) {
+            throw std::runtime_error("task");
+          }
+        });
+      } catch (const std::runtime_error&) {
+        threw = true;
+      }
+    }
+    try {
+      tasks.wait();
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    EXPECT_TRUE(threw);
+    EXPECT_FALSE(tasks.canceled());
+    std::atomic<int> ran{0};
+    for (int i = 0; i < 100; ++i) {
+      tasks.schedule([&ran]() { ran.fetch_add(1); });
+    }
+    EXPECT_FALSE(tasks.wait());
+    EXPECT_EQ(ran.load(), 100);
+  }
+}
+
+TEST(TaskSet, WaitResetsAfterException) {
+  expectWaitResetsAfterException<dispenso::TaskSet>();
+}
+
+TEST(ConcurrentTaskSet, WaitResetsAfterException) {
+  expectWaitResetsAfterException<dispenso::ConcurrentTaskSet>();
+}
+#endif // __cpp_exceptions
+
+// A set made with ParentCascadeCancel::kOn inside a task of a canceled parent stays canceled across
+// its own wait(): the parent's cancellation still cascades to it.
+TEST(TaskSet, WaitKeepsCancelCascadedFromParent) {
+  dispenso::ThreadPool pool(4);
+  dispenso::TaskSet outer(pool);
+  std::atomic<int> childRan{0};
+  std::atomic<bool> stillCanceled{false};
+  outer.schedule([&]() {
+    dispenso::parentTaskSet()->cancel();
+    dispenso::TaskSet inner(pool, dispenso::ParentCascadeCancel::kOn);
+    inner.schedule([&childRan]() { childRan.fetch_add(1); });
+    inner.wait();
+    stillCanceled.store(inner.canceled());
+    inner.schedule([&childRan]() { childRan.fetch_add(1); });
+    inner.wait();
+  });
+  outer.wait();
+  EXPECT_TRUE(stillCanceled.load());
+  EXPECT_EQ(childRan.load(), 0);
+}
+
+namespace {
+// Tasks of the outer set currently running on this thread.
+thread_local int t_outerDepth = 0;
+} // namespace
+
+// A wait inside one of a set's tasks never runs, on its own thread, work that thread scheduled
+// before the waiting task started: the set's earlier tasks stay with the set's own wait (or another
+// thread), so its siblings are not nested inside it there. (Waits may still steal work from other
+// threads, as the caller's waits here steal the outer set's tasks.) A pool of one thread, which
+// schedules the outer set's tasks itself: no other pool thread pushes work, so an outer task
+// starting inside another on that thread can only have come from its own earlier work.
+TEST(TaskSet, WaitInsideTaskDoesNotRunEarlierSiblings) {
+  dispenso::ThreadPool pool(1);
+  const std::thread::id caller = std::this_thread::get_id();
+  std::atomic<int> nested(0);
+  std::atomic<int> outerRan(0);
+  for (int rep = 0; rep < 20; ++rep) {
+    dispenso::TaskSet root(pool);
+    std::atomic<bool> started(false);
+    root.schedule(
+        [&]() {
+          started.store(true);
+          // On the pool thread: the outer set's tasks wait on this thread's own queue.
+          dispenso::TaskSet outer(pool);
+          for (int i = 0; i < 12; ++i) {
+            outer.schedule([&]() {
+              if (t_outerDepth > 0 && std::this_thread::get_id() != caller) {
+                nested.fetch_add(1);
+              }
+              ++t_outerDepth;
+              outerRan.fetch_add(1);
+              dispenso::TaskSet inner(pool);
+              for (int j = 0; j < 4; ++j) {
+                // Long enough that the caller takes some of these, so the wait below keeps looking
+                // for work while they run.
+                inner.schedule(
+                    []() { std::this_thread::sleep_for(std::chrono::microseconds(200)); });
+              }
+              inner.wait();
+              --t_outerDepth;
+            });
+          }
+          outer.wait();
+        },
+        dispenso::ForceQueuingTag());
+    // Let the pool thread take the root task (a waiting caller would run it itself).
+    while (!started.load()) {
+      std::this_thread::yield();
+    }
+    root.wait();
+  }
+  EXPECT_EQ(outerRan.load(), 20 * 12);
+  EXPECT_EQ(nested.load(), 0);
+}
+
+// A set filled on a pool thread and waited on by another thread finishes all its tasks, also when
+// the pool is resized in between and the thread that filled it stops before it could run them.
+TEST(TaskSet, HandedOffSetFinishesAcrossResize) {
+  for (int rep = 0; rep < 5; ++rep) {
+    dispenso::ThreadPool pool(1);
+    std::unique_ptr<dispenso::TaskSet> handed;
+    std::atomic<int> ran(0);
+    std::atomic<bool> filled(false);
+    std::atomic<bool> release(false);
+    dispenso::TaskSet root(pool);
+    root.schedule(
+        [&]() {
+          handed = std::make_unique<dispenso::TaskSet>(pool);
+          for (int i = 0; i < 8; ++i) {
+            handed->schedule([&ran]() { ran.fetch_add(1); });
+          }
+          filled.store(true);
+          // Hold the thread until the resize below has asked it to stop, so it leaves its loop
+          // without running what it scheduled.
+          while (!release.load()) {
+            std::this_thread::yield();
+          }
+        },
+        dispenso::ForceQueuingTag());
+    while (!filled.load()) {
+      std::this_thread::yield();
+    }
+    std::thread resizer([&pool]() { pool.resize(2); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    release.store(true);
+    resizer.join();
+    root.wait();
+    handed->wait();
+    EXPECT_EQ(ran.load(), 8);
+    handed.reset();
+  }
 }

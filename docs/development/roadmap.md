@@ -27,13 +27,10 @@ mean something; a long one is a backlog again.
 | # | Item | Area | Why now |
 |---|------|------|---------|
 | 1 | Job regions on short frames; `ConcurrentTaskSet` follow-ups | [Core scheduling](roadmap/core_scheduling.md), [proposal](proposals/work_stealing_jobs.md) | Regions now leave and rejoin (unbalanced scene graph 2.3x faster) but `mixed_workload`'s parts on the region still trail the task path (trees about 15%, 2x the CPU); the leave policy cannot yet tell a busy frame from a long heavy build (heavy-work tree 5% slower). The task-set job is about 2x behind TBB on the large light tree |
-| 2 | Pipelines on the job region | [Core scheduling](roadmap/core_scheduling.md) | Waits on item 1: a region pipeline is ~8% faster standalone but 1.8x slower in `mixed_workload`; pipelines also stop scaling past one socket (fastest at 48 threads) |
-| 3 | Compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | 2.5x behind Taskflow on Windows; on the 112-thread Xeon `JobRegionExecutor` is level with the task-set executor (0.46 vs 0.43 ms) |
-| 4 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | 8-18% behind TBB's `task_group` at 10M elements |
+| 3 | Compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | 2.5x behind Taskflow on Windows; on the 112-thread Xeon `JobRegionExecutor` is ahead of Taskflow in steady state (300 vs 368 us) but its end waits for every participant, which costs 3-6 ms in about one region in five early in a process |
+| 4 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | Ahead of TBB's `task_group` at 112 threads now; at 32 threads 4-5% behind, and 32% behind in the `task_group` shape (tasks each running a blocking loop) |
 | 5 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` used to wait for its first input; fixed (about 50 us against 130-147 us; one serial candidate takes 121 us). Re-measure against folly, which needs folly built here |
 | 6 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU (the wake chain cut burst CPU back by 30-50%); measure against TBB before deciding whether anything is needed |
-| 7 | Re-measure `for_each_n` and `parallel_for` locality on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md), [Core scheduling](roadmap/core_scheduling.md) | Both have changed since they were queued (fork-join jobs, the inline cutoff, page-split descriptors); drop whichever is fixed |
-| 8 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
 
 Numbers in this queue come from a two-socket 112-thread Xeon unless they say otherwise; re-measure on the
 published platforms before treating an item as done.
@@ -65,6 +62,9 @@ not dangle once done.
 | A central cache of job descriptor blocks | next | Job regions and kAdaptive take one block from a lock-free cache (a line of eight tagged words per kind) instead of a page per participant thread: a 113-slot region is about 90 KB instead of 450 KB; times level. `ConcurrentTaskSet` counts moved to a page of their own (task-set trees 11-20% faster) |
 | Task chains on a mostly idle pool | next | At 112 threads 4.6x faster than TBB (10K-link chain: 8.3 ms vs 38 ms); at 32 threads still 2x behind (8.9 ms vs 4.4 ms), the cost of not running a pool thread's own task next. See [the investigation](investigations/idle_pool_wake_latency.md) |
 | Fork-join scheduling and thread groups | 1.6.0 | Locality rings, steal rings, wake cascade, CpuSet topology. See [three_tier_scheduling.md](architecture/three_tier_scheduling.md), and `dispenso/detail/thread_pool_wake.h` for the wake cascade |
+| `for_each_n` and `parallel_for` locality on small inputs | Unreleased | Re-measured on a 112-thread Xeon: `for_each_n` now costs the same as `parallel_for` on small inputs, and `parallel_for` at 100K elements is fastest at 16 threads (0.055 ms, against OpenMP's 0.091 ms) and ahead of OpenMP and TBB from 16 threads up. The remaining question, fewer threads for tiny loops, is in [parallel algorithms](roadmap/parallel_algorithms.md) |
+| Pipelines on the job region | Unreleased | Pipelines now run as one job with locality-aware hand-offs instead (`detail/pipeline_job.h`): `mixed_workload`'s pipeline frame 550 us against 814 us before and TBB's 2116 us on a 112-thread Xeon. Open items in [core scheduling](roadmap/core_scheduling.md) |
+| `ConcurrentVector` `push_back` behind TBB | Unreleased | Large buckets come from a per-NUMA-node cache; ahead of TBB on serial and concurrent `push_back` and indexing on a 112-thread Xeon. See [containers](roadmap/containers.md) |
 
 ## Investigation Items
 

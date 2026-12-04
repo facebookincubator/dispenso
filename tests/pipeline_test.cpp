@@ -6,8 +6,12 @@
  */
 
 #include <dispenso/pipeline.h>
+#include <dispenso/task_set.h>
 
+#include <atomic>
+#include <chrono>
 #include <numeric>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -45,6 +49,36 @@ TEST(Pipeline, SingleStageSerialPassRefObject) {
   dispenso::pipeline(single);
 
   EXPECT_EQ(counter, 11);
+}
+
+TEST(Pipeline, MultiStageReferences) {
+  struct Source {
+    int calls = 0;
+    TestOptional<int> operator()() {
+      ++calls;
+      return calls <= 3 ? TestOptional<int>(calls) : TestOptional<int>();
+    }
+  } source;
+  struct Transform {
+    int calls = 0;
+    int operator()(int value) {
+      ++calls;
+      return 2 * value;
+    }
+  } transform;
+  struct Sink {
+    Sink() = default;
+    Sink(const Sink&) = delete;
+    int sum = 0;
+    void operator()(int n) {
+      sum += n;
+    }
+  } sink;
+  dispenso::ThreadPool pool(2);
+  dispenso::pipeline(pool, source, transform, sink);
+  EXPECT_EQ(source.calls, 4);
+  EXPECT_EQ(transform.calls, 3);
+  EXPECT_EQ(sink.sum, 12);
 }
 
 TEST(Pipeline, MultiStageSerial) {
@@ -566,3 +600,50 @@ TEST(Pipeline, ExceptionSafety_PlainFunctionSink) {
 }
 
 #endif // __cpp_exceptions
+
+// A stage limit bounds the stage's concurrent calls even when it is larger than the pool, and even
+// while another thread helps the pool (waiting on a task set of its own, it runs queued tasks,
+// which can include the pipeline's).
+TEST(Pipeline, StageLimitHoldsWithOutsideHelpers) {
+  dispenso::ThreadPool pool(2);
+  constexpr dispenso::ssize_t kLimit = 3;
+  std::atomic<int> running(0);
+  std::atomic<int> maxRunning(0);
+  std::atomic<bool> done(false);
+
+  std::thread helper([&]() {
+    while (!done.load(std::memory_order_acquire)) {
+      dispenso::TaskSet tasks(pool);
+      tasks.schedule([]() { std::this_thread::sleep_for(std::chrono::microseconds(200)); });
+      tasks.wait();
+    }
+  });
+
+  int produced = 0;
+  std::atomic<int> consumed(0);
+  dispenso::pipeline(
+      pool,
+      [&produced]() -> TestOptional<int> {
+        if (produced < 400) {
+          return produced++;
+        }
+        return {};
+      },
+      dispenso::stage(
+          [&](int v) {
+            int now = running.fetch_add(1, std::memory_order_acq_rel) + 1;
+            int seen = maxRunning.load(std::memory_order_relaxed);
+            while (now > seen && !maxRunning.compare_exchange_weak(seen, now)) {
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+            running.fetch_sub(1, std::memory_order_acq_rel);
+            return v;
+          },
+          kLimit),
+      dispenso::stage([&consumed](int) { consumed.fetch_add(1); }, dispenso::kStageNoLimit));
+
+  done.store(true, std::memory_order_release);
+  helper.join();
+  EXPECT_EQ(consumed.load(), 400);
+  EXPECT_LE(maxRunning.load(), kLimit);
+}

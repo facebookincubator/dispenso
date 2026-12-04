@@ -521,7 +521,8 @@ int32_t readCacheId(int cpuDirFd, int32_t cpu, const char* indexStr) {
   return detail::parseIntClamped(idBuf.data());
 }
 
-// Whether cpu's `indexStr` cache entry is a unified or data cache at `level`.
+// Read the `level` of cpu's `indexStr` cache entry, or 0 if it is an instruction cache or has no
+// readable level.
 //
 // The directory number is not the cache level. index2 is L2 on a conventional
 // x86 layout only because the kernel happened to enumerate L1d, L1i, L2, L3 in
@@ -530,53 +531,19 @@ int32_t readCacheId(int cpuDirFd, int32_t cpu, const char* indexStr) {
 //
 // Instruction caches are rejected because only unified and data caches describe
 // the sharing that scheduling cares about.
-bool cacheIndexMatchesLevel(int cpuDirFd, int32_t cpu, const char* indexStr, int level) {
+int cacheIndexLevel(int cpuDirFd, int32_t cpu, const char* indexStr) {
   char path[kCachePathMax];
   snprintf(path, sizeof(path), "cpu%d/cache/%s/level", cpu, indexStr);
   auto levelBuf = readSmallFile(cpuDirFd, path);
-  if (levelBuf.empty() || detail::parseIntClamped(levelBuf.data()) != level) {
-    return false;
+  if (levelBuf.empty()) {
+    return 0;
   }
+  const int level = detail::parseIntClamped(levelBuf.data());
   snprintf(path, sizeof(path), "cpu%d/cache/%s/type", cpu, indexStr);
   auto typeBuf = readSmallFile(cpuDirFd, path);
   // An absent `type` is treated as usable; only an explicit "Instruction" is
   // rejected.
-  return typeBuf.empty() || typeBuf[0] != 'I';
-}
-
-// Find cpu's cache directory at `level`, writing its name into `outIndex`.
-bool findCacheIndexForLevel(
-    int cpuDirFd,
-    int32_t cpu,
-    int level,
-    char (&outIndex)[kCacheIndexNameMax]) {
-  char dirPath[64];
-  snprintf(dirPath, sizeof(dirPath), "/sys/devices/system/cpu/cpu%d/cache", cpu);
-  DIR* dir = ::opendir(dirPath);
-  if (!dir) {
-    return false;
-  }
-  bool found = false;
-  while (struct dirent* entry = ::readdir(dir)) {
-    if (strncmp(entry->d_name, "index", 5) != 0) {
-      continue;
-    }
-    // Copied with a checked length rather than snprintf: d_name's capacity is
-    // platform-dependent (1024 on some systems), so a formatted copy cannot be
-    // proven non-truncating without assuming a size. A name that does not fit
-    // is not one of the "indexN" entries being looked for anyway.
-    const size_t nameLen = strlen(entry->d_name);
-    if (nameLen >= sizeof(outIndex)) {
-      continue;
-    }
-    if (cacheIndexMatchesLevel(cpuDirFd, cpu, entry->d_name, level)) {
-      memcpy(outIndex, entry->d_name, nameLen + 1);
-      found = true;
-      break;
-    }
-  }
-  ::closedir(dir);
-  return found;
+  return typeBuf.empty() || typeBuf[0] != 'I' ? level : 0;
 }
 
 // Read the shared_cpu_list for a CPU/cache into `outCpus` (CPU IDs in [0, maxCpu]).
@@ -602,36 +569,18 @@ bool readCacheCpuList(
   return true;
 }
 
-// Describe the cache containing `cpu` at `level`, or return false if the kernel
-// reports none for it.
-bool buildCacheGroupForCpu(
-    int cpuDirFd,
-    int32_t cpu,
-    int level,
-    int32_t maxCpuSeen,
-    CacheGroup& out) {
-  char indexStr[kCacheIndexNameMax];
-  if (!findCacheIndexForLevel(cpuDirFd, cpu, level, indexStr)) {
-    return false;
-  }
-  if (!readCacheCpuList(cpuDirFd, cpu, indexStr, maxCpuSeen, out.cpus) || out.cpus.empty()) {
-    return false;
-  }
-  const int32_t cacheId = readCacheId(cpuDirFd, cpu, indexStr);
-  out.cacheId = (cacheId >= 0) ? cacheId : out.cpus.front();
-  return true;
-}
+constexpr int kMaxCacheLevel = 4;
 
-#endif // __linux__
-
-// Parses L2 or L3 cache sharing groups (Linux sysfs, FreeBSD kern.sched.topology_spec).
-// cacheIndex: 2 for L2, 3 for L3
-std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
-  std::vector<CacheGroup> groups;
-#if defined(__linux__)
+// Cache sharing groups for levels 1 to kMaxCacheLevel (index level - 1), in one pass over the
+// CPUs: each CPU's cache directory is listed once and each entry's files read once. A CPU that
+// shares an earlier CPU's L1 data cache (an SMT sibling) shares its whole hierarchy, so it is
+// skipped: on a two-way SMT machine this reads half the CPUs. Reading sysfs is slow (thousands of
+// opens on a large machine), so this runs once per process.
+std::vector<std::vector<CacheGroup>> parseAllCacheGroups() {
+  std::vector<std::vector<CacheGroup>> out(kMaxCacheLevel);
   DIR* cpuDir = ::opendir("/sys/devices/system/cpu");
   if (!cpuDir) {
-    return groups;
+    return out;
   }
   int cpuDirFd = ::dirfd(cpuDir);
 
@@ -643,28 +592,78 @@ std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
   // distinct caches at one level cannot share a lowest CPU, so the key is
   // unique, and every CPU in a group reads the same shared_cpu_list, so they
   // all derive the same one.
-  std::map<int32_t, CacheGroup> byFirstCpu;
+  std::vector<std::map<int32_t, CacheGroup>> byFirstCpu(kMaxCacheLevel);
+  std::vector<char> sibling(static_cast<size_t>(maxCpuSeen) + 1, 0);
   for (int32_t cpu : cpuIndices) {
-    CacheGroup group;
-    if (!buildCacheGroupForCpu(cpuDirFd, cpu, cacheIndex, maxCpuSeen, group)) {
+    if (sibling[static_cast<size_t>(cpu)]) {
       continue;
     }
-    // emplace keeps the first CPU's view and ignores later members of the same
-    // group, which is the deduplication this needs.
-    const int32_t key = group.cpus.front();
-    byFirstCpu.emplace(key, std::move(group));
+    char dirPath[64];
+    snprintf(dirPath, sizeof(dirPath), "/sys/devices/system/cpu/cpu%d/cache", cpu);
+    DIR* dir = ::opendir(dirPath);
+    if (!dir) {
+      continue;
+    }
+    // The first data or unified entry found at each level, as reading one level at a time did.
+    bool levelDone[kMaxCacheLevel] = {};
+    while (struct dirent* entry = ::readdir(dir)) {
+      if (strncmp(entry->d_name, "index", 5) != 0) {
+        continue;
+      }
+      // Copied with a checked length rather than snprintf: d_name's capacity is
+      // platform-dependent (1024 on some systems), so a formatted copy cannot be
+      // proven non-truncating without assuming a size. A name that does not fit
+      // is not one of the "indexN" entries being looked for anyway.
+      char indexStr[kCacheIndexNameMax];
+      const size_t nameLen = strlen(entry->d_name);
+      if (nameLen >= sizeof(indexStr)) {
+        continue;
+      }
+      memcpy(indexStr, entry->d_name, nameLen + 1);
+      const int level = cacheIndexLevel(cpuDirFd, cpu, indexStr);
+      if (level < 1 || level > kMaxCacheLevel || levelDone[level - 1]) {
+        continue;
+      }
+      levelDone[level - 1] = true;
+      CacheGroup group;
+      if (!readCacheCpuList(cpuDirFd, cpu, indexStr, maxCpuSeen, group.cpus) ||
+          group.cpus.empty()) {
+        continue;
+      }
+      const int32_t cacheId = readCacheId(cpuDirFd, cpu, indexStr);
+      group.cacheId = (cacheId >= 0) ? cacheId : group.cpus.front();
+      if (level == 1) {
+        for (int32_t c : group.cpus) {
+          if (c != cpu) {
+            sibling[static_cast<size_t>(c)] = 1;
+          }
+        }
+      }
+      // emplace keeps the first CPU's view and ignores later members of the same
+      // group, which is the deduplication this needs.
+      const int32_t key = group.cpus.front();
+      byFirstCpu[static_cast<size_t>(level - 1)].emplace(key, std::move(group));
+    }
+    ::closedir(dir);
   }
   ::closedir(cpuDir);
 
-  // Extract groups sorted by first CPU ID
-  groups.reserve(byFirstCpu.size());
-  for (auto& kv : byFirstCpu) {
-    groups.push_back(std::move(kv.second));
+  // The maps are ordered by first CPU ID, the order groups are returned in.
+  for (size_t l = 0; l < byFirstCpu.size(); ++l) {
+    out[l].reserve(byFirstCpu[l].size());
+    for (auto& kv : byFirstCpu[l]) {
+      out[l].push_back(std::move(kv.second));
+    }
   }
-  std::sort(groups.begin(), groups.end(), [](const CacheGroup& a, const CacheGroup& b) {
-    return a.cpus.front() < b.cpus.front();
-  });
-#elif defined(__FreeBSD__)
+  return out;
+}
+
+#endif // __linux__
+
+#if defined(__FreeBSD__)
+// Parses cache sharing groups at one level from kern.sched.topology_spec.
+std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
+  std::vector<CacheGroup> groups;
   size_t len = 0;
   if (sysctlbyname("kern.sched.topology_spec", nullptr, &len, nullptr, 0) == 0 && len > 0) {
     // Over-allocate by one so we can NUL-terminate at buf[len] without ever
@@ -675,34 +674,33 @@ std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
       groups = detail::parseCacheGroupsFromTopologySpec(std::string(buf.data()), cacheIndex);
     }
   }
-#endif // __linux__ || __FreeBSD__
   return groups;
 }
+#endif // __FreeBSD__
 
-// Groups for cache level 1 to 4 (data or unified), each parsed on first use; empty otherwise.
+using CacheGroupsByLevel = std::vector<std::vector<CacheGroup>>;
+
+// Groups for cache level 1 to 4 (data or unified), parsed on first use; empty otherwise.
 const std::vector<CacheGroup>& getCacheGroups(int level) {
-  switch (level) {
-    case 1: {
-      static const std::vector<CacheGroup> groups = parseCacheGroups(1);
-      return groups;
-    }
-    case 2: {
-      static const std::vector<CacheGroup> groups = parseCacheGroups(2);
-      return groups;
-    }
-    case 3: {
-      static const std::vector<CacheGroup> groups = parseCacheGroups(3);
-      return groups;
-    }
-    case 4: {
-      static const std::vector<CacheGroup> groups = parseCacheGroups(4);
-      return groups;
-    }
-    default: {
-      static const std::vector<CacheGroup> none;
-      return none;
-    }
+  static const std::vector<CacheGroup> none;
+  if (level < 1 || level > 4) {
+    return none;
   }
+#if defined(__linux__)
+  static const CacheGroupsByLevel all = parseAllCacheGroups();
+  return all[static_cast<size_t>(level - 1)];
+#elif defined(__FreeBSD__)
+  static const CacheGroupsByLevel all = [] {
+    CacheGroupsByLevel byLevel;
+    for (int l = 1; l <= 4; ++l) {
+      byLevel.push_back(parseCacheGroups(l));
+    }
+    return byLevel;
+  }();
+  return all[static_cast<size_t>(level - 1)];
+#else
+  return none;
+#endif
 }
 
 const std::vector<CacheGroup>& getL2Groups() {

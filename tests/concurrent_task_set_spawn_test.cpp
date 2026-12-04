@@ -41,6 +41,52 @@ TEST(ConcurrentTaskSetSpawn, EveryRecursiveTaskRunsOnce) {
   }
 }
 
+// Each task schedules the next, so the set never holds more than one task: on a pool of one thread
+// only that thread and the waiter can run them.
+TEST(ConcurrentTaskSetSpawn, ChainOfSingleSpawnsFinishes) {
+  for (size_t threads : {size_t{1}, size_t{2}, size_t{8}}) {
+    dispenso::ThreadPool pool(threads);
+    for (int rep = 0; rep < 5; ++rep) {
+      std::atomic<int> ran(0);
+      dispenso::ConcurrentTaskSet tasks(pool);
+      struct Link {
+        dispenso::ConcurrentTaskSet* ts;
+        std::atomic<int>* ran;
+        int left;
+        void operator()() const {
+          ran->fetch_add(1, std::memory_order_relaxed);
+          if (left > 0) {
+            ts->schedule(Link{ts, ran, left - 1});
+          }
+        }
+      };
+      tasks.schedule(Link{&tasks, &ran, 9999});
+      tasks.wait();
+      EXPECT_EQ(ran.load(), 10000) << threads << " threads";
+    }
+  }
+}
+
+// A task that schedules a successor and then blocks until the successor has run: someone other
+// than its thread (another pool thread, or the waiter) must take the successor.
+TEST(ConcurrentTaskSetSpawn, TaskBlockedOnItsSpawnFinishes) {
+  for (size_t threads : {size_t{1}, size_t{2}, size_t{8}}) {
+    dispenso::ThreadPool pool(threads);
+    for (int rep = 0; rep < 20; ++rep) {
+      std::atomic<bool> successorRan(false);
+      dispenso::ConcurrentTaskSet tasks(pool);
+      tasks.schedule([&]() {
+        tasks.schedule([&]() { successorRan.store(true, std::memory_order_release); });
+        while (!successorRan.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+      });
+      tasks.wait();
+      EXPECT_TRUE(successorRan.load()) << threads << " threads";
+    }
+  }
+}
+
 TEST(ConcurrentTaskSetSpawn, WaitSeesEveryEffect) {
   dispenso::ThreadPool pool(8);
   std::vector<int> leaves(1 << 12, 0);

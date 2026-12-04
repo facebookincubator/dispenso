@@ -23,6 +23,7 @@
 #include <iterator>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <moodycamel/concurrentqueue.h>
 
@@ -59,6 +60,7 @@ T* consumeLoad(std::atomic<T*>& ptr) {
 
 namespace detail {
 struct ForkJoinAccess;
+struct WsJob;
 template <typename Result>
 class FutureBase;
 template <typename Result>
@@ -426,6 +428,9 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // must be reduced accordingly for accurate load-shedding in schedule().
   static constexpr int kWorkBatchSize = 8;
 
+  // Checks of shouldRunInline per read of workRemaining_ while the pool is overloaded.
+  static constexpr uint32_t kInlineRecheck = 8;
+
   // Minimum searching threads (see searchingThreads) before a placed schedule or the wake chain
   // skips waking a sleeper. Higher = more aggressive waking; lower = trust searchers more.
   static constexpr int32_t kSpinnerWakeThreshold = 2;
@@ -470,6 +475,20 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   }
 
   alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> workRemaining_{0};
+
+  // The work-stealing job task sets share, made on first use and
+  // destroyed with the pool (steal tokens queued on the pool hold it until the queue drains).
+  detail::WsJob* sharedWsJob() {
+    detail::WsJob* job = sharedWs_.load(std::memory_order_acquire);
+    return DISPENSO_EXPECT(job != nullptr, true) ? job : makeSharedWsJob();
+  }
+  DISPENSO_DLL_ACCESS detail::WsJob* makeSharedWsJob();
+  // Read on every TaskSet schedule from a pool thread: on a line of its own, not beside
+  // workRemaining_, which every enqueue and finished task writes.
+  alignas(kDestructiveInterferenceSize) std::atomic<detail::WsJob*> sharedWs_{nullptr};
+  char sharedWsPad_[kDestructiveInterferenceSize - sizeof(std::atomic<detail::WsJob*>)];
+  // Shared jobs replaced by a resize, freed with the pool (under threadsMutex_).
+  std::vector<detail::WsJob*> retiredWs_;
 
   // Idle spins of a fork-join waiter between looks for other pool work. A power of 2.
   static constexpr size_t kForkJoinPoolWorkInterval = 256;
@@ -629,6 +648,31 @@ namespace detail {
 // Internal, not public API: dispenso's algorithms (and tests) reach the pool's fork-join job
 // primitive through here. See ThreadPool::tryForkJoin.
 struct ForkJoinAccess {
+  // Queues f on the pool's placed path (proactive wake), never inline.
+  template <typename F>
+  static void scheduleQueuedPlaced(ThreadPool& pool, F&& f) {
+    pool.schedulePlaced(std::forward<F>(f), ForceQueuingTag());
+  }
+  // Whether every pool thread is running a task (none searching or
+  // asleep), so work pushed for thieves would wait for its owner anyway. numNotWorking_ changes
+  // only when a thread starts or stops working, rarely while all of them work, so this read is
+  // cheap.
+  static bool allThreadsWorking(const ThreadPool& pool) {
+    return pool.numNotWorking_.load(std::memory_order_relaxed) <= 0;
+  }
+  // Wakes one sleeping pool thread when few are left searching for work,
+  // as a placed schedule does (searching threads will find the work themselves; waking one per
+  // push made threads wake, find nothing, and park again: 230x the context switches).
+  static void wakeOneSleeper(ThreadPool& pool) {
+    auto* ws = consumeLoad(pool.wakeState_);
+    if (ws == nullptr || !pool.enableEpochWaiter_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const int32_t sleeping = ws->totalSleeping();
+    if (sleeping > 0 && pool.searchingThreads(*ws, sleeping) < ThreadPool::kSpinnerWakeThreshold) {
+      ws->claimAndWakeOne();
+    }
+  }
   // How many fork-join jobs a pool can have open at once.
   static constexpr size_t kJobSlots = ThreadPool::kForkJoinSlots;
   // Runs job as a fork-join job on pool (see ThreadPool::tryForkJoin).
@@ -695,10 +739,33 @@ DISPENSO_DLL_ACCESS void resizeGlobalThreadPool(size_t numThreads);
 // ----------------------------- Implementation details -------------------------------------
 
 DISPENSO_INLINE bool ThreadPool::shouldRunInline() {
-  ssize_t curWork = workRemaining_.load(std::memory_order_relaxed);
+  // Run inline while the pool holds more queued work than its load factor. The work count is
+  // written by every enqueue and every finished task, so reading it on every schedule pulled its
+  // line from the threads updating it: half of all cycles with 111 threads scheduling tiny tasks
+  // (nested_pool). A check reads it once per kInlineRecheck checks on this thread; in between it
+  // uses the count this thread last read or got back from its own enqueue (forceEnqueue). The
+  // decision is a load proxy, not a correctness condition, so a count a few schedules old will do
+  // to queue a task; running one inline always rests on the latest count this thread has seen.
+  detail::PerThreadInfo& t = detail::PerPoolPerThreadInfo::current();
+  ssize_t curWork;
+  if (t.inlineAge > 0 && t.inlinePool == this) {
+    --t.inlineAge;
+    curWork = static_cast<ssize_t>(t.inlineSeen);
+  } else {
+    curWork = workRemaining_.load(std::memory_order_relaxed);
+    t.inlinePool = this;
+    t.inlineSeen = curWork;
+    t.inlineAge = kInlineRecheck - 1;
+  }
   ssize_t quickLoadFactor = 3 * numThreads_.load(std::memory_order_relaxed);
-  return (detail::PerPoolPerThreadInfo::isPoolRecursive(this) && curWork > quickLoadFactor) ||
+  bool overloaded = (t.pool == this && curWork > quickLoadFactor) ||
       (curWork > poolLoadFactor_.load(std::memory_order_relaxed));
+  if (overloaded) {
+    // The task now runs inline, for however long it takes, and the queue may drain meanwhile:
+    // read the count again next time instead of running more tasks inline on an old count.
+    t.inlineAge = 0;
+  }
+  return overloaded;
 }
 
 template <bool kPlaced, typename F>
@@ -707,7 +774,12 @@ inline void ThreadPool::forceEnqueue(F&& f, moodycamel::ProducerToken* token) {
     f();
     return;
   }
-  workRemaining_.fetch_add(1, std::memory_order_release);
+  const ssize_t queued = workRemaining_.fetch_add(1, std::memory_order_release) + 1;
+  // The count is fresh here: let this thread's next shouldRunInline check use it.
+  detail::PerThreadInfo& t = detail::PerPoolPerThreadInfo::current();
+  if (t.inlinePool == this) {
+    t.inlineSeen = queued;
+  }
   if (kPlaced) {
     scheduleImplPlaced({std::forward<F>(f)}, token);
   } else {

@@ -7,6 +7,8 @@
 
 #include <dispenso/graph_executor.h>
 
+#include <algorithm>
+
 namespace dispenso {
 
 template <typename G>
@@ -126,8 +128,26 @@ void ConcurrentTaskSetExecutor::operator()(
     }
   });
 
-  for (const Node* n : startNodes_) {
-    const NodeType* node = static_cast<const NodeType*>(n);
+  // Many start nodes (a tree evaluated from its leaves): one task for the whole range, which pool
+  // threads split in halves through their work-stealing deques (see evaluateStartRange), instead
+  // of a task per node through the pool's queue. The range refers to startNodes_, which the next
+  // call reuses, so only when we wait for the graph here.
+  const size_t n = startNodes_.size();
+  const size_t threads = static_cast<size_t>(std::max<ssize_t>(1, tasks.numPoolThreads()));
+  const size_t grain = std::min<size_t>(64, std::max<size_t>(1, n / (8 * threads)));
+  if (wait && n > 2 * grain) {
+    const Node* const* nodes = startNodes_.data();
+    tasks.schedule(
+        [&tasks, nodes, n, grain, poolRecursiveLoadFactor]() {
+          evaluateStartRange<NodeType>(tasks, nodes, 0, n, grain, poolRecursiveLoadFactor);
+        },
+        false,
+        poolRecursiveLoadFactor);
+    tasks.wait();
+    return;
+  }
+  for (const Node* sn : startNodes_) {
+    const NodeType* node = static_cast<const NodeType*>(sn);
     tasks.schedule(
         [&tasks, node, poolRecursiveLoadFactor]() {
           evaluateNodeConcurrently(tasks, node, poolRecursiveLoadFactor);

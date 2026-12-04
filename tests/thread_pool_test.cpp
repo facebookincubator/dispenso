@@ -17,6 +17,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <sched.h>
+#endif // __linux__
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -1045,3 +1049,45 @@ TEST(ThreadPool, BurstsFromOutsideNeverWaitForASleepTimeout) {
                            << std::chrono::duration_cast<std::chrono::microseconds>(worst).count()
                            << " us to start";
 }
+
+#if defined(__linux__)
+// Pool threads run only on CPUs the process may use, so taskset and cgroup limits hold (the pool
+// places its threads itself on machines with several NUMA nodes). Restricts this process to half
+// of its CPUs, taken from both ends so the set spans NUMA nodes where there are several.
+TEST(ThreadPool, ThreadsStayWithinTheProcessAffinity) {
+  cpu_set_t original;
+  CPU_ZERO(&original);
+  ASSERT_EQ(sched_getaffinity(0, sizeof(original), &original), 0);
+  std::vector<int> cpus;
+  for (int c = 0; c < CPU_SETSIZE; ++c) {
+    if (CPU_ISSET(c, &original)) {
+      cpus.push_back(c);
+    }
+  }
+  if (cpus.size() < 4) {
+    GTEST_SKIP() << "needs at least 4 CPUs";
+  }
+  cpu_set_t restricted;
+  CPU_ZERO(&restricted);
+  for (size_t i = 0; i < cpus.size() / 4; ++i) {
+    CPU_SET(cpus[i], &restricted);
+    CPU_SET(cpus[cpus.size() - 1 - i], &restricted);
+  }
+  ASSERT_EQ(sched_setaffinity(0, sizeof(restricted), &restricted), 0);
+  std::atomic<int> outside(0);
+  {
+    dispenso::ThreadPool pool(cpus.size());
+    dispenso::TaskSet tasks(pool);
+    for (int i = 0; i < 20000; ++i) {
+      tasks.schedule([&outside, &restricted]() {
+        if (!CPU_ISSET(sched_getcpu(), &restricted)) {
+          outside.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+    }
+    tasks.wait();
+  }
+  sched_setaffinity(0, sizeof(original), &original);
+  EXPECT_EQ(outside.load(), 0);
+}
+#endif // __linux__

@@ -73,8 +73,11 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   `ConcurrentTaskSet`'s work-stealing job runs a new spawn inline once 16 of its thread's pushes
   are still waiting: a bound rather than the strict rule (inline as soon as the last spawn is
   untaken), which made `mixed_workload`'s whole frame 2x slower at 112 threads, since work run
-  inline cannot be taken by threads that free up later. Status: **adopted** in spirit (kAdaptive,
-  `ConcurrentTaskSet`).
+  inline cannot be taken by threads that free up later. `ConcurrentTaskSetExecutor` applies the
+  rule as published to a graph's start nodes: a range of them splits off its upper half before
+  each node only while its thread's deque is empty, so runs of expensive start nodes keep dividing
+  while cheap ones stay together. Status: **adopted** in spirit (kAdaptive, `ConcurrentTaskSet`),
+  and as published for `ConcurrentTaskSetExecutor`'s start nodes.
 
 - **Guided self-scheduling.** C. D. Polychronopoulos, D. J. Kuck. *Guided Self-Scheduling: A Practical
   Scheduling Scheme for Parallel Supercomputers.* IEEE Transactions on Computers, 1987.
@@ -93,6 +96,12 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 - **Van der Corput probes.** A low-discrepancy sequence for spreading probes evenly over all slots
   while guaranteeing every slot is eventually probed; kAdaptive's last-resort steals use it.
   Status: **adopted**.
+
+- **Weyl sequence probes with multiply-shift range reduction.** Victims chosen by adding the 32-bit
+  golden ratio to a per-thread state (a Weyl sequence: one add, evenly spread high bits) and mapping
+  it onto the slot count with D. Lemire, *Fast Random Integer Generation in an Interval*, ACM
+  TOMACS 2019 (high half of a 32x32-bit product, no division). Took: `detail/weyl_probe.h`, used by
+  job regions' and the shared TaskSet job's thieves. Status: **adopted**.
 
 - **Heartbeat scheduling.** U. A. Acar, A. Charguéraud, A. Guatto, M. Rainey, F. Sieczkowski.
   *Heartbeat Scheduling: Provable Efficiency for Nested Parallelism.* PLDI 2018; follow-ups TPAL
@@ -134,6 +143,28 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   Status: **adopted**.
 
 - **Competitive spinning (ski rental).** A. R. Karlin, K. Li, M. S. Manasse, S. Owicki. *Empirical Studies of Competitive Spinning for a Shared-Memory Multiprocessor.* SOSP 1991. Took: spin about as long as giving up and coming back would cost; a job region participant waits a learned number of idle rounds before leaving the region, doubled each time it is brought back into the region it left. Status: **adopted** (job regions).
+
+## Pipelines
+
+- **Token-carrying pipelines (TBB `parallel_pipeline`).** A thread that takes an item carries it
+  through the following stages while each can take it, so the item's data stays in one cache.
+  Took: the pipeline job's participants carry items the same way, and a serial stage's holder
+  keeps its permit while items wait. Status: **adopted** (`detail/pipeline_job.h`).
+- **PIPER.** I-T. A. Lee, C. E. Leiserson, T. B. Schardl, J. Sukha, Z. Zhang. *On-the-Fly
+  Pipeline Parallelism.* SPAA 2013. Took: the same carrying, in a work-stealing runtime.
+  Status: **adopted** in spirit (pipeline job).
+- **Downstream first.** D. Sanchez, D. Lo, R. M. Yoo, J. Sugerman, C. Kozyrakis. *Dynamic
+  Fine-Grain Scheduling of Pipeline Parallelism.* PACT 2011. Took: idle participants look at later
+  stages before the generator, which bounds the items in flight. Status: **adopted** (pipeline job).
+- **Bounded MPMC ring.** D. Vyukov, the bounded MPMC queue (1024cores.net). Took: a stage's lanes
+  are `MpmcRingBuffer`s, which implement it; full lanes push back on the stage before.
+  Status: **adopted** (pipeline job lanes).
+- **Competitive spinning (ski rental) for a serial stage's permit.** See Karlin et al. under Wakes.
+  Tried 2026-11-16: spin for as long as giving the permit up was measured to cost (the next
+  stage's pickup wait plus a locality penalty), learned per call and then per call site and
+  thread-count bucket. It learned spins of about 2.5 us and lost 17-41% on `mixed_workload`'s
+  frames to a fixed 100 us spin, which also stops the permit from changing hands. Status: **tried
+  / rejected** (fixed spin kept).
 
 ## Fork-join completion
 

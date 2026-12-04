@@ -5,16 +5,111 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <dispenso/cpu_set.h>
+#include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/quanta.h>
 #include <dispenso/detail/timestamp.h>
+#include <dispenso/detail/ws_job.h>
 #include <dispenso/thread_pool.h>
 
 #include <chrono>
+#include <memory>
 #include <new>
+#include <vector>
+
+#if defined(__linux__)
+#include <sched.h>
+#include <unistd.h>
+#endif // __linux__
 
 #if defined DISPENSO_DEBUG
 #include <iostream>
 #endif // DISPENSO_DEBUG
+
+// Pool threads are bound to the NUMA nodes the process may run on, each thread to the CPUs of one
+// node (free to move within it). A pool of up to 8 threads stays on its creator's node, beside the
+// thread that feeds it and the data that thread touched (spread over both sockets of a two-socket
+// Xeon, such pools ran queue-fed work 1.4-2x slower); a larger one spreads over the nodes, which
+// gives memory-bound loops over data the pool touches the bandwidth of every node (13-37% faster at
+// 32-64 threads than filling one node first). Left alone, Linux starts new threads near their
+// creator and moves the excess to other nodes only over most of a second; until then threads pile
+// up on shared CPUs, and a job's caller waits up to a scheduler tick for a participant that is
+// runnable but not running. Define DISPENSO_POOL_NUMA_SPREAD=0 to leave placement to the OS.
+#if !defined(DISPENSO_POOL_NUMA_SPREAD)
+#define DISPENSO_POOL_NUMA_SPREAD 1
+#endif // DISPENSO_POOL_NUMA_SPREAD
+
+namespace {
+using NodeSets = std::vector<dispenso::CpuSet>;
+
+// The CPUs of each NUMA node the process may run on (its affinity mask, so taskset and cgroup
+// limits hold), one set per node that has any, the creating thread's node first. Empty when that is
+// one node or fewer, or where binding is not supported, so threads stay where the OS puts them. The
+// mask is the process's, not the creating thread's, so a pool created from another pool's (bound)
+// thread can still use every node.
+std::shared_ptr<const NodeSets> processNodeSets() {
+  auto sets = std::make_shared<NodeSets>();
+#if DISPENSO_POOL_NUMA_SPREAD && defined(__linux__)
+  const int32_t nodes = dispenso::CpuSet::totalNumaNodes();
+  if (nodes < 2) {
+    return sets;
+  }
+  cpu_set_t allowed;
+  CPU_ZERO(&allowed);
+  if (sched_getaffinity(getpid(), sizeof(allowed), &allowed) != 0) {
+    return sets;
+  }
+  const int32_t home = dispenso::CpuSet::currentNumaNode();
+  for (int32_t i = 0; i < nodes; ++i) {
+    // The creator's node first, then the others in order.
+    const int32_t node = home >= 0 && home < nodes ? (home + i) % nodes : i;
+    const dispenso::CpuSet& nodeSet = dispenso::CpuSet::node(node);
+    dispenso::CpuSet set;
+    for (int32_t c = 0; c < CPU_SETSIZE; ++c) {
+      if (CPU_ISSET(c, &allowed) && nodeSet.contains(c)) {
+        set.add(c);
+      }
+    }
+    if (set.count() > 0) {
+      sets->push_back(set);
+    }
+  }
+  if (sets->size() < 2) {
+    sets->clear();
+  }
+#endif // DISPENSO_POOL_NUMA_SPREAD && __linux__
+  return sets;
+}
+
+// Pools of at most this many threads stay on their creator's node when it has room for them and
+// the creator; larger pools spread over the nodes.
+constexpr size_t kCompactPoolThreads = 8;
+
+// Binds pool thread `ring` of `n` to its node. A small pool (see kCompactPoolThreads) takes the
+// creator's node; a larger one spreads in contiguous blocks of threads sized by each node's CPUs,
+// so a wake group (consecutive threads) shares a node.
+void bindToNode(const NodeSets& sets, size_t ring, size_t n) {
+  if (sets.empty() || n == 0) {
+    return;
+  }
+  if (n <= kCompactPoolThreads && n < static_cast<size_t>(sets.front().count())) {
+    sets.front().bindCurrentThread();
+    return;
+  }
+  size_t total = 0;
+  for (const auto& set : sets) {
+    total += static_cast<size_t>(set.count());
+  }
+  size_t cumulative = 0;
+  for (const auto& set : sets) {
+    cumulative += static_cast<size_t>(set.count());
+    if (ring < n * cumulative / total || &set == &sets.back()) {
+      set.bindCurrentThread();
+      return;
+    }
+  }
+}
+} // namespace
 
 namespace dispenso {
 
@@ -142,6 +237,9 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       fj_(new(fjPages_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
+  // The machine's topology, read once per process (from sysfs on Linux, thousands of reads on a
+  // large machine): here rather than in the first job that needs it.
+  (void)detail::adaptTopology();
 #if defined DISPENSO_DEBUG
   assert(poolLoadMultiplier > 0);
 #endif // DISPENSO_DEBUG
@@ -160,17 +258,22 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
   // All threads start as "not working" — they haven't entered their work loops yet.
   numNotWorking_.store(static_cast<int32_t>(adjustedN), std::memory_order_relaxed);
 
+  const std::shared_ptr<const NodeSets> nodeSets = processNodeSets();
   for (size_t i = 0; i < adjustedN; ++i) {
     threads_.emplace_back();
     int32_t ringIdx = static_cast<int32_t>(i);
     if (enableEpochWaiter_) {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopWake(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopWake(back, ringIdx);
+          }));
     } else {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopPoll(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopPoll(back, ringIdx);
+          }));
     }
   }
 }
@@ -322,6 +425,16 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
       workRemaining_.fetch_sub(localWorkDone, std::memory_order_relaxed);
       failCount = 0;
       continue;
+    }
+
+    // Steal from the task sets' shared job while its hint says it may
+    // hold work; clear the hint when a round of probes finds none.
+    if (detail::WsJob* sws = sharedWs_.load(std::memory_order_acquire)) {
+      if (detail::wsIdleShared(*this, sws, /*atTopLevel=*/true)) {
+        markWorkDone(isWorking);
+        failCount = 0;
+        continue;
+      }
     }
 
     ++failCount;
@@ -484,6 +597,12 @@ struct ThreadPool::ForkJoinPolicy {
       if (pool.workRemaining_.load(std::memory_order_relaxed) > 0 &&
           (pool.tryExecuteNext() || pool.tryExecuteNextFromRings(startRing))) {
         return;
+      }
+      // Task sets' work on the shared job's deques.
+      if (detail::WsJob* sws = pool.sharedWs_.load(std::memory_order_acquire)) {
+        if (detail::wsIdleShared(pool, sws)) {
+          return;
+        }
       }
       // Take unclaimed slots of other open shared jobs: a nested job our own job's slots wait on
       // may have no free pool thread to run it otherwise.
@@ -713,8 +832,18 @@ bool ThreadPool::tryForkJoin(
   // host wakes its target group as it joins, so the futex wakes happen in parallel instead of
   // one after another here. A host that is busy elsewhere delays its target group, and the
   // slots of threads that stay parked are taken by the other participants.
+  //
+  // A job in another slot opens while slot 0's job runs (a loop started from a task, a graph
+  // node or a region task), so its hosts are likely busy in other jobs and the cascade would
+  // stall: five tasks each running a 10M-element parallel_for at once used 16-19 of 112 threads
+  // when the pool was cold. Such a job wakes every group itself; it is large enough to be
+  // worth a few futex wakes on the opening thread.
   int32_t lastGroup = (wakeCount - 1) / ws->groupSize();
-  if (cascade) {
+  if (cascade && slotIndex > 0) {
+    for (int32_t g = 0; g <= lastGroup; ++g) {
+      ws->waiterFor(g * ws->groupSize()).bumpAndWakeAll();
+    }
+  } else if (cascade) {
     for (int32_t g = 1; g <= lastGroup; ++g) {
       ws->waiterFor(g * ws->groupSize()).bump();
     }
@@ -805,6 +934,14 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     }
   }
 
+  // Run what the stopped threads' deques still hold (a set handed to a
+  // thread outside the pool for its wait, say), and retire the task sets' shared job rather than
+  // free it, since a wait in flight may hold it; the next push makes one for the new size.
+  if (detail::WsJob* job = sharedWs_.exchange(nullptr, std::memory_order_acq_rel)) {
+    detail::wsMopUp(job);
+    retiredWs_.push_back(job);
+  }
+
   // Rebuild infrastructure for new size — no lock needed.
   // Pool threads are stopped. External schedule() calls use atomic loads
   // and ConcurrentObjectArena (stable pointers) — safe to race.
@@ -832,17 +969,22 @@ void ThreadPool::resizeLocked(ssize_t sn) {
 
   // Start new threads (after counter setup so a thread that immediately finds
   // work can safely decrement numNotWorking_ without being overwritten).
+  const std::shared_ptr<const NodeSets> nodeSets = processNodeSets();
   for (size_t i = 0; i < n; ++i) {
     threads_.emplace_back();
     int32_t ringIdx = static_cast<int32_t>(i);
     if (enableEpochWaiter_.load(std::memory_order_acquire)) {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopWake(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopWake(back, ringIdx);
+          }));
     } else {
-      threads_.back().setThread(std::thread([this, &back = threads_.back(), ringIdx]() {
-        threadLoopPoll(back, ringIdx);
-      }));
+      threads_.back().setThread(
+          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
+            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+            threadLoopPoll(back, ringIdx);
+          }));
     }
   }
 
@@ -852,6 +994,19 @@ void ThreadPool::resizeLocked(ssize_t sn) {
     while (tryExecuteNext()) {
     }
   }
+}
+
+detail::WsJob* ThreadPool::makeSharedWsJob() {
+  detail::WsJob* job = sharedWs_.load(std::memory_order_acquire);
+  if (job == nullptr) {
+    detail::WsJob* made = detail::WsJob::create(static_cast<size_t>(numThreads()));
+    if (sharedWs_.compare_exchange_strong(job, made, std::memory_order_acq_rel)) {
+      job = made;
+    } else {
+      detail::WsJob::destroy(made);
+    }
+  }
+  return job;
 }
 
 ThreadPool::~ThreadPool() {
@@ -888,6 +1043,18 @@ ThreadPool::~ThreadPool() {
 
   // Drain central queue
   while (tryExecuteNext()) {
+  }
+
+  // Task sets must not outlive their pool, and each waits for its tasks before it goes, so the
+  // shared job's deques are empty here; tasks left in them belong to a set still alive, which is
+  // undefined behavior (they would never run).
+  if (detail::WsJob* job = sharedWs_.load(std::memory_order_acquire)) {
+    assert(!job->anyWork() && "a TaskSet outlived its ThreadPool");
+    detail::WsJob::destroy(job);
+  }
+  for (detail::WsJob* job : retiredWs_) {
+    assert(!job->anyWork() && "a TaskSet outlived its ThreadPool");
+    detail::WsJob::destroy(job);
   }
 
   // Drain all rings in the arena (including shadow entries)
