@@ -145,24 +145,33 @@ struct InterceptionInvoker {
 };
 
 // Waits for a when_any winner. The inputs' .then callbacks race to claim the winner and signal
-// done; get() on the result waits for that rather than for any one input, so it returns as soon as
-// the first input finishes. If no input has started after a short grace (every pool thread is busy,
-// perhaps waiting like us), it runs an unstarted input itself so the wait cannot strand. A started
-// input need not finish while we wait if the waiting thread is the one running it, as in
+// the event; get() on the result waits for that rather than for any one input, so it returns as
+// soon as the first input finishes. If no input has started after a short grace (every pool thread
+// is busy, perhaps waiting like us), it runs an unstarted input itself so the wait cannot strand. A
+// started input need not finish while we wait if the waiting thread is the one running it, as in
 // when_any(A, B) waited on inside A, and an unstarted one may be queued behind the waiting thread,
 // as on a one-thread pool whose thread waits: a waiter on a pool thread, or running a future, gives
 // started inputs a longer grace, then does the same. Otherwise (a thread outside every pool) it
 // waits for a started input without a limit (a timed wait costs about 20 us more per call on
 // macOS). Once every input has started it always waits without a limit.
+//
+// One word holds the outcome: the event's status is kNoWinner until the winning input's index is
+// stored in it. The claiming callback holds the shared state, so the event outlives its wake.
 struct WhenAnyWaiter {
-  std::atomic<size_t> winner{SIZE_MAX};
-  CompletionEventImpl done{0};
+  static constexpr int kNoWinner = -1;
+  CompletionEventImpl winner{kNoWinner};
+
+  // when_any's inputs are indexed by int; more than INT_MAX inputs is not supported.
+  static bool fits(size_t numInputs) {
+    return numInputs <= static_cast<size_t>(std::numeric_limits<int>::max());
+  }
 
   // Returns true if idx is the winner.
   bool claim(size_t idx) {
-    size_t expected = SIZE_MAX;
-    if (winner.compare_exchange_strong(expected, idx, std::memory_order_acq_rel)) {
-      done.notify(1);
+    int expected = kNoWinner;
+    if (winner.intrusiveStatus().compare_exchange_strong(
+            expected, static_cast<int>(idx), std::memory_order_acq_rel)) {
+      winner.tryNotify();
       return true;
     }
     return false;
@@ -174,9 +183,9 @@ struct WhenAnyWaiter {
     constexpr std::chrono::microseconds kGrace{50};
     constexpr std::chrono::milliseconds kStartedGrace{1};
     while (true) {
-      size_t w = winner.load(std::memory_order_acquire);
-      if (w != SIZE_MAX) {
-        return w;
+      const int w = winner.intrusiveStatus().load(std::memory_order_acquire);
+      if (w != kNoWinner) {
+        return static_cast<size_t>(w);
       }
       if (anyStarted()) {
         // A started input will finish and claim (if nothing beats it), unless this thread is the
@@ -185,17 +194,18 @@ struct WhenAnyWaiter {
         // pool thread may also hold up an unstarted input queued on its pool.
         const PerThreadInfo& self = PerPoolPerThreadInfo::current();
         if (self.pool == nullptr && self.runningFutures <= 1) {
-          done.wait(1);
+          winner.waitUntilChanged(kNoWinner);
           continue;
         }
-        if (done.waitFor(1, kStartedGrace)) {
+        if (waitForWinner(kStartedGrace)) {
           continue;
         }
       } else {
         auto deadline = std::chrono::steady_clock::now() + kGrace;
         bool started = false;
         while (std::chrono::steady_clock::now() < deadline) {
-          if (winner.load(std::memory_order_acquire) != SIZE_MAX || anyStarted()) {
+          if (winner.intrusiveStatus().load(std::memory_order_acquire) != kNoWinner ||
+              anyStarted()) {
             started = true;
             break;
           }
@@ -207,7 +217,22 @@ struct WhenAnyWaiter {
       }
       if (!runOneUnstarted()) {
         // Every input has started: one of them will claim.
-        done.wait(1);
+        winner.waitUntilChanged(kNoWinner);
+      }
+    }
+  }
+
+ private:
+  // Waits up to grace for a winner, through spurious wakes; returns whether there is one.
+  bool waitForWinner(std::chrono::microseconds grace) {
+    const auto deadline = std::chrono::steady_clock::now() + grace;
+    while (true) {
+      const auto left = deadline - std::chrono::steady_clock::now();
+      if (left <= decltype(left)::zero()) {
+        return winner.intrusiveStatus().load(std::memory_order_acquire) != kNoWinner;
+      }
+      if (winner.waitForChange(kNoWinner, left)) {
+        return true;
       }
     }
   }
@@ -220,7 +245,9 @@ struct WhenAnySharedVec {
   OnceFunction f;
 
   template <typename InputIt>
-  WhenAnySharedVec(InputIt first, InputIt last) : vec(first, last) {}
+  WhenAnySharedVec(InputIt first, InputIt last) : vec(first, last) {
+    assert(WhenAnyWaiter::fits(vec.size()));
+  }
 };
 
 template <typename Tuple>

@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <cassert>
 #include <functional>
+#include <limits>
 #include <vector>
 
 #include <dispenso/detail/future_impl.h>
