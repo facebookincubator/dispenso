@@ -400,7 +400,7 @@ jobs:
     timeout-minutes: 45
     env:
       ANDROID_TESTS: >-
-        cpu_set_test small_buffer_allocator_test once_function_test thread_pool_test
+        cpu_set_test small_buffer_allocator_test once_function_test thread_pool_test nested_help_test
         task_set_test chunked_for_test chunked_for_small_range_test chunked_for_granularity_test
         chunked_for_nested_test future_test
     steps:

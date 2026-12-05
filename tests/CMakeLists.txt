@@ -104,6 +104,11 @@ endforeach()
 package_add_test(job_order_strict_test flaky ${CMAKE_CURRENT_SOURCE_DIR}/job_order_test.cpp)
 target_compile_definitions(job_order_strict_test PRIVATE DISPENSO_JOB_ORDER_STRICT)
 
+# nested_help_test checks that a waiting caller runs a nested job's free slot; this copy also
+# checks that it ran it alongside the pool thread's slot, which macOS CI runners do not.
+package_add_test(nested_help_strict_test flaky ${CMAKE_CURRENT_SOURCE_DIR}/nested_help_test.cpp)
+target_compile_definitions(nested_help_strict_test PRIVATE DISPENSO_NESTED_HELP_STRICT)
+
 if(DISPENSO_BUILD_FAST_MATH)
   add_subdirectory(fast_math)
 endif()
