@@ -163,7 +163,11 @@ endif()
 ## Install library ##
 
 set_target_properties(dispenso
-    PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
+    # The ABI may change in a minor release (public types' layouts, inline code in the headers), so
+    # the shared library's soname carries the minor version too: libdispenso.so.1.7, not .so.1. A
+    # binary built against another minor release then fails to load instead of misbehaving.
+    PROPERTIES VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
 
 install(TARGETS dispenso
   EXPORT ${PROJECT_NAME}_Exports
