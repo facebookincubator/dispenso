@@ -75,8 +75,7 @@ constexpr double kAdaptQuantumNs = 5000.0;
 constexpr float kAdaptStealQuanta = 2.0f;
 // Van der Corput probes over all slots, after the local victims.
 constexpr int kAdaptProbes = 4;
-// Slots registered per L2 group (enough for the SMT siblings of a core, or a small L2 cluster).
-struct alignas(kCacheLineSize) AdaptStripe {
+struct DISPENSO_CACHELINE_ALIGNED AdaptStripe {
   // Unclaimed units: begin in the low 32 bits, end in the high 32.
   std::atomic<uint64_t> range;
   // The runner's moving estimate of ticks per unit; 0 until its first claim. Thieves read it to
@@ -105,6 +104,8 @@ struct AdaptJob {
   IntegerT end;
   // Iterations per unit.
   Wide unit;
+  // Units in the loop (the last may be short); fewer than 2^32 - 1.
+  uint32_t numUnits;
   uint32_t numSlots;
   // Units per claim before the stripe has a rate.
   uint32_t firstGrain;
@@ -138,9 +139,18 @@ struct AdaptJob {
                                      .count());
   }
 
+  // The first iteration of unit u, or end for u == numUnits. Unit numUnits starts past a short last
+  // unit, so start + numUnits * unit can pass the type's maximum when the range ends near it (and
+  // wrap, or overflow a signed type): end is returned without computing it. Below numUnits the
+  // offset is less than the range's size, added in 64-bit unsigned arithmetic so that a signed
+  // range wider than its type's positive half cannot overflow either.
   IntegerT index(uint32_t u) const {
-    Wide i = static_cast<Wide>(start) + static_cast<Wide>(u) * unit;
-    return i < static_cast<Wide>(end) ? static_cast<IntegerT>(i) : end;
+    if (u >= numUnits) {
+      return end;
+    }
+    const uint64_t offset = static_cast<uint64_t>(u) * static_cast<uint64_t>(unit);
+    return static_cast<IntegerT>(
+        static_cast<Wide>(static_cast<uint64_t>(static_cast<Wide>(start)) + offset));
   }
 
   template <typename UserState>
@@ -296,7 +306,7 @@ struct AdaptDesc : JobDescriptor {
 
 // Runs a blocking kAdaptive loop over [start, end) (a whole number of granularity-sized runs) as
 // a fork-join job of numSlots slots, using states[0, numSlots). Returns false without running
-// anything when the loop does not fit (2^32 - 1 units or more) or the pool's job slot is busy;
+// anything when the loop does not fit (2^32 - 1 units or more) or the pool's job entry is busy;
 // the caller then dispatches another way.
 template <
     bool kCopyBody = false,
@@ -322,7 +332,9 @@ bool parallel_for_adaptForkJoin(
   const uint64_t unit = unitOverride != 0 ? static_cast<uint64_t>(unitOverride)
                                           : static_cast<uint64_t>(granularity) *
           ((std::max<uint64_t>(1, minItemsPerChunk) + granularity - 1) / granularity);
-  const uint64_t size = static_cast<uint64_t>(static_cast<Wide>(end) - static_cast<Wide>(start));
+  // Unsigned: a signed range wider than the type's positive half would overflow Wide.
+  const uint64_t size = static_cast<uint64_t>(static_cast<Wide>(end)) -
+      static_cast<uint64_t>(static_cast<Wide>(start));
   const uint64_t items = size / unit + (size % unit != 0);
   if (!ForkJoinAccess::isTaskSet<TaskSetT>() || items == 0 || items >= 0xffffffffu ||
       numSlots < 2) {
@@ -376,6 +388,7 @@ bool parallel_for_adaptForkJoin(
       start,
       end,
       static_cast<Wide>(unit),
+      static_cast<uint32_t>(items),
       numSlots,
       std::max<uint32_t>(1, static_cast<uint32_t>(chunkSize / unit / 4)),
       static_cast<float>(kAdaptQuantumNs * (ticksPerNs > 0.0 ? ticksPerNs : 1.0)),

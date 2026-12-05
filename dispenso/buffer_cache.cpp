@@ -41,7 +41,9 @@ namespace detail {
 
 namespace {
 
-constexpr size_t kPage = 4096;
+// Cached buffers' sizes are rounded up to a multiple of this, so requests of nearly equal size
+// match exactly. A size quantum, not a page: the buffers come from malloc, not page-aligned.
+constexpr size_t kSizeQuantum = 4096;
 // Buffers below this go to malloc and back (malloc keeps them in its heap anyway).
 constexpr size_t kBufferCacheMin = 64 * 1024;
 // A node's budget: its share of the memory available to the process, / 1024, within these bounds.
@@ -258,14 +260,13 @@ void* bufferAlloc(size_t bytes, size_t alignment) {
   alignment = std::max(alignment, size_t{16});
   // Reserve space for the header and the worst-case padding for the requested alignment.
   const size_t overhead = sizeof(Header) + (alignment - 1);
-  if (bytes > ~size_t{0} - overhead - kPage) {
+  if (bytes > ~size_t{0} - overhead - kSizeQuantum) {
     outOfMemory();
   }
   size_t total = bytes + overhead;
   const bool large = total >= kBufferCacheMin && cacheOn();
   if (large) {
-    // Whole pages, so equal requests match exactly.
-    total = (total + kPage - 1) / kPage * kPage;
+    total = (total + kSizeQuantum - 1) / kSizeQuantum * kSizeQuantum;
   }
   const size_t node = large ? myNode() : 0;
   void* raw = (large && total <= maxCachedBuffer()) ? take(node, total) : nullptr;

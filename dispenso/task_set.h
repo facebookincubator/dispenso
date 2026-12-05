@@ -751,11 +751,13 @@ class ConcurrentTaskSet : public TaskSetBase {
   ssize_t outstandingAll() const {
     // A queued task can publish the first deque and then finish. If we count its
     // completion, the following pointer load must see the work-stealing job it published.
-    const ssize_t done = counters_->completed.load(std::memory_order_acquire);
+    // (The set's counts wrap; see detail::TaskSetCounters. The deques' are 64-bit and do not.)
+    const detail::TaskCount done = counters_->completed.load(std::memory_order_acquire);
     detail::WsJob* ws = ws_.load(std::memory_order_acquire);
     const int64_t wsDone = ws != nullptr ? ws->sumFinished() : 0;
-    const ssize_t pushed = counters_->pushed.load(std::memory_order_acquire);
-    return pushed - done + (ws != nullptr ? static_cast<ssize_t>(ws->sumPushed() - wsDone) : 0);
+    const detail::TaskCount pushed = counters_->pushed.load(std::memory_order_acquire);
+    return detail::countDifference(pushed, done) +
+        (ws != nullptr ? static_cast<ssize_t>(ws->sumPushed() - wsDone) : 0);
   }
 
   // Runs what this thread pushed to the set's deque, newest first. Inline, so the per-task indirect

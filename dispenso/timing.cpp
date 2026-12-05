@@ -9,6 +9,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <thread>
 
 #include <dispenso/detail/timestamp.h>
 
@@ -60,16 +62,40 @@ static bool snapFreq(double& firstApprox) {
 
 static double fallbackTicksPerSecond() {
   using namespace std::chrono_literals;
-  constexpr double kChronoOverheadBias = 250e-9;
+  using Clock = std::chrono::steady_clock;
 
-  auto baseStart = std::chrono::high_resolution_clock::now();
-  auto start = detail::timestamp();
-  std::this_thread::sleep_for(50ms);
-  auto end = detail::timestamp();
-  auto baseEnd = std::chrono::high_resolution_clock::now();
+  // A counter reading and the clock time it was taken at: the middle of the tightest of a few
+  // clock-counter-clock brackets, so a preemption inside one bracket does not skew the pair.
+  struct Pair {
+    double seconds;
+    uint64_t ticks;
+  };
+  auto pair = []() {
+    Pair best{0.0, 0};
+    double bestWidth = 1e9;
+    for (int i = 0; i < 5; ++i) {
+      auto before = Clock::now();
+      uint64_t ticks = detail::timestamp();
+      auto after = Clock::now();
+      double b = std::chrono::duration<double>(before.time_since_epoch()).count();
+      double a = std::chrono::duration<double>(after.time_since_epoch()).count();
+      if (a - b < bestWidth) {
+        bestWidth = a - b;
+        best = {0.5 * (a + b), ticks};
+      }
+    }
+    return best;
+  };
 
-  auto base = std::chrono::duration<double>(baseEnd - baseStart).count() - kChronoOverheadBias;
-  double firstApprox = (static_cast<double>(end - start)) / base;
+  // Every process that uses the timer pays for this wait at startup (getTime() is initialized
+  // before main), so it is short: with brackets tens of nanoseconds wide, 5 ms gives the rate to a
+  // few parts in 10^5, and the snapping below rounds it to the nominal frequency. (50 ms used to
+  // make every process 50 ms slower to start.)
+  Pair start = pair();
+  std::this_thread::sleep_for(5ms);
+  Pair end = pair();
+
+  double firstApprox = static_cast<double>(end.ticks - start.ticks) / (end.seconds - start.seconds);
 
   // Try to refine the approximation.  In some circumstances we can "snap" the frequency to a very
   // good guess that is off by less than one part in thousands.  Accuracy should already be quite

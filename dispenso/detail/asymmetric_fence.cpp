@@ -129,7 +129,7 @@ void processWideFence() {
 // above what it read: such a fence began after the read, so after the caller's operations. A new
 // fence starts only when none is in flight (the kernel would serialize them anyway), so everyone
 // who arrives during one fence shares the next: a caller waits for at most about two fences.
-struct alignas(kDestructiveInterferenceSize) FenceTickets {
+struct DISPENSO_INTERFERENCE_ALIGNED FenceTickets {
   std::atomic<uint64_t> started{0};
   std::atomic<uint64_t> finished{0};
 };

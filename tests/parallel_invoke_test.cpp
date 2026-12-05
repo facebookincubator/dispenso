@@ -236,9 +236,10 @@ namespace {
 // that leaked into that call's job would still be queued when body returns.
 template <typename F>
 void inBusyOuterCall(F&& body) {
-  dispenso::ThreadPool outer(1);
+  // The flags outlive the pool: its destructor joins the thread still reading release.
   std::atomic<bool> ready(false);
   std::atomic<bool> release(false);
+  dispenso::ThreadPool outer(1);
   struct Release {
     std::atomic<bool>& flag;
     ~Release() {
@@ -259,13 +260,13 @@ void inBusyOuterCall(F&& body) {
   dispenso::parallel_invoke(outer, []() {}, [&]() { body(); });
 }
 
-// Holds every fork-join job slot of pool (a call on it then has to run serially) until released.
+// Holds every fork-join job entry of pool (a call on it then has to run serially) until released.
 class SlotHolders {
  public:
   explicit SlotHolders(dispenso::ThreadPool& pool) {
     for (size_t i = 0; i < kHolders; ++i) {
       threads_.emplace_back([this, &pool]() {
-        // The region keeps its job slot while its inline (last) functor runs.
+        // The region keeps its job entry while its inline (last) functor runs.
         dispenso::parallel_invoke(
             pool,
             []() {},
@@ -287,7 +288,7 @@ class SlotHolders {
   }
 
  private:
-  // At least as many as a pool has job slots (8 today); more only queue on the pool.
+  // At least as many as a pool has job entries (8 today); more only queue on the pool.
   static constexpr size_t kHolders = 8;
   void hold() {
     while (!release_.load(std::memory_order_acquire)) {
@@ -313,8 +314,8 @@ TEST(ParallelInvokeWaitTest, NestedCallOnZeroThreadPoolWaitsForItsFunctors) {
   EXPECT_TRUE(sawRan);
 }
 
-// The same when the nested call's pool has no free job slot.
-TEST(ParallelInvokeWaitTest, NestedCallWithoutFreeJobSlotWaitsForItsFunctors) {
+// The same when the nested call's pool has no free job entry.
+TEST(ParallelInvokeWaitTest, NestedCallWithoutFreeJobEntryWaitsForItsFunctors) {
   dispenso::ThreadPool busy(1);
   SlotHolders holders(busy);
   std::atomic<bool> ran(false);

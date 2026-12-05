@@ -3,6 +3,9 @@
 This guide covers building dispenso benchmarks and generating an interactive
 performance dashboard across Linux, Mac, and Windows.
 
+The scripts used here are maintainer tooling and change between releases; see
+[README.md](README.md).
+
 ## Prerequisites
 
 None beyond a C++ toolchain, CMake, and Python 3. The dashboard generator

@@ -17,9 +17,15 @@ namespace detail {
 enum FunctionFlags : uint32_t { kFFlagsNone = 0, kFFlagsDetached = 1 };
 
 struct TimedTaskImpl;
-// The timed task whose callback the calling thread is running, innermost (null outside any). In the
-// library, so that every module sees the same one.
-DISPENSO_DLL_ACCESS TimedTaskImpl*& runningTimedTask();
+// The timed tasks whose callbacks the calling thread is inside, innermost first: a callback can run
+// another task's inline (say through an immediate invoker). Each entry lives on the stack of the
+// invocation it describes.
+struct RunningTimedTask {
+  TimedTaskImpl* task;
+  RunningTimedTask* outer;
+};
+// The innermost (null outside any). In the library, so that every module sees the same one.
+DISPENSO_DLL_ACCESS RunningTimedTask*& runningTimedTasks();
 
 // A timed task's shared state. The callback (func, which holds the user's functor) is touched by
 // the scheduler thread when it fires the task and by every queued invocation while it runs; state
@@ -53,14 +59,13 @@ struct TimedTaskImpl {
           // and marks this thread as inside this task's callback meanwhile (see
           // cancelAndRelease).
           struct Inside {
-            TimedTaskImpl* impl;
-            TimedTaskImpl* saved;
-            explicit Inside(TimedTaskImpl* i) : impl(i), saved(runningTimedTask()) {
-              runningTimedTask() = i;
+            RunningTimedTask entry;
+            explicit Inside(TimedTaskImpl* i) : entry{i, runningTimedTasks()} {
+              runningTimedTasks() = &entry;
             }
             ~Inside() {
-              runningTimedTask() = saved;
-              impl->leave();
+              runningTimedTasks() = entry.outer;
+              entry.task->leave();
             }
           } inside(this);
           if (!f()) {
@@ -122,12 +127,15 @@ struct TimedTaskImpl {
 
   // Cancels the task and returns once its callback has been destroyed: no invocation is inside it
   // and none will start. Waits for an invocation running on another thread. From inside the
-  // task's own callback (a callback replacing or dropping its handle) it only cancels: that
-  // invocation is the one being waited for, and its exit releases the callback.
+  // task's own callback (a callback replacing or dropping its handle), or from a callback that
+  // one of the task's invocations runs inline, it only cancels: that invocation is the one being
+  // waited for, suspended below on this stack, and its exit releases the callback.
   void cancelAndRelease() {
     cancel();
-    if (runningTimedTask() == this) {
-      return;
+    for (const RunningTimedTask* r = runningTimedTasks(); r; r = r->outer) {
+      if (r->task == this) {
+        return;
+      }
     }
     tryRelease();
     while (!(state.load(std::memory_order_acquire) & kReleased)) {

@@ -7,7 +7,19 @@
 
 #include <dispenso/pool_allocator.h>
 
+#include <algorithm>
+#include <cassert>
+
 namespace dispenso {
+
+namespace {
+// Makes room for `extra` more elements, growing geometrically as push_back would.
+void reserveRoom(std::vector<char*>& v, size_t extra) {
+  if (v.capacity() - v.size() < extra) {
+    v.reserve(std::max(v.size() + extra, 2 * v.capacity()));
+  }
+}
+} // namespace
 
 template <bool kThreadSafe>
 PoolAllocatorT<kThreadSafe>::PoolAllocatorT(
@@ -16,10 +28,13 @@ PoolAllocatorT<kThreadSafe>::PoolAllocatorT(
     std::function<void*(size_t)> allocFunc,
     std::function<void(void*)> deallocFunc)
     : chunkSize_(chunkSize),
-      allocSize_(allocSize),
-      chunksPerAlloc_(allocSize / chunkSize),
+      // A slab holds at least one chunk: with allocSize below chunkSize, chunksPerAlloc_ was 0 and
+      // alloc() underflowed counting the chunks it pushes.
+      allocSize_(std::max(allocSize, chunkSize)),
+      chunksPerAlloc_(allocSize_ / chunkSize),
       allocFunc_(std::move(allocFunc)),
       deallocFunc_(std::move(deallocFunc)) {
+  assert(chunkSize > 0 && "PoolAllocator needs a chunk size above 0");
   // Start off with at least enough space to store at least one set of chunks.
   chunks_.reserve(chunksPerAlloc_);
 }
@@ -35,12 +50,28 @@ char* PoolAllocatorT<kThreadSafe>::alloc() {
     if (allocId == 0) {
       if (chunks_.empty()) {
         char* buffer;
-        if (backingAllocs2_.empty()) {
-          buffer = reinterpret_cast<char*>(allocFunc_(allocSize_));
-        } else {
-          buffer = backingAllocs2_.back();
-          backingAllocs2_.pop_back();
+#if defined(__cpp_exceptions)
+        // If something below throws, release the lock before propagating: every later alloc() and
+        // dealloc() would otherwise spin for ever. Room is reserved before the slab is taken, so
+        // once it is, recording it and its chunks cannot throw and the slab cannot leak.
+        try {
+#endif // __cpp_exceptions
+          reserveRoom(backingAllocs_, 1);
+          reserveRoom(chunks_, chunksPerAlloc_ - 1);
+          if (backingAllocs2_.empty()) {
+            buffer = reinterpret_cast<char*>(allocFunc_(allocSize_));
+          } else {
+            buffer = backingAllocs2_.back();
+            backingAllocs2_.pop_back();
+          }
+#if defined(__cpp_exceptions)
+        } catch (...) {
+          if (kThreadSafe) {
+            backingAllocLock_.store(0, std::memory_order_release);
+          }
+          throw;
         }
+#endif // __cpp_exceptions
         backingAllocs_.push_back(buffer);
         // Push n-1 values into the chunks_ buffer, and then return the nth.
         for (size_t i = 0; i < chunksPerAlloc_ - 1; ++i) {
@@ -79,12 +110,24 @@ void PoolAllocatorT<kThreadSafe>::dealloc(char* ptr) {
       allocId = backingAllocLock_.fetch_or(1, std::memory_order_acquire);
     }
     if (allocId == 0) {
-      chunks_.push_back(ptr);
+#if defined(__cpp_exceptions)
+      try {
+#endif // __cpp_exceptions
+        chunks_.push_back(ptr);
+#if defined(__cpp_exceptions)
+      } catch (...) {
+        if (kThreadSafe) {
+          backingAllocLock_.store(0, std::memory_order_release);
+        }
+        throw;
+      }
+#endif // __cpp_exceptions
       if (kThreadSafe) {
         backingAllocLock_.store(0, std::memory_order_release);
       }
       break;
     }
+    std::this_thread::yield();
   }
 }
 

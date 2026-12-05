@@ -15,6 +15,8 @@ NUMA-aware allocation is tracked with the rest of the NUMA work in
 
 ## Backlog
 
+- **Refresh the system-allocator comparison (2.1, with the container allocator work).** The [investigation](../investigations/smallbufferallocator_vs_system_malloc.md) predates 1.7's inline fast paths (alloc and free are a per-thread table pop or push, with no call into the library), which already did what its tcache TODO proposed. The 1.7 Linux run (112-thread Xeon, glibc, 32768 allocations) has `SmallBufferAllocator` 3.7x faster than `new`/`delete` for small buffers, 15x for medium and 24x for large, and 3.6x for small at 16 threads. Rerun against glibc, jemalloc, tcmalloc and mimalloc on the Xeon and an AMD box, and plan an optimization sprint only if one of them still wins on the sizes `OnceFunction`, graph nodes and futures use. `OnceFunction`'s 56-byte inline storage stays either way: no allocation at all, and the functor shares a line with its operations pointer.
+
 ### Code TODOs
 
 Open `TODO` comments in the source, each named by file and function. See

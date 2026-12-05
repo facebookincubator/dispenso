@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <stdexcept>
 #include <thread>
 
 #include <dispenso/async_request.h>
@@ -63,3 +64,26 @@ TEST(AsyncRequest, AsyncAsExpected) {
 
   EXPECT_EQ(sum, sumExpected);
 }
+
+#if defined(__cpp_exceptions)
+namespace {
+struct MaybeThrows {
+  explicit MaybeThrows(bool doThrow) {
+    if (doThrow) {
+      throw std::runtime_error("construct");
+    }
+  }
+};
+} // namespace
+
+// A throwing update leaves the request standing: the next update fulfils it.
+TEST(AsyncRequest, ThrowingUpdateKeepsRequest) {
+  dispenso::AsyncRequest<MaybeThrows> req;
+  req.requestUpdate();
+  EXPECT_THROW(req.tryEmplaceUpdate(true), std::runtime_error);
+  EXPECT_TRUE(req.updateRequested());
+  EXPECT_FALSE(req.getUpdate());
+  EXPECT_TRUE(req.tryEmplaceUpdate(false));
+  EXPECT_TRUE(req.getUpdate());
+}
+#endif // __cpp_exceptions

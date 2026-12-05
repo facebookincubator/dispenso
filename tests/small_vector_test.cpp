@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -905,3 +906,60 @@ TEST(SmallVector, ResizeFromOwnElementAcrossGrowth) {
   v.resize(v.size() + 4, v.back());
   EXPECT_EQ(v.back(), b);
 }
+
+// Moving a vector moves its elements only where T's move cannot throw; otherwise inline elements
+// are copied (move_if_noexcept), so a throwing move cannot reach a noexcept move and terminate.
+static_assert(std::is_nothrow_move_constructible<SmallVector<int, 4>>::value, "");
+static_assert(std::is_nothrow_move_assignable<SmallVector<int, 4>>::value, "");
+static_assert(!std::is_nothrow_move_constructible<SmallVector<ThrowingCopy, 4>>::value, "");
+static_assert(!std::is_nothrow_move_assignable<SmallVector<ThrowingCopy, 4>>::value, "");
+
+TEST(SmallVector, InlineMoveCopiesWhenMoveMayThrow) {
+  ThrowingCopy::live = 0;
+  ThrowingCopy::copiesBeforeThrow = -1;
+  ThrowingCopy::moves = 0;
+  {
+    SmallVector<ThrowingCopy, 4> v;
+    fillThrowingCopy(v, 3);
+    SmallVector<ThrowingCopy, 4> w(std::move(v));
+    EXPECT_EQ(ThrowingCopy::moves, 0);
+    expectThrowingCopyValues(w, 3);
+    EXPECT_TRUE(v.empty());
+    SmallVector<ThrowingCopy, 4> x;
+    fillThrowingCopy(x, 1);
+    x = std::move(w);
+    EXPECT_EQ(ThrowingCopy::moves, 0);
+    expectThrowingCopyValues(x, 3);
+    EXPECT_TRUE(w.empty());
+    EXPECT_EQ(ThrowingCopy::live, 3);
+  }
+  EXPECT_EQ(ThrowingCopy::live, 0);
+}
+
+#if defined(__cpp_exceptions)
+// If transferring an inline element throws during a move, the exception propagates (no
+// std::terminate), the source keeps its elements, and nothing leaks.
+TEST(SmallVector, InlineMoveThrowLeavesSourceIntact) {
+  ThrowingCopy::live = 0;
+  ThrowingCopy::moves = 0;
+  {
+    SmallVector<ThrowingCopy, 4> v;
+    fillThrowingCopy(v, 3);
+    ThrowingCopy::copiesBeforeThrow = 1;
+    auto moveConstruct = [&v]() { SmallVector<ThrowingCopy, 4> w(std::move(v)); };
+    EXPECT_THROW(moveConstruct(), std::runtime_error);
+    expectThrowingCopyValues(v, 3);
+    EXPECT_EQ(ThrowingCopy::live, 3);
+
+    SmallVector<ThrowingCopy, 4> x;
+    fillThrowingCopy(x, 2);
+    ThrowingCopy::copiesBeforeThrow = 2;
+    EXPECT_THROW(x = std::move(v), std::runtime_error);
+    EXPECT_TRUE(x.empty());
+    expectThrowingCopyValues(v, 3);
+    EXPECT_EQ(ThrowingCopy::live, 3);
+    ThrowingCopy::copiesBeforeThrow = -1;
+  }
+  EXPECT_EQ(ThrowingCopy::live, 0);
+}
+#endif // __cpp_exceptions

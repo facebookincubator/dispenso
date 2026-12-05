@@ -60,11 +60,12 @@ constexpr std::launch kNotDeferred = static_cast<std::launch>(0);
  * with the same backing state.
  *
  * Because Future is designed to work well with the dispenso TaskSet and ThreadPool,
- *<code>get</code> and <code>wait</code> run the Future's functor on the calling thread if no thread
- *has started it yet.  This prevents deadlock due to thread pool resource starvation, similar to how
- *TaskSets avoid that flavor of deadlock.  It is important to note that deadlock is still possible
- *due to traditional cyclic dependency, e.g. Future A and Future B which wait on each other.  Just
- *as with a cyclic mutex locking requirement, cyclic Future waits are considered programmer error.
+ * <code>get</code> and <code>wait</code> run the Future's functor on the calling thread if no
+ * thread has started it yet.  This prevents deadlock due to thread pool resource starvation,
+ * similar to how TaskSets avoid that flavor of deadlock.  It is important to note that deadlock is
+ * still possible due to traditional cyclic dependency, e.g. Future A and Future B which wait on
+ * each other.  Just as with a cyclic mutex locking requirement, cyclic Future waits are considered
+ * programmer error.
  * See @ref blocking_and_deadlock "Blocking, Waiting, and Deadlock".
  **/
 template <typename Result>

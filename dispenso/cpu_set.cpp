@@ -64,7 +64,14 @@ constexpr unsigned kRseqNodeIdEnd = 24;
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <sys/sysctl.h>
-#endif
+#if !defined(__clang__)
+// pthread_cpu_number_np exists from macOS 11 / iOS 14.2. Clang checks that at run time with
+// __builtin_available; GCC has no such check, so it imports the function weakly instead: on an
+// older system the address is null rather than the program failing to load (a GCC build whose
+// deployment target is below macOS 11, e.g. for Intel Macs on 10.15).
+extern "C" int pthread_cpu_number_np(size_t* cpu_number_out) __attribute__((weak_import));
+#endif // !__clang__
+#endif // __APPLE__
 
 #include <algorithm>
 #include <cassert>
@@ -1112,16 +1119,7 @@ bool CpuSet::contains(int32_t hardwareThread) const {
 int32_t CpuSet::count() const {
   int32_t n = 0;
   for (int32_t i = 0; i < kNumWords; ++i) {
-    // Portable popcount: __builtin_popcountll on GCC/Clang, loop fallback otherwise
-#if defined(__GNUC__) || defined(__clang__)
-    n += __builtin_popcountll(words_[i]);
-#else
-    uint64_t w = words_[i];
-    while (w) {
-      ++n;
-      w &= w - 1;
-    }
-#endif
+    n += detail::countSetBits(words_[i]);
   }
   return n;
 }
@@ -1137,7 +1135,8 @@ int32_t CpuSet::currentHardwareThread() {
 #if defined(__clang__)
   if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
 #else
-  { // GCC has no __builtin_available; it targets the SDK's (macOS 11+) deployment target.
+  // GCC: weakly imported (see the declaration above), so null where the system lacks it.
+  if (&pthread_cpu_number_np != nullptr) {
 #endif
     size_t cpu = 0;
     if (pthread_cpu_number_np(&cpu) == 0) {

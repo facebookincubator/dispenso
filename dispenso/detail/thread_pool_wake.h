@@ -79,7 +79,12 @@ constexpr int32_t kDefaultWakeBranchFactor = 8;
 constexpr int32_t kDefaultWakeBranchFactor = 4;
 #endif
 
-// Maximum number of threads that share a single wake group (one futex address).
+// Maximum number of threads that share a single wake group (one futex address). Set by the layout
+// of GroupWakeState's one 64-bit word, not by any machine: one sleep-mask bit per thread in the
+// low 56 bits (7 whole bytes), and the top byte for the pending-wake count, which never exceeds the
+// number of sleepers and so fits in 8 bits. The default group size is 8 (kGroupSize); a group of
+// up to 56 is for tuning sweeps (DISPENSO_TUNE_WAKE_GROUP_SIZE, see
+// docs/development/architecture/wake_tuning.md).
 static constexpr int32_t kMaxThreadsPerWakeGroup = 56;
 
 // Per-group state, one word: the low kMaxThreadsPerWakeGroup bits are the sleep mask (bit i set
@@ -137,16 +142,21 @@ class PoolWakeState {
   //    (the wake chain takes a deeper backlog from there).
   DISPENSO_DLL_ACCESS PoolWakeState(
       int32_t numThreads,
-#if defined(DISPENSO_TUNE_WAKE_GROUP_SIZE)
-      int32_t groupSize = DISPENSO_TUNE_WAKE_GROUP_SIZE,
-#else
-      // Default G=8 on all platforms. It won the Linux group-size sweep
-      // (smaller groups reduce group-futex contention), and the
-      // Windows sweep was flat across group sizes; see
-      // docs/development/architecture/wake_tuning.md.
-      int32_t groupSize = 8,
-#endif
       int32_t branchFactor = kDefaultWakeBranchFactor);
+
+  // Threads per wake group, fixed at build time so indexing divides by a constant. 8 on all
+  // platforms by default: it won the Linux group-size sweep (smaller groups reduce group-futex
+  // contention), and the Windows sweep was flat across group sizes; see
+  // docs/development/architecture/wake_tuning.md. A pool whose size is not a multiple has a
+  // smaller last group; the wake paths mask that group's bits by the thread count.
+#if defined(DISPENSO_TUNE_WAKE_GROUP_SIZE)
+  static constexpr int32_t kGroupSize = DISPENSO_TUNE_WAKE_GROUP_SIZE;
+#else
+  static constexpr int32_t kGroupSize = 8;
+#endif
+  static_assert(
+      kGroupSize > 0 && kGroupSize <= kMaxThreadsPerWakeGroup,
+      "a wake group's sleep mask holds at most kMaxThreadsPerWakeGroup threads");
 
   DISPENSO_DLL_ACCESS ~PoolWakeState();
 
@@ -158,21 +168,21 @@ class PoolWakeState {
   // share one EpochWaiter (one futex address); bumpAndWakeN on this waiter
   // wakes K arbitrary threads from the group with one syscall.
   detail::EpochWaiter& waiterFor(int32_t threadIdx) {
-    return waiterBlocks_[static_cast<size_t>(threadIdx / groupSize_)].waiter;
+    return waiterBlocks_[static_cast<size_t>(threadIdx / kGroupSize)].waiter;
   }
 
   // Whether a thread is parked (its sleep bit is set). A hint: the thread may be waking.
   bool isSleeping(int32_t threadIdx) const {
-    int32_t group = threadIdx / groupSize_;
-    int32_t bit = threadIdx % groupSize_;
+    int32_t group = threadIdx / kGroupSize;
+    int32_t bit = threadIdx % kGroupSize;
     return (groupStates_[static_cast<size_t>(group)].sleepMask() & (uint64_t{1} << bit)) != 0;
   }
 
   // Mark a thread as sleeping. Called before entering EpochWaiter sleep. Sets
   // the thread's bit in its group's sleep mask.
   void enterSleep(int32_t threadIdx) {
-    int32_t group = threadIdx / groupSize_;
-    int32_t bit = threadIdx % groupSize_;
+    int32_t group = threadIdx / kGroupSize;
+    int32_t bit = threadIdx % kGroupSize;
     groupStates_[static_cast<size_t>(group)].word.fetch_or(
         uint64_t{1} << bit, std::memory_order_release);
     totalSleeping_.fetch_add(1, std::memory_order_relaxed);
@@ -182,8 +192,8 @@ class PoolWakeState {
   // whatever reason it returned (a wake, a timeout, or never waiting). Clears
   // the thread's bit and takes up one of its group's pending wakes, if any.
   void exitSleep(int32_t threadIdx) {
-    int32_t group = threadIdx / groupSize_;
-    int32_t bit = threadIdx % groupSize_;
+    int32_t group = threadIdx / kGroupSize;
+    int32_t bit = threadIdx % kGroupSize;
     GroupWakeState& gs = groupStates_[static_cast<size_t>(group)];
     // Clear our bit and take up one pending wake, if any, in one step.
     uint64_t w = gs.word.load(std::memory_order_relaxed);
@@ -229,7 +239,7 @@ class PoolWakeState {
   }
   // Threads per wake group.
   int32_t groupSize() const {
-    return groupSize_;
+    return kGroupSize;
   }
   // Largest wake count served by direct claimAndWakeOne calls.
   int32_t branchFactor() const {
@@ -274,7 +284,7 @@ class PoolWakeState {
       return -1;
     }
     int32_t target = cascadeTargets_[static_cast<size_t>(threadIdx)];
-    int32_t lastGroup = (count - 1) / groupSize_;
+    int32_t lastGroup = (count - 1) / kGroupSize;
     return (target <= lastGroup) ? target : -1;
   }
 
@@ -282,12 +292,12 @@ class PoolWakeState {
   // only if the sleepMask is non-zero. Called by cascade-host lambdas.
   void cascadeWake(int32_t targetGroup) {
     uint64_t mask = groupStates_[static_cast<size_t>(targetGroup)].sleepMask();
-    auto& waiter = waiterFor(targetGroup * groupSize_);
+    auto& waiter = waiterFor(targetGroup * kGroupSize);
     if (mask == 0) {
       waiter.bump();
     } else {
       int32_t numSleepers = detail::countSetBits(mask);
-      waiter.bumpAndWakeN(numSleepers, groupSize_);
+      waiter.bumpAndWakeN(numSleepers, kGroupSize);
     }
   }
 
@@ -328,7 +338,6 @@ class PoolWakeState {
 
   int32_t numThreads_;
   int32_t numGroups_;
-  int32_t groupSize_;
   int32_t branchFactor_;
 };
 

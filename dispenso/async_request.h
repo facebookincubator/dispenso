@@ -67,7 +67,8 @@ class AsyncRequest {
    * The producer can try to emplace a new T object in response to a request.
    * @param args The arguments to emplace.
    * @return true if the underlying data was updated.  false if the underlying data is not in need
-   * of an update.
+   * of an update.  If constructing the data throws, the exception propagates and the request still
+   * stands.
    * @note For cases where calling this superflously could be expensive, it is wise to check
    * updateRequested() first.
    **/
@@ -77,7 +78,18 @@ class AsyncRequest {
     if (!state_.compare_exchange_strong(state, kUpdating, std::memory_order_acq_rel)) {
       return false;
     }
+#if defined(__cpp_exceptions)
+    try {
+      obj_.emplace(std::forward<Args>(args)...);
+    } catch (...) {
+      // The request still stands: a later tryEmplaceUpdate() can fulfil it. Left kUpdating, it
+      // could never be fulfilled or requested again.
+      state_.store(kNeedsUpdate, std::memory_order_release);
+      throw;
+    }
+#else
     obj_.emplace(std::forward<Args>(args)...);
+#endif // __cpp_exceptions
     state_.store(kReady, std::memory_order_release);
     return true;
   }

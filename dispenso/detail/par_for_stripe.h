@@ -79,7 +79,7 @@ namespace detail {
 // range). The claim succeeds only while next < end; if a claim races past
 // end, we just fail-and-retire the stripe as usual.
 template <typename IntegerT>
-struct alignas(kCacheLineSize) StripeCursor {
+struct DISPENSO_CACHELINE_ALIGNED StripeCursor {
   using WideT = typename std::conditional<std::is_signed<IntegerT>::value, int64_t, uint64_t>::type;
   WideT end;
   std::atomic<WideT> next;
@@ -90,7 +90,7 @@ struct alignas(kCacheLineSize) StripeCursor {
 
 // One 64-bit has-work mask word, cache-line-isolated so stealers from
 // different mask windows don't false-share.
-struct alignas(kCacheLineSize) HasWorkWord {
+struct DISPENSO_CACHELINE_ALIGNED HasWorkWord {
   std::atomic<uint64_t> bits{0};
 };
 

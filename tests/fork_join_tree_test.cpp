@@ -62,7 +62,7 @@ struct TakeAll {
 
 bool jobDone(const ForkJoinTree& tree, const ForkJoinTree::View& job) {
   size_t top = job.shape.levels - 1;
-  for (size_t i = 0; i < job.shape.count[top]; ++i) {
+  for (size_t i = 0; i < job.shape.nodes[top]; ++i) {
     if (!tree.done(job, top, i)) {
       return false;
     }
@@ -354,5 +354,13 @@ TEST(ForkJoinTree, ConcurrentOwnersLeadersAndCaller) {
       }
       gen += 2;
     }
+  }
+}
+
+// The mailbox count used to size storage matches the shape's layout.
+TEST(ForkJoinTree, MailboxesForMatchesShape) {
+  using Tree = dispenso::detail::ForkJoinTree;
+  for (size_t n = 1; n < 5000; n += (n < 600 ? 1 : 37)) {
+    EXPECT_EQ(Tree::Shape::mailboxesFor(n), Tree::Shape(n).numMailboxes()) << n;
   }
 }

@@ -39,8 +39,16 @@ void BiPropNode::biPropDependsOnOneNode(BiPropNode& node) {
     set_insert(*biPropSet_, &node);
     node.biPropSet_ = biPropSet_;
   } else if (node.biPropSet_ != nullptr && biPropSet_ != nullptr) {
-    set_union(*biPropSet_, *node.biPropSet_);
-    node.biPropSet_ = biPropSet_;
+    if (node.biPropSet_ != biPropSet_) {
+      // Merge node's set into ours, and move every member of node's set to ours, not only node:
+      // a member left on the old set would miss propagation to the nodes it is now joined with.
+      // The sets list nodes of graphs, which are never const objects.
+      const auto old = node.biPropSet_;
+      set_union(*biPropSet_, *old);
+      for (const BiPropNode* member : *old) {
+        const_cast<BiPropNode*>(member)->biPropSet_ = biPropSet_;
+      }
+    }
   } else if (biPropSet_ == nullptr) {
     biPropSet_ = node.biPropSet_;
     set_insert(*biPropSet_, this);

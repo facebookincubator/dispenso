@@ -143,7 +143,7 @@ void parallel_for_staticImpl(
 
   // Fork-join job path: publish the loop once and let each pool thread claim its own chunk,
   // instead of packaging and pushing one task per thread. Falls back to per-thread tasks when
-  // every fork-join job slot of the pool is busy (e.g. loops already running on the pool from
+  // every fork-join job entry of the pool is busy (e.g. loops already running on the pool from
   // other tasks).
   if (wait && numThreads >= 2 && detail::ForkJoinAccess::isTaskSet<TaskSetT>()) {
     // Each chunk runs as one of taskSet's tasks would (cancellation, exceptions, parent set),

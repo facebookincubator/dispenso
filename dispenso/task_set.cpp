@@ -8,7 +8,6 @@
 #include "task_set.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <new>
 
 #include <dispenso/detail/isolated_memory.h>
@@ -21,8 +20,8 @@ namespace dispenso {
 namespace detail {
 namespace {
 // Where the counters sit in their isolation block: mid-block rather than at its start, since the
-// pool's other block-aligned data (job slots, region records) starts at offset 0, which maps to the
-// same L1 set in every block.
+// pool's other block-aligned data (job entries, region records) starts at offset 0, which maps to
+// the same L1 set in every block.
 constexpr size_t kCounterOffset = kIsolationBytes / 2;
 static_assert(
     kCounterOffset + sizeof(TaskSetCounters) <= kIsolationBytes,
@@ -97,20 +96,6 @@ void releaseTaskSetCounters(TaskSetCounters* counters) {
 
 ThreadTaskStack& threadTaskStackImpl() {
   return threadState().taskStack;
-}
-
-void pushThreadTaskSet(TaskSetBase* t) {
-  threadState().taskStack.push(t);
-}
-void popThreadTaskSet() {
-  ThreadTaskStack& stack = threadState().taskStack;
-#ifndef NDEBUG
-  if (stack.size <= 0) {
-    fprintf(stderr, "TaskSet parent stack index is invalid when popping: %d\n", stack.size);
-    std::abort();
-  }
-#endif // NDEBUG
-  --stack.size;
 }
 } // namespace detail
 

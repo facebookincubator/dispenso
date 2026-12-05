@@ -71,7 +71,7 @@ concept ParallelForStateIndexFunc = std::invocable<F, StateRef, IntegerT>;
  * conjunction with other parallel_for calls or with other task submissions to a TaskSet, some
  * dynamic load balancing is automatically introduced, and selecting kStatic load balancing here can
  * be better.  If the workload per iteration deviates a lot from constant, and some ranges may be
- * much cheaper than others, select kAdaptive (or its alias kAuto).
+ * much cheaper than others, select kAdaptive.
  *
  * kAdaptive partitions the iteration space into P contiguous stripes (one per worker), each
  * consumed front-to-back by its owner via fetch_add on a per-stripe atomic cursor. When a worker's
@@ -79,14 +79,13 @@ concept ParallelForStateIndexFunc = std::invocable<F, StateRef, IntegerT>;
  * cache-group victims first to keep stolen data warm in the shared L3 (CCD on AMD, tile/SNC on
  * Intel). Chunk size is fixed per call (auto-derived from range size / worker count).
  *
- * kAuto is kept as a compatibility alias for kAdaptive. New code should prefer kAdaptive; kAuto
- * will be deprecated in a future release and removed in 2.0.
+ * kAuto is a deprecated alias for kAdaptive, to be removed in 2.0; use kAdaptive.
  **/
 enum class ParForChunking {
   kStatic,
   kAdaptive,
-  kAuto DISPENSO_DEPRECATED("Use ParForChunking::kAdaptive (kAuto will be removed in 2.0).") =
-      kAdaptive,
+  kAuto DISPENSO_DEPRECATED_ENUMERATOR(
+      "Use ParForChunking::kAdaptive (kAuto will be removed in 2.0).") = kAdaptive,
 };
 
 /**
@@ -538,7 +537,7 @@ void parallel_for_adaptiveWaitDispatch(
 
 #if DISPENSO_PAR_FOR_ADAPT
   // Fork-join job path (see par_for_adapt.h). Falls back to per-worker stripe tasks when the
-  // loop does not fit the job's 32-bit stripes or the pool's job slot is busy.
+  // loop does not fit the job's 32-bit stripes or the pool's job entry is busy.
   if (detail::parallel_for_adaptForkJoin(
           taskSet,
           states,
@@ -735,7 +734,7 @@ void parallel_for(
     // Every participant writes the index on every claim, so it gets a destructive-interference
     // span of its own: with only a cache line (64 bytes on x86), a hot neighbour in the other half
     // of the prefetcher's 128-byte pair made claims several times slower in some builds.
-    struct alignas(kDestructiveInterferenceSize) ChunkIndex {
+    struct DISPENSO_INTERFERENCE_ALIGNED ChunkIndex {
       std::atomic<decltype(numChunks)> value{0};
     } chunkIndex;
     auto& index = chunkIndex.value;
