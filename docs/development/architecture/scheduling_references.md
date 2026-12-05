@@ -112,7 +112,9 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 
 - **Leapfrogging.** D. B. Wagner, B. G. Calder. *Leapfrogging: A Portable Technique for Implementing
   Efficient Futures.* PPoPP 1993; as used in Wool and Lace. Took: nothing yet (the job region has
-  no blocking joins). Status: **considered** for blocking joins.
+  no blocking joins). Status: **considered** for blocking joins, and for `Future` waits (2026-12-04): only
+  a one-hop form (a waiter joins the job its future's functor opened) looks worth trying; see the core
+  scheduling roadmap.
 - **A-Steal.** K. Agrawal, Y. He, C. E. Leiserson. *Adaptive Work Stealing with Parallelism
   Feedback.* PPoPP 2007. Took: nothing yet. Status: **considered** for sizing a job region's
   participants by demand.
