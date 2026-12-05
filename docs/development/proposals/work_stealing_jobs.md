@@ -39,7 +39,7 @@ fast (light tree 2.2 ms, below TBB). Short frames suffer:
 - the participant count is fixed for the region's lifetime, and demand-driven variants ramp too
   slowly for trees that start narrow (see the sweeps under "Job regions for short bursts" in
   [core_scheduling.md](../roadmap/core_scheduling.md));
-- a region holds a fork-join slot, and its idle participants can run only fork-join jobs, not other
+- a region holds a fork-join job entry, and its idle participants can run only fork-join jobs, not other
   pool work.
 
 ## Design criteria
@@ -53,7 +53,7 @@ fast (light tree 2.2 ms, below TBB). Short frames suffer:
 4. Finding work reads little: no probing every deque.
 5. Threads leave and rejoin as demand changes, without per-task reference counting.
 6. Setup is cheap: blocks come from a cache.
-7. The pool stays simple: it provides fork-join slots, the wake chain and the pool loop; policy
+7. The pool stays simple: it provides fork-join job entries, the wake chain and the pool loop; policy
    lives in the job descriptors (JDs).
 
 ## Design
@@ -68,7 +68,7 @@ keeps today's path (it is single-producer, often nested, and 128-byte aligned ra
   the task inline when its previous spawns are still untaken (lazy binary splitting, on the
   thread's own line). Spawns from threads that are not participants (the set's owner outside the
   pool, say) go through the central queue as today.
-- **Publishing.** The JD is published in a fork-join slot only while it has stealable work:
+- **Publishing.** The JD is published in a fork-join job entry only while it has stealable work:
   publishing is the slot's generation turning odd, so the JD unpublishes when its deques empty and
   republishes on the next push. Idle threads already poll the slots, so they find it with no new
   pool machinery.
@@ -96,13 +96,13 @@ mailboxes (citor's design). Tasks in a region keep counting per parent, as now.
   searching, it puts one rejoin task on the central queue (or a locality queue near the pusher).
   A `rejoinArmed` flag allows at most one outstanding; the taker clears it and may re-arm it. The
   pool's wake chain decides who comes. Joining is dynamic: a joiner claims a free record with a
-  compare-and-swap rather than a fork-join slot.
+  compare-and-swap rather than a fork-join job entry.
 - **Liveness without reference counts.** Blocks come from a cache and are not freed while a rejoin
   may still point at them (type-stable memory). A rejoin task carries `(block, generation)` and
   returns at once if the generation moved on or the JD is closing. One state word per block holds
   `generation | closing | participants`: joiners increment it with a compare-and-swap only if the
   generation matches and closing is clear, leavers decrement it, and closing waits for zero.
-  "Generation" as in the fork-join slots' `gen`, not `EpochWaiter`'s wake epochs.
+  "Generation" as in the fork-join job entries' `gen`, not `EpochWaiter`'s wake epochs.
 
 ### Finding work cheaply
 

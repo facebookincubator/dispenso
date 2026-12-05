@@ -12,7 +12,8 @@
 // (a range and how it is cut, the functor, the task set the slots run as part of). The caller
 // fills one in, usually on its stack and one cache line in all, and hands it to the pool
 // (detail::ForkJoinAccess::runJob); every participant reads it, and nothing else of the caller's.
-// The pool publishes a pointer to it in one of its job slots, so several jobs can be open at once.
+// The pool publishes a pointer to it in one of its job entries, so several jobs can be open at
+// once.
 
 #pragma once
 

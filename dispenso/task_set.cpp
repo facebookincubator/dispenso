@@ -21,8 +21,8 @@ namespace dispenso {
 namespace detail {
 namespace {
 // Where the counters sit in their isolation block: mid-block rather than at its start, since the
-// pool's other block-aligned data (job slots, region records) starts at offset 0, which maps to the
-// same L1 set in every block.
+// pool's other block-aligned data (job entries, region records) starts at offset 0, which maps to
+// the same L1 set in every block.
 constexpr size_t kCounterOffset = kIsolationBytes / 2;
 static_assert(
     kCounterOffset + sizeof(TaskSetCounters) <= kIsolationBytes,

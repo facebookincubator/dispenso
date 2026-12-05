@@ -130,7 +130,7 @@ class ForkJoinTree {
     reserve(kFanout, 0);
   }
 
-  // Producer only, while it holds the pool's job slot: make room for a job of numSlots slots.
+  // Producer only, while it holds the pool's job entry: make room for a job of numSlots slots.
   // Replaced storage stays alive for the tree's lifetime, since stale readers may still hold
   // it; new storage is tagged with closedGen so that those readers see it as newer and back
   // off, while the next job sees it as older (empty).

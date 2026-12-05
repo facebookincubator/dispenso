@@ -565,11 +565,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // ForkJoinPolicy::idle). A power of 2.
   static constexpr size_t kForkJoinHelpInterval = 256;
 
-  // A fork-join job slot: one open job at a time (see tryForkJoin). gen is the job's 64-bit
+  // A fork-join job entry: one open job at a time (see tryForkJoin). gen is the job's 64-bit
   // generation, odd while it is open; workers poll it. The description is read between two
   // loads of gen so it is consistent with it. Claims and completions live in tree. The job's
   // descriptor is read only after a successful claim, which requires the job to be open.
-  struct ForkJoinSlot {
+  struct JobEntry {
     // Written for every job: the generation (twice), and when the open job started (in
     // fork-join clock ticks; the steal grace runs from it, see thread_pool.cpp).
     alignas(kDestructiveInterferenceSize) std::atomic<uint64_t> gen{0};
@@ -582,10 +582,10 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
     std::atomic<detail::JobOwnership> ownership{detail::JobOwnership::kOwned};
     // Set when the job's wake goes through the cascade tree (see tryForkJoin).
     std::atomic<bool> cascade{false};
-    // The job slot, and that job's generation, whose slot the opening thread was running when it
+    // The job entry, and that job's generation, whose slot the opening thread was running when it
     // opened this job (null if none): this job is then part of that slot's work, so that job's
     // caller may help with it (see helpDependentJobs).
-    std::atomic<const ForkJoinSlot*> parent{nullptr};
+    std::atomic<const JobEntry*> parent{nullptr};
     std::atomic<uint64_t> parentGen{0};
     alignas(kDestructiveInterferenceSize) detail::ForkJoinTree tree;
     // Producers only: busy holds the slot, and under it, when the slot's last job ended and
@@ -600,16 +600,16 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
     alignas(kDestructiveInterferenceSize) std::atomic<bool> failed{false};
     std::exception_ptr exception;
   };
-  // Slot 0 takes jobs from callers outside the pool and the first job of a burst; the others
+  // Entry 0 takes jobs from callers outside the pool and the first job of a burst; the others
   // let jobs opened while it is busy (from pool threads running other work, or concurrent
   // callers) run as fork-join jobs too, instead of falling back to per-thread tasks. A loop
   // started from a task, graph node or region task counts as outermost, so several can be open
-  // at once: 8 slots made nested_for_benchmark's fan-out cases 1.5-2x faster at 112 threads
+  // at once: 8 entries made nested_for_benchmark's fan-out cases 1.5-2x faster at 112 threads
   // than 4 did, at no cost elsewhere; 16 added nothing.
-  static constexpr size_t kForkJoinSlots = 8;
+  static constexpr size_t kJobEntries = 8;
   // The fork-join state every idle worker polls.
   struct ForkJoinState {
-    ForkJoinSlot jobs[kForkJoinSlots];
+    JobEntry jobs[kJobEntries];
     // Warm window, in fork-join clock ticks: how long a worker keeps spinning, instead of
     // parking, after taking part in a job. The producer of slot 0's jobs sets it from their
     // recent spacing and length (see tryForkJoin); it is zero when jobs come far apart, are
@@ -618,7 +618,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   };
   // In isolation blocks of its own (fjBlock_), wherever the pool itself lives: the L2 streamer
   // prefetches within a 4K block, so a hot line of someone else's in the same block (say, a
-  // counter next to a pool on the stack) would be dragged into every core polling the job slots.
+  // counter next to a pool on the stack) would be dragged into every core polling the job entries.
   detail::IsolatedBlock fjBlock_;
   ForkJoinState* const fj_;
   ForkJoinState& fj() {
@@ -638,7 +638,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // job's slots and, for a kSharedNoHelpers job, waitHelp(job), once, if given (the job's own
   // work beyond its slots, such as a region's tasks). The first exception a slot throws is
   // rethrown here once every slot has finished. Returns false without running anything when
-  // every job slot is busy or the arguments are outside what a job slot supports; the caller
+  // every job entry is busy or the arguments are outside what a job entry supports; the caller
   // then dispatches another way.
   DISPENSO_DLL_ACCESS bool tryForkJoin(
       detail::JobDescriptor& job,
@@ -649,7 +649,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
       void (*waitHelp)(detail::JobDescriptor&) = nullptr);
 
   // Runs slot `slot` of the open job, recording the first exception.
-  void forkJoinRun(ForkJoinSlot& js, detail::JobDescriptor& job, size_t slot, size_t numSlots);
+  void forkJoinRun(JobEntry& js, detail::JobDescriptor& job, size_t slot, size_t numSlots);
   // The fork-join tree's policy (see ForkJoinTree): when to take over another owner's slot,
   // how to run one, and what to do while waiting.
   struct ForkJoinPolicy;
@@ -661,12 +661,12 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // open jobs opened, directly or through other open jobs, from inside that job's slots, taking
   // the unclaimed slots it may. Its job cannot finish before they do, so running them adds no
   // wait the caller did not already have. Returns whether any such job was open.
-  bool helpDependentJobs(ForkJoinSlot& self, uint64_t gen, detail::PoolWakeState* ws, size_t rings);
+  bool helpDependentJobs(JobEntry& self, uint64_t gen, detail::PoolWakeState* ws, size_t rings);
   // ws and rings are the worker's own copies of wakeState_ and numRings_, which change only while
   // every worker is stopped (resizeLocked), so a job does not read those shared lines again. The
   // worker counts as working (isWorking, see startWork) from its first slot on.
   bool forkJoinParticipate(
-      ForkJoinSlot& js,
+      JobEntry& js,
       int32_t ringIndex,
       uint64_t& seenGen,
       detail::PoolWakeState* ws,
@@ -763,7 +763,7 @@ struct ForkJoinAccess {
     }
   }
   // How many fork-join jobs a pool can have open at once.
-  static constexpr size_t kJobSlots = ThreadPool::kForkJoinSlots;
+  static constexpr size_t kJobEntries = ThreadPool::kJobEntries;
   // Runs job as a fork-join job on pool (see ThreadPool::tryForkJoin).
   static bool runJob(
       ThreadPool& pool,

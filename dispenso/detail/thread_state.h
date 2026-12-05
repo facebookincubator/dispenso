@@ -49,8 +49,8 @@ struct DISPENSO_CACHELINE_ALIGNED ThreadState {
   DISPENSO_CACHELINE_ALIGNED SmallBufferThreadCaches caches = {};
   bool cachesBound = false;
 
-  // An idle worker's look at the fork-join slots (ThreadPool::helpOpenJobs): the pool, and the
-  // generation of each slot's job this thread found nothing to take in.
+  // An idle worker's look at the fork-join job entries (ThreadPool::helpOpenJobs): the pool, and
+  // the generation of each slot's job this thread found nothing to take in.
   DISPENSO_CACHELINE_ALIGNED const void* openJobsPool = nullptr;
   uint64_t openJobsSeen[8] = {};
 };

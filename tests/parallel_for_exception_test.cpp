@@ -56,7 +56,7 @@ dispenso::ChunkedRange<size_t> rangeFor(dispenso::ParForChunking chunking) {
   return dispenso::makeChunkedRange(size_t{0}, kN, chunking);
 }
 
-// Holds every fork-join job slot of pool, so loops on it take the task-based paths, until the
+// Holds every fork-join job entry of pool, so loops on it take the task-based paths, until the
 // returned guard is destroyed.
 class SlotHold {
  public:
@@ -70,11 +70,12 @@ class SlotHold {
         }
       }
     };
-    for (size_t i = 0; i < ForkJoinAccess::kJobSlots; ++i) {
+    for (size_t i = 0; i < ForkJoinAccess::kJobEntries; ++i) {
       holders_.emplace_back(
           [this, &pool, block]() { ForkJoinAccess::tryForkJoin(pool, 2, 1, 0, block, this); });
     }
-    while (started_.load(std::memory_order_acquire) < static_cast<int>(ForkJoinAccess::kJobSlots)) {
+    while (started_.load(std::memory_order_acquire) <
+           static_cast<int>(ForkJoinAccess::kJobEntries)) {
       std::this_thread::yield();
     }
   }
@@ -161,11 +162,11 @@ TEST(ParallelForException, CallerChunkThrowsWhileWorkersRun) {
   }
 }
 
-// Explicit chunks with every fork-join slot busy take the task-based path: a shared chunk index in
-// the caller's frame (one group up to 16 participants, several groups above). The caller's chunk
-// throws while workers still claim chunks from that index. Workers hold their first chunk until the
-// caller has taken one: on a slow machine they could otherwise claim every chunk before the caller
-// claims any, and nothing would throw.
+// Explicit chunks with every fork-join job entry busy take the task-based path: a shared chunk
+// index in the caller's frame (one group up to 16 participants, several groups above). The caller's
+// chunk throws while workers still claim chunks from that index. Workers hold their first chunk
+// until the caller has taken one: on a slow machine they could otherwise claim every chunk before
+// the caller claims any, and nothing would throw.
 TEST(ParallelForException, CallerChunkThrowsOnTaskPath) {
   for (size_t threads : {size_t{8}, size_t{32}}) {
     dispenso::ThreadPool pool(threads);

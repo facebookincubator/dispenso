@@ -296,7 +296,7 @@ struct AdaptDesc : JobDescriptor {
 
 // Runs a blocking kAdaptive loop over [start, end) (a whole number of granularity-sized runs) as
 // a fork-join job of numSlots slots, using states[0, numSlots). Returns false without running
-// anything when the loop does not fit (2^32 - 1 units or more) or the pool's job slot is busy;
+// anything when the loop does not fit (2^32 - 1 units or more) or the pool's job entry is busy;
 // the caller then dispatches another way.
 template <
     bool kCopyBody = false,

@@ -170,7 +170,7 @@ void parallel_for_dynamicMultiGroupImpl(
 // A blocking loop runs as kAdaptive's fork-join job with the chunk as its unit (see
 // par_for_adapt.h): claims of a time quantum's worth of chunks, range-halving steals in
 // topology order, and one call of the body per chunk. The task-based path below runs the
-// loop when it cannot (a non-blocking loop, a busy job slot, 2^32 chunks or more).
+// loop when it cannot (a non-blocking loop, a busy job entry, 2^32 chunks or more).
 //
 // In the task-based path workers are partitioned into groups of ~16 threads, each with its own
 // atomic index over a contiguous sub-range of chunks. When the total

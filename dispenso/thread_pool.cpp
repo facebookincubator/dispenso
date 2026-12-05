@@ -453,7 +453,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
 
   int failCount = 0;
   bool isWorking = false;
-  uint64_t fjSeen[kForkJoinSlots] = {};
+  uint64_t fjSeen[kJobEntries] = {};
   ForkJoinState& fjs = fj();
   int64_t fjWarmUntil = 0;
 
@@ -462,8 +462,8 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
     int fjCheckMask = fjWarmUntil != 0 ? 0 : kForkJoinCheckInterval - 1;
     bool ranJob = false;
     if ((failCount & fjCheckMask) == 0) {
-      for (size_t k = 0; k < kForkJoinSlots; ++k) {
-        ForkJoinSlot& js = fjs.jobs[k];
+      for (size_t k = 0; k < kJobEntries; ++k) {
+        JobEntry& js = fjs.jobs[k];
         if (js.gen.load(std::memory_order_relaxed) != fjSeen[k] &&
             forkJoinParticipate(js, ringIndex, fjSeen[k], ws, myRings, isWorking)) {
           ranJob = true;
@@ -540,7 +540,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         // sleep bit, or we see its job here and do not park through it.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         bool jobAppeared = false;
-        for (size_t k = 0; k < kForkJoinSlots; ++k) {
+        for (size_t k = 0; k < kJobEntries; ++k) {
           jobAppeared |= fjs.jobs[k].gen.load(std::memory_order_relaxed) != fjSeen[k];
         }
         // Likewise for queued tasks, after the Go scheduler's rule: the last thread to stop
@@ -592,7 +592,7 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
 
 namespace {
 // The fork-join job whose slot this thread is running, innermost (null and 0 outside any): its
-// job slot and generation. A job opened meanwhile records it as its parent (ForkJoinSlot::parent).
+// job entry and generation. A job opened meanwhile records it as its parent (JobEntry::parent).
 struct RunningJob {
   const void* slot;
   uint64_t gen;
@@ -601,7 +601,7 @@ DISPENSO_THREAD_LOCAL RunningJob g_runningJob = {nullptr, 0};
 } // namespace
 
 void ThreadPool::forkJoinRun(
-    ForkJoinSlot& js,
+    JobEntry& js,
     detail::JobDescriptor& job,
     size_t slot,
     size_t numSlots) {
@@ -624,7 +624,7 @@ void ThreadPool::forkJoinRun(
 
 struct ThreadPool::ForkJoinPolicy {
   ThreadPool& pool;
-  ForkJoinSlot& js;
+  JobEntry& js;
   detail::JobDescriptor* job;
   bool shared;
   // A region's (kSharedNoHelpers job's) own work beyond its slots, which its caller runs while it
@@ -653,7 +653,7 @@ struct ThreadPool::ForkJoinPolicy {
   // forkJoinParticipate and tryForkJoin), so a job does not read those lines again.
   ForkJoinPolicy(
       ThreadPool& p,
-      ForkJoinSlot& slot,
+      JobEntry& slot,
       detail::JobDescriptor* jobDesc,
       detail::JobOwnership ownership,
       const detail::ForkJoinTree::View& view,
@@ -775,13 +775,13 @@ bool opensUnder(const Slot& job, uint64_t gen, const Slot& self, uint64_t selfGe
 } // namespace
 
 bool ThreadPool::helpDependentJobs(
-    ForkJoinSlot& self,
+    JobEntry& self,
     uint64_t gen,
     detail::PoolWakeState* ws,
     size_t rings) {
   bool helped = false;
-  for (size_t k = 0; k < kForkJoinSlots; ++k) {
-    ForkJoinSlot& o = fj().jobs[k];
+  for (size_t k = 0; k < kJobEntries; ++k) {
+    JobEntry& o = fj().jobs[k];
     if (&o == &self) {
       continue;
     }
@@ -817,16 +817,16 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
   // per slot, and every idle participant of a region scans, so this keeps them off those lines.
   detail::ThreadState& state = detail::threadState();
   static_assert(
-      sizeof(state.openJobsSeen) / sizeof(state.openJobsSeen[0]) == kForkJoinSlots,
-      "one generation per fork-join slot");
+      sizeof(state.openJobsSeen) / sizeof(state.openJobsSeen[0]) == kJobEntries,
+      "one generation per fork-join job entry");
   uint64_t* seenGen = state.openJobsSeen;
   if (state.openJobsPool != this) {
-    std::fill(seenGen, seenGen + kForkJoinSlots, uint64_t{0});
+    std::fill(seenGen, seenGen + kJobEntries, uint64_t{0});
     state.openJobsPool = this;
   }
   size_t ran = 0;
-  for (size_t k = 0; k < kForkJoinSlots; ++k) {
-    ForkJoinSlot& o = fj().jobs[k];
+  for (size_t k = 0; k < kJobEntries; ++k) {
+    JobEntry& o = fj().jobs[k];
     uint64_t gen = o.gen.load(std::memory_order_acquire);
     if (!(gen & 1) || seenGen[k] == gen) {
       continue;
@@ -857,7 +857,7 @@ size_t ThreadPool::helpOpenJobs(size_t hint) {
 }
 
 bool ThreadPool::forkJoinParticipate(
-    ForkJoinSlot& js,
+    JobEntry& js,
     int32_t ringIndex,
     uint64_t& seenGen,
     detail::PoolWakeState* ws,
@@ -915,23 +915,23 @@ bool ThreadPool::tryForkJoin(
     return false;
   }
   ForkJoinState& fjs = fj();
-  // Take the first free job slot.
-  size_t slotIndex = 0;
-  for (;; ++slotIndex) {
-    if (slotIndex == kForkJoinSlots) {
+  // Take the first free job entry.
+  size_t entryIndex = 0;
+  for (;; ++entryIndex) {
+    if (entryIndex == kJobEntries) {
       return false;
     }
     bool expected = false;
-    std::atomic<bool>& busy = fjs.jobs[slotIndex].busy;
+    std::atomic<bool>& busy = fjs.jobs[entryIndex].busy;
     if (!busy.load(std::memory_order_relaxed) &&
         busy.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
       break;
     }
   }
-  ForkJoinSlot& js = fjs.jobs[slotIndex];
-  // The other slots open only while slot 0 is busy, so their owners may well be busy too: let
+  JobEntry& js = fjs.jobs[entryIndex];
+  // The other entries open only while entry 0 is busy, so their owners may well be busy too: let
   // every participant take any unclaimed slot at once.
-  if (slotIndex > 0 && ownership == detail::JobOwnership::kOwned) {
+  if (entryIndex > 0 && ownership == detail::JobOwnership::kOwned) {
     ownership = detail::JobOwnership::kShared;
   }
   const ForkJoinClock& clock = forkJoinClock();
@@ -940,13 +940,13 @@ bool ThreadPool::tryForkJoin(
   int64_t gap =
       js.endTicks != 0 ? std::min(start - js.endTicks, 4 * clock.maxWarmGap) : clock.maxWarmGap;
   js.gapAvgTicks = js.gapAvgTicks != 0 ? (3 * js.gapAvgTicks + gap) / 4 : gap;
-  if (slotIndex == 0) {
+  if (entryIndex == 0) {
     // Keep workers warm for about twice the recent gap between jobs plus a job's length (a worker
     // that finishes early also waits out the rest of the job), but only for jobs that come at
     // least as close together as they are long: then the spinning costs at most about three
     // times the job's own CPU, and a wake (tens of us) is a real part of each job. For long jobs
     // it is not, and workers spinning through the rest of the job slow their SMT siblings that
-    // are still working. Slot 0's jobs set the pace; the others open only while it is busy.
+    // are still working. Entry 0's jobs set the pace; the others open only while it is busy.
     bool warm = js.gapAvgTicks <= clock.maxWarmGap && js.lenAvgTicks <= clock.maxWarmLen &&
         js.gapAvgTicks <= js.lenAvgTicks;
     // Workers read the window after each job; move it only when it changes by more than an
@@ -992,7 +992,7 @@ bool ThreadPool::tryForkJoin(
     js.cascade.store(cascade, std::memory_order_release);
   }
   // The job whose slot this thread is running, if any: this job is part of that slot's work.
-  const auto* parent = static_cast<const ForkJoinSlot*>(g_runningJob.slot);
+  const auto* parent = static_cast<const JobEntry*>(g_runningJob.slot);
   if (js.parent.load(std::memory_order_relaxed) != parent) {
     js.parent.store(parent, std::memory_order_release);
   }
@@ -1015,7 +1015,7 @@ bool ThreadPool::tryForkJoin(
   // when the pool was cold. Such a job wakes every group itself; it is large enough to be
   // worth a few futex wakes on the opening thread.
   int32_t lastGroup = (wakeCount - 1) / ws->groupSize();
-  if (cascade && slotIndex > 0) {
+  if (cascade && entryIndex > 0) {
     for (int32_t g = 0; g <= lastGroup; ++g) {
       ws->waiterFor(g * ws->groupSize()).bumpAndWakeAll();
     }

@@ -693,7 +693,7 @@ void jobSpawn(F&& f) {
 
 // Runs a region's root on the calling thread, outside any region: its spawns then run inline, so
 // the call returns only after they have. Without this a root run serially inside another region
-// (an outer region on another pool, or one that took every job slot) would spawn into that region,
+// (an outer region on another pool, or one that took every job entry) would spawn into that region,
 // and its children could run after the call returned, past the lifetime of what they reference.
 // A spawn that throws does not stop the others: finish() rethrows the first exception once the root
 // has returned, as a region does once its work has finished. Restores the caller's context
@@ -800,7 +800,7 @@ void jobRegion(ThreadPool& pool, F&& root) {
           job.rootSlot,
           JobOwnership::kSharedNoHelpers,
           &RegionJob::waitAsCaller)) {
-    // No job slot free: run it on this thread (spawns run inline outside a region).
+    // No job entry free: run it on this thread (spawns run inline outside a region).
     SerialRegion serial(ctx);
     rootFn();
     serial.finish();
