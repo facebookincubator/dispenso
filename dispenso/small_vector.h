@@ -115,7 +115,9 @@ class SmallVector {
   /**
    * Move constructor. Moves elements and leaves @p other empty. Inline elements are moved one by
    * one, or copied where T's move constructor can throw (std::move_if_noexcept, as std::vector
-   * does); if that throws, the exception propagates with @p other unchanged and nothing leaked.
+   * does); if that throws, the exception propagates and nothing is leaked. @p other is then
+   * unchanged, except for a move-only T (no copy to fall back on) whose move can throw: the
+   * elements moved before the throw are left moved-from.
    **/
   SmallVector(SmallVector&& other) noexcept(std::is_nothrow_move_constructible<T>::value)
       : size_(0) {
@@ -149,7 +151,7 @@ class SmallVector {
 
   /**
    * Move assignment operator. As the move constructor; if moving an inline element throws, this
-   * vector is left empty and @p other unchanged.
+   * vector is left empty and @p other as the move constructor describes.
    **/
   SmallVector& operator=(SmallVector&& other) noexcept(
       std::is_nothrow_move_constructible<T>::value) {

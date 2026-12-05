@@ -44,7 +44,10 @@ constexpr ssize_t kStageNoLimit = std::numeric_limits<ssize_t>::max();
  * @param limit The most calls of this stage that may run at once, whichever threads run them, so a
  * stage can use a resource it has <code>limit</code> of without a lock or semaphore of its own.  A
  * pipeline runs on at most the pool's threads plus the calling thread, so a larger limit (or
- * <code>kStageNoLimit</code>) places no restriction.
+ * <code>kStageNoLimit</code>) places no restriction.  A limit of 0 or less is treated as 1.
+ * @note Stages do not keep the order of items: even a serial stage (limit 1) may see items in a
+ * different order from the one they entered the pipeline in.  Carry a sequence number with each
+ * item where the order matters.
  * @return A stage object suitable for pipelining.
  **/
 template <typename F>

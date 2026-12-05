@@ -136,6 +136,7 @@ Unreleased
 * The portable `EpochWaiter` (used where there is no futex-like wait: not Linux, FreeBSD, Windows or macOS 10.12 and later) could miss a wake that came between a waiter's check and its wait, and sleep until the next one; the timed task scheduler waits on it without a timeout when it has nothing scheduled. The epoch now changes under the waiter's mutex.
 
 ### Documentation
+* The TBB migration guide no longer maps `tbb::filter::serial_in_order` to a serial dispenso stage, which does not keep the input order (it corresponds to `serial_out_of_order`), and no longer calls a stage limit of 0 parallel (it is treated as 1, serial; `kStageNoLimit` is parallel). The guide says how to keep the order where it matters, and `stage()`'s documentation now states that stages do not keep it. Reported by Alexander Bigerl.
 * The API reference now includes `dispenso/utils/graph_dot.h` and `graphsToDot`, listed under the Graph topic.
 * The Latch example and the API reference's Latch snippet ran tasks that block in `arrive_and_wait()` on the global thread pool or inside `parallel_for`, so they deadlocked whenever fewer threads were available than participants; the example hung on 4-core machines. They now give the participants a pool with a thread for each, and the API reference explains why. `Latch` itself is unchanged; any blocking barrier deadlocks the same way when its participants can't all run at once.
 * Fixed the API Reference links in the Getting Started and TBB migration guides, which pointed at a page Doxygen no longer generates.
