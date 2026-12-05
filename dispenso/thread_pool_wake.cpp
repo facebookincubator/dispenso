@@ -16,19 +16,11 @@
 namespace dispenso {
 namespace detail {
 
-#if defined(DISPENSO_TUNE_WAKE_GROUP_SIZE)
-static_assert(
-    DISPENSO_TUNE_WAKE_GROUP_SIZE > 0 && DISPENSO_TUNE_WAKE_GROUP_SIZE <= kMaxThreadsPerWakeGroup,
-    "a wake group's sleep mask holds at most kMaxThreadsPerWakeGroup threads");
-#endif
-
-PoolWakeState::PoolWakeState(int32_t numThreads, int32_t groupSize, int32_t branchFactor)
+PoolWakeState::PoolWakeState(int32_t numThreads, int32_t branchFactor)
     : numThreads_(numThreads),
-      numGroups_((numThreads + groupSize - 1) / groupSize),
-      groupSize_(groupSize),
+      numGroups_((numThreads + kGroupSize - 1) / kGroupSize),
       branchFactor_(branchFactor) {
   assert(numThreads >= 0);
-  assert(groupSize > 0 && groupSize <= kMaxThreadsPerWakeGroup);
   assert(branchFactor > 0);
 
   if (numThreads > 0) {
@@ -50,8 +42,8 @@ PoolWakeState::PoolWakeState(int32_t numThreads, int32_t groupSize, int32_t bran
     cascadeTargets_.assign(static_cast<size_t>(numThreads_), -1);
     int32_t nextTarget = 1; // g0 is the seed; cascade fills g1..gN-1
     for (int32_t hostGroup = 0; hostGroup < numGroups_ && nextTarget < numGroups_; ++hostGroup) {
-      for (int32_t slot = 0; slot < groupSize_ && nextTarget < numGroups_; ++slot) {
-        int32_t hostThread = hostGroup * groupSize_ + slot;
+      for (int32_t slot = 0; slot < kGroupSize && nextTarget < numGroups_; ++slot) {
+        int32_t hostThread = hostGroup * kGroupSize + slot;
         if (hostThread >= numThreads_) {
           break;
         }
@@ -80,16 +72,16 @@ void PoolWakeState::wakeRange(int32_t count) {
   // next iteration of tryFindAndExecuteWork. If a worker later transitions
   // into waitOnThread(epoch), the bumped epoch causes wait to return
   // immediately without sleeping.
-  int32_t lastGroup = (count - 1) / groupSize_;
+  int32_t lastGroup = (count - 1) / kGroupSize;
   for (int32_t g = 0; g <= lastGroup && g < numGroups_; ++g) {
     uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask();
     if (g == lastGroup) {
-      int32_t bitsInLastGroup = count - g * groupSize_;
+      int32_t bitsInLastGroup = count - g * kGroupSize;
       if (bitsInLastGroup < 64) {
         mask &= (uint64_t{1} << bitsInLastGroup) - 1;
       }
     }
-    auto& waiter = waiterFor(g * groupSize_);
+    auto& waiter = waiterFor(g * kGroupSize);
     if (mask == 0) {
       // All workers in this group are spinning — epoch bump prevents
       // them from parking on their next waitOnThread without paying
@@ -99,7 +91,7 @@ void PoolWakeState::wakeRange(int32_t count) {
       // At least one worker is parked — need a real wake. Wake just
       // the parked ones (bumpAndWakeN counts).
       int32_t numSleepers = detail::countSetBits(mask);
-      waiter.bumpAndWakeN(numSleepers, groupSize_);
+      waiter.bumpAndWakeN(numSleepers, kGroupSize);
     }
   }
 }
@@ -140,8 +132,8 @@ int32_t PoolWakeState::claimAndWakeOne() {
                 std::memory_order_acq_rel,
                 std::memory_order_acquire)) {
           wakesInFlight_.fetch_add(1, std::memory_order_relaxed);
-          waiterFor(g * groupSize_).bumpAndWake();
-          return g * groupSize_ + detail::countTrailingZeros(mask);
+          waiterFor(g * kGroupSize).bumpAndWake();
+          return g * kGroupSize + detail::countTrailingZeros(mask);
         }
       }
     }
@@ -176,7 +168,7 @@ bool PoolWakeState::cascadeWakeSeed(int32_t count) {
   if (count <= 0) {
     return false;
   }
-  int32_t lastGroup = (count - 1) / groupSize_;
+  int32_t lastGroup = (count - 1) / kGroupSize;
   if (lastGroup >= numGroups_) {
     lastGroup = numGroups_ - 1;
   }
@@ -187,7 +179,7 @@ bool PoolWakeState::cascadeWakeSeed(int32_t count) {
   // path of the original wakeRange.
   if (totalSleeping_.load(std::memory_order_relaxed) == 0) {
     for (int32_t g = 0; g <= lastGroup; ++g) {
-      waiterFor(g * groupSize_).bump();
+      waiterFor(g * kGroupSize).bump();
     }
     return false;
   }
@@ -201,17 +193,17 @@ bool PoolWakeState::cascadeWakeSeed(int32_t count) {
   for (int32_t g = 0; g <= lastGroup; ++g) {
     uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask();
     if (g == lastGroup) {
-      int32_t bitsInLastGroup = count - g * groupSize_;
+      int32_t bitsInLastGroup = count - g * kGroupSize;
       if (bitsInLastGroup < 64) {
         mask &= (uint64_t{1} << bitsInLastGroup) - 1;
       }
     }
-    auto& waiter = waiterFor(g * groupSize_);
+    auto& waiter = waiterFor(g * kGroupSize);
     if (mask == 0) {
       waiter.bump();
     } else {
       int32_t numSleepers = detail::countSetBits(mask);
-      waiter.bumpAndWakeN(numSleepers, groupSize_);
+      waiter.bumpAndWakeN(numSleepers, kGroupSize);
     }
   }
   return true;
@@ -225,9 +217,9 @@ void PoolWakeState::wakeAll() {
   // blocks until timeout — causing slow shutdown.
   for (int32_t g = 0; g < numGroups_; ++g) {
     if (groupStates_[static_cast<size_t>(g)].sleepMask()) {
-      waiterFor(g * groupSize_).bumpAndWakeAll();
+      waiterFor(g * kGroupSize).bumpAndWakeAll();
     } else {
-      waiterFor(g * groupSize_).bump();
+      waiterFor(g * kGroupSize).bump();
     }
   }
 }

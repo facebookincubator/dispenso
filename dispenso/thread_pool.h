@@ -111,6 +111,24 @@ constexpr uint32_t kDefaultSleepLenUs =
 struct ForceQueuingTag {};
 
 /**
+ * Default pool-recursive inline load factor.  When a pool thread schedules
+ * work and workRemaining exceeds numThreads * this factor, the work is
+ * executed inline instead of queued.  Lower values (1.0) favor inlining
+ * (good for pipeline data locality), higher values (3.0) favor distribution
+ * (good for wide graph parallelism).
+ **/
+constexpr float kDefaultPoolRecursiveLoadFactor = 3.0f;
+
+namespace detail {
+// kDefaultPoolRecursiveLoadFactor as an integer, for ThreadPool::schedule's own check (no float
+// conversion on the schedule path).
+constexpr ssize_t kPoolRecursiveLoadMultiplier = 3;
+static_assert(
+    static_cast<float>(kPoolRecursiveLoadMultiplier) == kDefaultPoolRecursiveLoadFactor,
+    "the pool's inline check uses the default pool-recursive load factor");
+} // namespace detail
+
+/**
  * The basic executor for dispenso.  It provides typical thread pool functionality, plus allows work
  * stealing by related types (e.g. TaskSet, Future, etc...), which prevents deadlock when waiting
  * for pool-recursive tasks.
@@ -891,7 +909,8 @@ DISPENSO_INLINE bool ThreadPool::shouldRunInline(detail::PerThreadInfo& t) {
     t.inlineSeen = curWork;
     t.inlineAge = kInlineRecheck - 1;
   }
-  ssize_t quickLoadFactor = 3 * numThreads_.load(std::memory_order_relaxed);
+  ssize_t quickLoadFactor =
+      detail::kPoolRecursiveLoadMultiplier * numThreads_.load(std::memory_order_relaxed);
   bool overloaded = (t.pool == this && curWork > quickLoadFactor) ||
       (curWork > poolLoadFactor_.load(std::memory_order_relaxed));
   if (overloaded) {

@@ -147,17 +147,27 @@ namespace {
 // Fork-join's clock, for the steal grace and the warm window, which only need rough intervals:
 // the timestamp counter read without ordering where it advances at a fixed rate, the C++ clock in
 // nanoseconds otherwise. Times stay in its ticks; the limits below are converted to ticks once.
+// The fork-join clock's limits, in nanoseconds (converted to ticks once, below).
+//
+// How long a job is open before waiters take over slots whose awake owners have not claimed them
+// yet: taking them early only serializes the work on the taker. Long enough for a spinning owner to
+// see the job and claim; parked owners' slots do not wait for it (see ForkJoinPolicy::mayTake).
+constexpr int64_t kStealGraceNs = 4000;
+// Workers stay warm (spin instead of parking) only for jobs that average at most this far apart
+// and this long (see tryForkJoin).
+constexpr int64_t kMaxWarmGapNs = 300000;
+constexpr int64_t kMaxWarmLenNs = 300000;
+// How long a region's caller spins on the region's last slots before it starts yielding its CPU
+// (see ForkJoinPolicy::idle).
+constexpr int64_t kRegionYieldAfterNs = 8000;
+
 struct ForkJoinClock {
   bool counter;
   double ticksPerNs;
-  // How long a job is open before waiters take over slots whose awake owners have not claimed
-  // them yet: taking them early only serializes the work on the taker.
+  // The limits above, in ticks.
   int64_t stealGrace;
-  // Workers stay warm only for jobs that average at most this long and this far apart.
   int64_t maxWarmGap;
   int64_t maxWarmLen;
-  // How long a region's caller spins on the region's last slots before it starts yielding its CPU
-  // (see ForkJoinPolicy::idle).
   int64_t regionYieldAfter;
 };
 
@@ -171,13 +181,35 @@ const ForkJoinClock& forkJoinClock() {
       c.ticksPerNs = ticksPerNs;
     }
 #endif // DISPENSO_HAS_TIMESTAMP
-    c.stealGrace = static_cast<int64_t>(4000 * c.ticksPerNs);
-    c.maxWarmGap = static_cast<int64_t>(300000 * c.ticksPerNs);
-    c.maxWarmLen = static_cast<int64_t>(300000 * c.ticksPerNs);
-    c.regionYieldAfter = static_cast<int64_t>(8000 * c.ticksPerNs);
+    c.stealGrace = static_cast<int64_t>(kStealGraceNs * c.ticksPerNs);
+    c.maxWarmGap = static_cast<int64_t>(kMaxWarmGapNs * c.ticksPerNs);
+    c.maxWarmLen = static_cast<int64_t>(kMaxWarmLenNs * c.ticksPerNs);
+    c.regionYieldAfter = static_cast<int64_t>(kRegionYieldAfterNs * c.ticksPerNs);
     return c;
   }();
   return clock;
+}
+
+// The producer's view of its job entry's pace: moving averages of the gap between jobs and of their
+// length, which set the warm window (see tryForkJoin).
+//
+// An exponential moving average giving the new sample a quarter of the weight: avg' = (3 avg + x)
+// / 4, in integer ticks. It follows a change of pace within a few jobs, while one odd gap or job
+// moves it by only a quarter of the difference. Zero means no sample yet; the first one seeds it.
+inline int64_t movingAverage(int64_t avg, int64_t sample) {
+  return avg != 0 ? (3 * avg + sample) / 4 : sample;
+}
+
+// Whether a newly computed warm window should be published. Every worker reads it after every
+// job, so a store invalidates that line in every worker's cache: it is stored only when it
+// switches between off (zero) and on, or moves by more than an eighth of its current value, so a
+// steady stream of similar jobs leaves the line shared.
+inline bool warmWindowChanged(int64_t oldTicks, int64_t newTicks) {
+  if ((oldTicks == 0) != (newTicks == 0)) {
+    return true;
+  }
+  int64_t diff = newTicks > oldTicks ? newTicks - oldTicks : oldTicks - newTicks;
+  return diff > oldTicks / 8;
 }
 
 inline int64_t forkJoinNow() {
@@ -939,7 +971,7 @@ bool ThreadPool::tryForkJoin(
   // Clamp the gap so a long idle period is forgotten after a few close jobs.
   int64_t gap =
       js.endTicks != 0 ? std::min(start - js.endTicks, 4 * clock.maxWarmGap) : clock.maxWarmGap;
-  js.gapAvgTicks = js.gapAvgTicks != 0 ? (3 * js.gapAvgTicks + gap) / 4 : gap;
+  js.gapAvgTicks = movingAverage(js.gapAvgTicks, gap);
   if (entryIndex == 0) {
     // Keep workers warm for about twice the recent gap between jobs plus a job's length (a worker
     // that finishes early also waits out the rest of the job), but only for jobs that come at
@@ -949,13 +981,8 @@ bool ThreadPool::tryForkJoin(
     // are still working. Entry 0's jobs set the pace; the others open only while it is busy.
     bool warm = js.gapAvgTicks <= clock.maxWarmGap && js.lenAvgTicks <= clock.maxWarmLen &&
         js.gapAvgTicks <= js.lenAvgTicks;
-    // Workers read the window after each job; move it only when it changes by more than an
-    // eighth, so steady jobs do not invalidate the line every time.
     int64_t warmTicks = warm ? 2 * js.gapAvgTicks + js.lenAvgTicks : 0;
-    int64_t oldWarmTicks = fjs.warmTicks.load(std::memory_order_relaxed);
-    int64_t warmDiff =
-        warmTicks > oldWarmTicks ? warmTicks - oldWarmTicks : oldWarmTicks - warmTicks;
-    if ((warmTicks == 0) != (oldWarmTicks == 0) || warmDiff > oldWarmTicks / 8) {
+    if (warmWindowChanged(fjs.warmTicks.load(std::memory_order_relaxed), warmTicks)) {
       fjs.warmTicks.store(warmTicks, std::memory_order_relaxed);
     }
   }
@@ -1051,7 +1078,7 @@ bool ThreadPool::tryForkJoin(
   }
   js.endTicks = forkJoinNow();
   int64_t len = js.endTicks - start;
-  js.lenAvgTicks = js.lenAvgTicks != 0 ? (3 * js.lenAvgTicks + len) / 4 : len;
+  js.lenAvgTicks = movingAverage(js.lenAvgTicks, len);
   // Every slot is claimed and finished, so no further claim can succeed; close the job.
   js.gen.store(closed + 2, std::memory_order_release);
   js.busy.store(false, std::memory_order_release);

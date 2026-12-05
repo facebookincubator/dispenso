@@ -23,14 +23,6 @@
 
 namespace dispenso {
 
-/**
- * Default pool-recursive inline load factor.  When a pool thread schedules
- * work and workRemaining exceeds numThreads * this factor, the work is
- * executed inline instead of queued.  Lower values (1.0) favor inlining
- * (good for pipeline data locality), higher values (3.0) favor distribution
- * (good for wide graph parallelism).
- **/
-constexpr float kDefaultPoolRecursiveLoadFactor = 3.0f;
 class TaskSetBase;
 
 namespace detail {

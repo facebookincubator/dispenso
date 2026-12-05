@@ -27,27 +27,27 @@ TEST(PoolWakeState, ConstructionZeroThreads) {
 }
 
 TEST(PoolWakeState, ConstructionBasic) {
-  PoolWakeState state(16, 8);
+  PoolWakeState state(16);
   EXPECT_EQ(state.numThreads(), 16);
   EXPECT_EQ(state.numGroups(), 2);
   EXPECT_EQ(state.groupSize(), 8);
 }
 
 TEST(PoolWakeState, ConstructionMultipleGroups) {
-  PoolWakeState state(64, 8);
+  PoolWakeState state(64);
   EXPECT_EQ(state.numThreads(), 64);
   EXPECT_EQ(state.numGroups(), 8);
   EXPECT_EQ(state.groupSize(), 8);
 }
 
 TEST(PoolWakeState, ConstructionPartialLastGroup) {
-  PoolWakeState state(20, 8);
+  PoolWakeState state(20);
   EXPECT_EQ(state.numThreads(), 20);
   EXPECT_EQ(state.numGroups(), 3);
 }
 
 TEST(PoolWakeState, ConstructionCustomGroupSize) {
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   EXPECT_EQ(state.numThreads(), 32);
   EXPECT_EQ(state.numGroups(), 4);
   EXPECT_EQ(state.groupSize(), 8);
@@ -106,10 +106,10 @@ TEST(PoolWakeState, MultipleSleepers) {
 }
 
 TEST(PoolWakeState, SleepersAcrossGroups) {
-  PoolWakeState state(32, 16);
+  PoolWakeState state(32);
 
   state.enterSleep(0); // Group 0
-  state.enterSleep(16); // Group 1
+  state.enterSleep(16); // Group 2
 
   EXPECT_TRUE(state.isSleeping(0));
   EXPECT_TRUE(state.isSleeping(16));
@@ -118,7 +118,7 @@ TEST(PoolWakeState, SleepersAcrossGroups) {
   int32_t b = state.claimAndWakeOne();
   ASSERT_GE(a, 0);
   ASSERT_GE(b, 0);
-  EXPECT_NE(a / 16, b / 16);
+  EXPECT_NE(a / PoolWakeState::kGroupSize, b / PoolWakeState::kGroupSize);
   EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
@@ -139,7 +139,7 @@ TEST(PoolWakeState, CascadeWakeSeedNoSleepers) {
 
 TEST(PoolWakeState, CascadeWakeSeedWakesSeedGroup) {
   // 32 threads, gs=8, 4 groups. Sleeper in g0 ensures producer wakes g0.
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   state.enterSleep(2);
   uint32_t epochBefore = state.waiterFor(2).current();
 
@@ -202,10 +202,10 @@ TEST(PoolWakeState, ClaimAndWakeOneNoDuplicate) {
 }
 
 TEST(PoolWakeState, WakeRangeWakesInRange) {
-  PoolWakeState state(32, 16); // groupSize 16 → group 0: 0..15, group 1: 16..31
+  PoolWakeState state(32); // groups of 8: group 0 is 0..7, group 2 is 16..23
 
   state.enterSleep(0); // group 0
-  state.enterSleep(16); // group 1
+  state.enterSleep(16); // group 2
 
   uint32_t eGroup0 = state.waiterFor(0).current();
   uint32_t eGroup1 = state.waiterFor(16).current();
@@ -217,7 +217,7 @@ TEST(PoolWakeState, WakeRangeWakesInRange) {
   state.wakeRange(8);
 
   EXPECT_NE(state.waiterFor(0).current(), eGroup0); // group 0 woken
-  EXPECT_EQ(state.waiterFor(16).current(), eGroup1); // group 1 untouched
+  EXPECT_EQ(state.waiterFor(16).current(), eGroup1); // group 2 untouched
 }
 
 // =============================================================================
@@ -226,7 +226,7 @@ TEST(PoolWakeState, WakeRangeWakesInRange) {
 
 TEST(PoolWakeState, CascadeWakeSeedPartialCount) {
   // gs=8, 32 threads, 4 groups. With count=16, only g0 and g1 are in range.
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   state.enterSleep(0); // g0
   state.enterSleep(8); // g1
   state.enterSleep(16); // g2 — OUT of range for count=16
@@ -247,7 +247,7 @@ TEST(PoolWakeState, CascadeTargetForLevel1) {
   // 32 threads, gs=8, 4 groups.
   // Level 1: g0's threads 0..7 cascade to g1..g4 (but only 3 cascade slots
   // are filled since there are only 3 other groups).
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
 
   // g0's threads cascade to the level-1 targets g1, g2, g3.
   EXPECT_EQ(state.cascadeTargetFor(0, 32), 1);
@@ -261,7 +261,7 @@ TEST(PoolWakeState, CascadeTargetForLevel1) {
 TEST(PoolWakeState, CascadeTargetForCountGate) {
   // gs=8, 32 threads. With count=16 only g0/g1 are in range; cascade
   // targets that point at g2/g3 should be filtered out.
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
 
   EXPECT_EQ(state.cascadeTargetFor(0, 32), 1);
   EXPECT_EQ(state.cascadeTargetFor(0, 16), 1); // g1 still in range
@@ -271,7 +271,7 @@ TEST(PoolWakeState, CascadeTargetForCountGate) {
 
 TEST(PoolWakeState, CascadeTargetForLevel2) {
   // 192 threads, gs=8, 24 groups. Forces level-2 cascade.
-  PoolWakeState state(192, 8);
+  PoolWakeState state(192);
 
   // Level 1: g0's 8 threads cascade to g1..g8.
   for (int i = 0; i < 8; ++i) {
@@ -292,7 +292,7 @@ TEST(PoolWakeState, CascadeTargetForLevel2) {
 }
 
 TEST(PoolWakeState, CascadeWakeIndividualGroup) {
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   // Sleeper in g2 should be woken via cascadeWake(g2).
   state.enterSleep(16);
   uint32_t before = state.waiterFor(16).current();
@@ -301,7 +301,7 @@ TEST(PoolWakeState, CascadeWakeIndividualGroup) {
 }
 
 TEST(PoolWakeState, CascadeWakeEmptyGroupOnlyBumps) {
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   // No sleepers in g2 — cascadeWake should still bump (no syscall).
   uint32_t before = state.waiterFor(16).current();
   state.cascadeWake(2);

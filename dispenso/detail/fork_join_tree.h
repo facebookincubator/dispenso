@@ -63,7 +63,8 @@ namespace detail {
 
 class ForkJoinTree {
  public:
-  static constexpr size_t kFanout = 8;
+  static constexpr size_t kFanout = 8; // A power of two (the tree masks with it).
+  static_assert((kFanout & (kFanout - 1)) == 0, "the tree masks with kFanout");
   static constexpr size_t kMaxSlots = (size_t{1} << 24) - 1;
   static constexpr size_t kMaxLevels = 9; // 8^8 slots fit in levels 0..7 plus the top.
 
@@ -75,31 +76,43 @@ class ForkJoinTree {
 
   // The tree shape of one job. Level 0 holds the slots; levels 1.. hold groups of kFanout
   // nodes of the level below. The top level (levels - 1) has at most kFanout nodes, which the
-  // caller scans.
+  // caller scans. All levels' mailboxes share one array, level by level from the bottom.
   struct Shape {
     size_t numSlots;
     size_t levels;
-    size_t count[kMaxLevels];
-    size_t offset[kMaxLevels];
+    // How many nodes level l has: numSlots at level 0, then each level rounds up a kFanout-th of
+    // the one below.
+    size_t nodes[kMaxLevels];
+    // Where level l's mailboxes start in the mailbox array: after every lower level's.
+    size_t firstBox[kMaxLevels];
 
     explicit Shape(size_t slots) : numSlots(slots), levels(1) {
-      count[0] = slots;
-      offset[0] = 0;
-      while (count[levels - 1] > kFanout) {
-        count[levels] = (count[levels - 1] + kFanout - 1) / kFanout;
-        offset[levels] = offset[levels - 1] + count[levels - 1];
+      nodes[0] = slots;
+      firstBox[0] = 0;
+      while (nodes[levels - 1] > kFanout) {
+        nodes[levels] = (nodes[levels - 1] + kFanout - 1) / kFanout;
+        firstBox[levels] = firstBox[levels - 1] + nodes[levels - 1];
         ++levels;
       }
     }
 
     size_t numMailboxes() const {
-      return offset[levels - 1] + count[levels - 1];
+      return firstBox[levels - 1] + nodes[levels - 1];
+    }
+
+    // Mailboxes a job of numSlots slots needs, without building its whole shape.
+    static size_t mailboxesFor(size_t numSlots) {
+      size_t total = numSlots;
+      for (size_t n = numSlots; n > kFanout; total += n) {
+        n = (n + kFanout - 1) / kFanout;
+      }
+      return total;
     }
 
     // Children of a group (level >= 1).
     size_t children(size_t level, size_t idx) const {
       size_t first = idx * kFanout;
-      size_t below = count[level - 1];
+      size_t below = nodes[level - 1];
       return below - first < kFanout ? below - first : kFanout;
     }
 
@@ -108,7 +121,8 @@ class ForkJoinTree {
     size_t leads(size_t slot) const {
       size_t level = 0;
       size_t span = 1;
-      while (level + 1 < levels && slot % (span * kFanout) == 0) {
+      // span is a power of kFanout, so a power of two: a mask replaces the modulo.
+      while (level + 1 < levels && (slot & (span * kFanout - 1)) == 0) {
         span *= kFanout;
         ++level;
       }
@@ -135,7 +149,7 @@ class ForkJoinTree {
   // it; new storage is tagged with closedGen so that those readers see it as newer and back
   // off, while the next job sees it as older (empty).
   void reserve(size_t numSlots, uint64_t closedGen) {
-    size_t needed = Shape(numSlots).numMailboxes();
+    size_t needed = Shape::mailboxesFor(numSlots);
     if (needed <= capacity_) {
       return;
     }
@@ -316,7 +330,7 @@ class ForkJoinTree {
   template <typename Policy>
   void joinAll(const View& v, Policy& policy) const {
     size_t top = v.shape.levels - 1;
-    for (size_t i = 0; i < v.shape.count[top]; ++i) {
+    for (size_t i = 0; i < v.shape.nodes[top]; ++i) {
       join(v, top, i, policy);
     }
   }
@@ -331,7 +345,7 @@ class ForkJoinTree {
   static constexpr uint64_t kDone = 2;
 
   std::atomic<uint64_t>& box(const View& v, size_t level, size_t idx) const {
-    return v.boxes[v.shape.offset[level] + idx].word;
+    return v.boxes[v.shape.firstBox[level] + idx].word;
   }
 
   static uint64_t tag(uint64_t gen, uint64_t state) {
@@ -393,12 +407,13 @@ class ForkJoinTree {
       return;
     }
     size_t n = v.shape.numSlots;
-    size_t base = nearSlot - nearSlot % span;
+    // span is a power of kFanout (so of two): masks, not modulo.
+    size_t base = nearSlot & ~(span - 1);
     size_t limit = base + span < n ? base + span : n;
-    size_t start = nearSlot - nearSlot % kFanout;
+    size_t start = nearSlot & ~(kFanout - 1);
     for (size_t i = 0; i < limit - base; i += kFanout) {
       size_t first = base + (start - base + i) % (limit - base);
-      first -= first % kFanout;
+      first &= ~(kFanout - 1);
       if (v.shape.levels > 1 && done(v, 1, first / kFanout)) {
         continue;
       }
