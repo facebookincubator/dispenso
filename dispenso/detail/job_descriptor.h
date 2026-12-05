@@ -10,10 +10,14 @@
 // A fork-join job is described by a struct deriving from JobDescriptor: the base holds the
 // function that runs one of the job's slots, and the derived type carries whatever its slots need
 // (a range and how it is cut, the functor, the task set the slots run as part of). The caller
-// fills one in, usually on its stack and one cache line in all, and hands it to the pool
-// (detail::ForkJoinAccess::runJob); every participant reads it, and nothing else of the caller's.
-// The pool publishes a pointer to it in one of its job entries, so several jobs can be open at
-// once.
+// fills one in, often one cache line in all, in memory it owns until the job closes (dispenso's
+// own jobs use job scratch or the descriptor cache, so no hot neighbour on the caller's stack
+// shares its 4 KB block), and hands it to the pool (detail::ForkJoinAccess::runJob); every
+// participant reads it, and nothing else of the caller's. The pool publishes a pointer to it in
+// one of its job entries, so several jobs can be open at once.
+//
+// Not a public extension point: descriptors, ownership modes and detail::ForkJoinAccess are
+// internal to dispenso's algorithms and may change in any release.
 
 #pragma once
 
