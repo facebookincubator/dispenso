@@ -18,9 +18,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -875,6 +878,69 @@ TEST(TimedTaskTest, CallbackReplacesItsOwnHandle) {
   published.store(true, std::memory_order_release);
   EXPECT_TRUE(becomesTrue(replaced));
   handle.reset();
+}
+
+namespace {
+// Queues invocations until runAll(), which runs them on the calling thread.
+struct ManualInvoker {
+  template <typename F>
+  void schedule(F&& f, dispenso::ForceQueuingTag) {
+    std::lock_guard<std::mutex> lk(mutex);
+    queued.emplace_back(std::forward<F>(f));
+  }
+  template <typename F>
+  void schedule(F&& f) {
+    schedule(std::forward<F>(f), dispenso::ForceQueuingTag{});
+  }
+  size_t size() {
+    std::lock_guard<std::mutex> lk(mutex);
+    return queued.size();
+  }
+  void runAll() {
+    std::vector<std::function<void()>> run;
+    {
+      std::lock_guard<std::mutex> lk(mutex);
+      run.swap(queued);
+    }
+    for (auto& f : run) {
+      f();
+    }
+  }
+  std::mutex mutex;
+  std::vector<std::function<void()>> queued;
+};
+} // namespace
+
+// Timer A's callback runs timer B's invocation inline, and B replaces A's handle: the assignment
+// must not wait for A's callback, which is suspended below it on the same stack.
+TEST(TimedTaskTest, NestedCallbackReplacesOuterHandle) {
+  dispenso::ImmediateInvoker immediate;
+  ManualInvoker manual;
+  dispenso::TimedTaskScheduler scheduler;
+  std::unique_ptr<dispenso::TimedTask> outer;
+  std::atomic<bool> published(false);
+  std::atomic<bool> replaced(false);
+  auto inner = scheduler.schedule(
+      manual,
+      [&]() {
+        *outer = scheduler.schedule(immediate, []() { return false; }, dispenso::getTime() + 30.0);
+        replaced.store(true);
+        return false;
+      },
+      dispenso::getTime());
+  outer.reset(new dispenso::TimedTask(scheduler.schedule(
+      immediate,
+      [&]() {
+        while (!published.load(std::memory_order_acquire) || manual.size() == 0) {
+          std::this_thread::yield();
+        }
+        manual.runAll();
+        return false;
+      },
+      dispenso::getTime() + 0.005)));
+  published.store(true, std::memory_order_release);
+  EXPECT_TRUE(becomesTrue(replaced));
+  outer.reset();
 }
 
 #if defined(__cpp_exceptions)
