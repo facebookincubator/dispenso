@@ -54,6 +54,10 @@ jobs:
             cc: clang
             cxx: clang++
             cmake_args: -DCMAKE_CXX_STANDARD=20
+          # Linux - the portable (mutex-based) notifiers, which no other platform here uses
+          - name: Linux GCC portable notifiers
+            os: ubuntu-latest
+            cmake_args: -DCMAKE_CXX_STANDARD=17 -DDISPENSO_PORTABLE_NOTIFIERS=ON
           # macOS - C++20 with static library
           - name: macOS C++20 static
             os: macos-latest

@@ -47,7 +47,10 @@ class TimedTask {
 
   TimedTask& operator=(const TimedTask&) = delete;
   TimedTask& operator=(TimedTask&& other) {
-    impl_ = std::move(other.impl_);
+    if (this != &other) {
+      release();
+      impl_ = std::move(other.impl_);
+    }
     return *this;
   }
 
@@ -56,8 +59,7 @@ class TimedTask {
    * progress will complete).
    **/
   void cancel() {
-    impl_->timesToRun.store(0, std::memory_order_release);
-    impl_->flags.fetch_or(detail::kFFlagsCancelled, std::memory_order_release);
+    impl_->cancel();
   }
 
   /**
@@ -86,19 +88,20 @@ class TimedTask {
    *
    **/
   ~TimedTask() {
-    if (!impl_ || impl_->flags.load(std::memory_order_acquire) & detail::kFFlagsDetached) {
-      return;
-    }
-    cancel();
-    while (impl_->inProgress.load(std::memory_order_acquire)) {
-    }
-    // Now we can safely destroy the underlying function.  We do this here because we can't risk
-    // that func may call code in it's destructor that may no longer be relevant after this
-    // TimedTask destructor completes.
-    impl_->func = {};
+    release();
   }
 
  private:
+  // Unless detached: cancels the task, waits for an invocation running on another thread, and
+  // destroys the callback, since it may refer to things that do not outlive this handle. An
+  // invocation still queued is skipped when it runs.
+  void release() {
+    if (!impl_ || impl_->flags.load(std::memory_order_acquire) & detail::kFFlagsDetached) {
+      return;
+    }
+    impl_->cancelAndRelease();
+  }
+
   template <typename Schedulable, typename F>
   TimedTask(
       Schedulable& sched,

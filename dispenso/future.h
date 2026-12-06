@@ -709,6 +709,14 @@ auto when_all(ConcurrentTaskSet& taskSet, Futures&&... futures)
  * @note when_any does not cancel the losing inputs.  If they are tasks scheduled into a TaskSet,
  * the caller may use TaskSet::cancel() to ask cooperatively-cancellable tasks to exit early.
  *
+ * @note Waiting on the result (get() or wait()) usually returns as soon as any input is ready.
+ * When no input has started (every pool thread busy), or the waiting thread is a pool thread or
+ * inside a future and the started inputs have not finished within about 1 ms, the wait runs an
+ * unstarted input on the calling thread, so it cannot strand; it then returns only once that
+ * input's function has returned, even if another input became ready first (the result still names
+ * the first). Inputs that take long and must not delay the waiter should be started on threads
+ * that are free (std::launch::async on a pool with spare threads) before waiting.
+ *
  **/
 // The trailing `iterator_traits<InputIt>::value_type` default constrains this
 // overload to real iterators. Without it, a two-future call such as
@@ -727,6 +735,9 @@ Future<size_t> when_any(InputIt first, InputIt last);
  *
  * @return A Future containing the argument index of the first to become ready.  If no inputs are
  * given, returns SIZE_MAX as a sentinel.
+ *
+ * @note As for the iterator overload, a wait on the result may run an unstarted input on the
+ * calling thread and return only once it finishes.
  **/
 template <class... Futures>
 auto when_any(Futures&&... futures) -> Future<size_t>;

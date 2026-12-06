@@ -14,7 +14,11 @@
 
 #pragma once
 
+#include <chrono>
+#include <thread>
+
 #include <dispenso/platform.h>
+#include <dispenso/tsan_annotations.h>
 
 #include <dispenso/detail/completion_event_impl.h>
 
@@ -48,7 +52,16 @@ class CompletionEvent {
    * Peek to see if the event has been notified in any thread
    **/
   bool completed() const {
-    return impl_.intrusiveStatus().load(std::memory_order_acquire);
+    const bool done = impl_.intrusiveStatus().load(std::memory_order_acquire);
+#if DISPENSO_HAS_TSAN
+    // Callers often poll this in a loop. Under TSAN every atomic access to the event goes through
+    // the sanitizer's own lock for its address, and enough pollers can starve the notifier's
+    // compare-exchange indefinitely, so back off there (as ConcurrentVector's spinners do).
+    if (!done) {
+      std::this_thread::sleep_for(std::chrono::microseconds(1));
+    }
+#endif // DISPENSO_HAS_TSAN
+    return done;
   }
 
   /**

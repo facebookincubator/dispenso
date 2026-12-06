@@ -690,3 +690,49 @@ TEST(Pipeline, StageLimitHoldsWithOutsideHelpers) {
   EXPECT_EQ(consumed.load(), 400);
   EXPECT_LE(maxRunning.load(), kLimit);
 }
+
+namespace {
+// An over-aligned item whose move may throw (so the pipeline boxes it between stages).
+struct alignas(64) AlignedItem {
+  AlignedItem() = default;
+  explicit AlignedItem(int v) : value(v) {}
+  AlignedItem(AlignedItem&& o) noexcept(false) : value(o.value) {}
+  AlignedItem& operator=(AlignedItem&& o) noexcept(false) {
+    value = o.value;
+    return *this;
+  }
+  int value = 0;
+};
+} // namespace
+
+TEST(Pipeline, OverAlignedItemsWithThrowingMoves) {
+  dispenso::ThreadPool pool(4);
+  static constexpr int kItems = 1000;
+  int produced = 0;
+  std::atomic<int64_t> sum(0);
+  std::atomic<int> misaligned(0);
+  dispenso::pipeline(
+      pool,
+      [&produced]() -> dispenso::OpResult<AlignedItem> {
+        if (produced == kItems) {
+          return {};
+        }
+        return AlignedItem(produced++);
+      },
+      dispenso::stage(
+          [&misaligned](AlignedItem&& item) {
+            if (reinterpret_cast<uintptr_t>(&item) % alignof(AlignedItem) != 0) {
+              misaligned.fetch_add(1);
+            }
+            return AlignedItem(item.value * 2);
+          },
+          dispenso::kStageNoLimit),
+      [&sum, &misaligned](AlignedItem&& item) {
+        if (reinterpret_cast<uintptr_t>(&item) % alignof(AlignedItem) != 0) {
+          misaligned.fetch_add(1);
+        }
+        sum.fetch_add(item.value);
+      });
+  EXPECT_EQ(sum.load(), int64_t{kItems} * (kItems - 1));
+  EXPECT_EQ(misaligned.load(), 0);
+}

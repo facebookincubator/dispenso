@@ -394,9 +394,7 @@ class Pipe<StageClass::kGenerator, CurStage, PipeNext> {
         // completion_->wait(0) because the count is never decremented.
         struct CompletionGuard {
           DISPENSO_INLINE ~CompletionGuard() {
-            if (completion->intrusiveStatus().fetch_sub(1, std::memory_order_acq_rel) == 1) {
-              completion->notify(0);
-            }
+            completion->fetchSubAndWake(1, 0);
           }
           CompletionEventImpl* completion;
         };

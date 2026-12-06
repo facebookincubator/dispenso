@@ -17,6 +17,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <stdexcept>
+#include <thread>
 
 using namespace std::chrono_literals;
 
@@ -758,3 +762,141 @@ TEST(TimedTaskTest, FunctionDestructionPostTaskDestruct) {
   // Goal: passed function destructor should never execute out here... if it does it will
   // incorrectly reference value that went out of scope
 }
+
+namespace {
+bool becomesTrue(const std::atomic<bool>& flag) {
+  auto until = std::chrono::steady_clock::now() + 10s;
+  while (!flag.load() && std::chrono::steady_clock::now() < until) {
+    std::this_thread::yield();
+  }
+  return flag.load();
+}
+} // namespace
+
+// The pool's only thread schedules a task due now and drops its handle before the task's
+// invocation (queued on that same thread) can run: dropping the handle must not wait for it.
+TEST(TimedTaskTest, HandleDroppedOnPoolsOnlyThreadDoesNotWaitForQueuedRun) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TimedTaskScheduler scheduler;
+  std::atomic<bool> returned(false);
+  std::atomic<bool> ran(false);
+  pool.schedule(
+      [&]() {
+        {
+          auto t = scheduler.schedule(
+              pool,
+              [&ran]() {
+                ran.store(true);
+                return false;
+              },
+              dispenso::getTime());
+        }
+        returned.store(true);
+      },
+      dispenso::ForceQueuingTag());
+  EXPECT_TRUE(becomesTrue(returned));
+}
+
+// Two invocations of a periodic task overlap and the first ends the task (returns false): the
+// callback, and what it captures, stays alive until the second returns.
+TEST(TimedTaskTest, OverlappingInvocationsKeepTheCallbackAlive) {
+  dispenso::ThreadPool pool(2);
+  dispenso::TimedTaskScheduler scheduler;
+  std::atomic<int> started(0);
+  std::atomic<bool> firstReturned(false);
+  std::atomic<bool> release(false);
+  auto resource = std::make_shared<int>(17);
+  std::weak_ptr<int> weak = resource;
+  {
+    auto t = scheduler.schedule(
+        pool,
+        [owned = std::move(resource), &started, &firstReturned, &release]() {
+          if (started.fetch_add(1) == 0) {
+            while (started.load() < 2) {
+              std::this_thread::yield();
+            }
+            firstReturned.store(true);
+            return false;
+          }
+          while (!release.load()) {
+            std::this_thread::yield();
+          }
+          return true;
+        },
+        dispenso::getTime() + 0.001,
+        0.002,
+        2);
+    ASSERT_TRUE(becomesTrue(firstReturned));
+    // The second invocation is still inside the callback.
+    std::this_thread::sleep_for(10ms);
+    EXPECT_FALSE(weak.expired());
+    release.store(true);
+  }
+  // The handle is gone: the callback has been destroyed.
+  EXPECT_TRUE(weak.expired());
+}
+
+// Move-assigning over a handle that was not detached cancels its task, as destroying it would.
+TEST(TimedTaskTest, MoveAssignCancelsTheReplacedTask) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TimedTaskScheduler scheduler;
+  std::atomic<bool> oldRan(false);
+  auto t = scheduler.schedule(
+      pool,
+      [&oldRan]() {
+        oldRan.store(true);
+        return false;
+      },
+      dispenso::getTime() + 0.1);
+  t = scheduler.schedule(pool, []() { return false; }, dispenso::getTime() + 10.0);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(oldRan.load());
+}
+
+// A callback may replace its own handle (cancelling itself): the assignment must not wait for the
+// callback it is called from.
+TEST(TimedTaskTest, CallbackReplacesItsOwnHandle) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TimedTaskScheduler scheduler;
+  std::unique_ptr<dispenso::TimedTask> handle;
+  std::atomic<bool> published(false);
+  std::atomic<bool> replaced(false);
+  handle.reset(new dispenso::TimedTask(scheduler.schedule(
+      pool,
+      [&]() {
+        while (!published.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        *handle = scheduler.schedule(pool, []() { return false; }, dispenso::getTime() + 30.0);
+        replaced.store(true);
+        return false;
+      },
+      dispenso::getTime() + 0.005)));
+  published.store(true, std::memory_order_release);
+  EXPECT_TRUE(becomesTrue(replaced));
+  handle.reset();
+}
+
+#if defined(__cpp_exceptions)
+// A callback that throws (the exception goes to its task set) still leaves the task destructible.
+TEST(TimedTaskTest, ThrowingCallbackThenDestroy) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TaskSet set(pool);
+  dispenso::TimedTaskScheduler scheduler;
+  std::atomic<bool> destroyed(false);
+  std::thread t([&]() {
+    {
+      auto timer = scheduler.schedule(
+          set, []() -> bool { throw std::runtime_error("callback"); }, dispenso::getTime());
+      EXPECT_THROW(set.wait(), std::runtime_error);
+    }
+    destroyed.store(true);
+  });
+  EXPECT_TRUE(becomesTrue(destroyed));
+  if (destroyed.load()) {
+    t.join();
+  } else {
+    t.detach();
+  }
+}
+#endif // __cpp_exceptions
