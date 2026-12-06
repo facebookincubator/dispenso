@@ -18,7 +18,7 @@ namespace detail {
 // Per-group range for decoupled-atomic dynamic parallel_for. Each group of
 // threads shares an L3-local atomic index over a contiguous sub-range of
 // chunks, eliminating cross-CCD cache-line bouncing on many-core machines.
-struct alignas(kDestructiveInterferenceSize) GroupRange {
+struct DISPENSO_INTERFERENCE_ALIGNED GroupRange {
   std::atomic<size_t> index{0};
   size_t startChunk{0};
   size_t numGroupChunks{0};
@@ -26,7 +26,7 @@ struct alignas(kDestructiveInterferenceSize) GroupRange {
 
 // Header stored at the front of a single aligned allocation that holds the
 // exit counter followed by the GroupRange array.
-struct alignas(kDestructiveInterferenceSize) GroupBlock {
+struct DISPENSO_INTERFERENCE_ALIGNED GroupBlock {
   std::atomic<size_t> exitCounter{0};
   size_t numGroups;
   size_t totalWorkers;
@@ -170,7 +170,7 @@ void parallel_for_dynamicMultiGroupImpl(
 // A blocking loop runs as kAdaptive's fork-join job with the chunk as its unit (see
 // par_for_adapt.h): claims of a time quantum's worth of chunks, range-halving steals in
 // topology order, and one call of the body per chunk. The task-based path below runs the
-// loop when it cannot (a non-blocking loop, a busy job slot, 2^32 chunks or more).
+// loop when it cannot (a non-blocking loop, a busy job entry, 2^32 chunks or more).
 //
 // In the task-based path workers are partitioned into groups of ~16 threads, each with its own
 // atomic index over a contiguous sub-range of chunks. When the total

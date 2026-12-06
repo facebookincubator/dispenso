@@ -76,7 +76,7 @@ constexpr float kAdaptStealQuanta = 2.0f;
 // Van der Corput probes over all slots, after the local victims.
 constexpr int kAdaptProbes = 4;
 // Slots registered per L2 group (enough for the SMT siblings of a core, or a small L2 cluster).
-struct alignas(kCacheLineSize) AdaptStripe {
+struct DISPENSO_CACHELINE_ALIGNED AdaptStripe {
   // Unclaimed units: begin in the low 32 bits, end in the high 32.
   std::atomic<uint64_t> range;
   // The runner's moving estimate of ticks per unit; 0 until its first claim. Thieves read it to
@@ -296,7 +296,7 @@ struct AdaptDesc : JobDescriptor {
 
 // Runs a blocking kAdaptive loop over [start, end) (a whole number of granularity-sized runs) as
 // a fork-join job of numSlots slots, using states[0, numSlots). Returns false without running
-// anything when the loop does not fit (2^32 - 1 units or more) or the pool's job slot is busy;
+// anything when the loop does not fit (2^32 - 1 units or more) or the pool's job entry is busy;
 // the caller then dispatches another way.
 template <
     bool kCopyBody = false,

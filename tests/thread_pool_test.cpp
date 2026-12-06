@@ -829,7 +829,7 @@ TEST(ThreadPool, ForkJoinRejectsUnsupportedJobs) {
   }
 }
 
-// A job opened from inside another job runs in another job slot while one is free; every
+// A job opened from inside another job runs in another job entry while one is free; every
 // accepted nested job runs each of its slots exactly once.
 TEST(ThreadPool, ForkJoinNestedJobsRunInOtherSlots) {
   dispenso::ThreadPool pool(4);
@@ -897,7 +897,7 @@ TEST(ThreadPool, ForkJoinTypedDescriptorRunsEverySlotOnce) {
   }
 }
 
-// With every job slot held, another job is refused (the caller dispatches another way); once a
+// With every job entry held, another job is refused (the caller dispatches another way); once a
 // slot frees, it is accepted again.
 TEST(ThreadPool, ForkJoinAllSlotsBusyIsRejected) {
   dispenso::ThreadPool pool(8);
@@ -914,8 +914,8 @@ TEST(ThreadPool, ForkJoinAllSlotsBusyIsRejected) {
       }
     }
   };
-  // Outside threads each hold a job slot with a job whose caller slot blocks.
-  constexpr int kSlots = static_cast<int>(ForkJoinAccess::kJobSlots);
+  // Outside threads each hold a job entry with a job whose caller slot blocks.
+  constexpr int kSlots = static_cast<int>(ForkJoinAccess::kJobEntries);
   std::vector<std::thread> holders;
   for (int i = 0; i < kSlots; ++i) {
     holders.emplace_back([&]() { ForkJoinAccess::tryForkJoin(pool, 2, 1, 0, block, &hold); });

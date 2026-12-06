@@ -99,7 +99,7 @@ void for_each_n_schedule(
   };
   using RunChunk = decltype(runChunk);
 
-  // A waiting for_each runs as a fork-join job when a job slot is free: one slot per chunk,
+  // A waiting for_each runs as a fork-join job when a job entry is free: one slot per chunk,
   // owned like a static parallel_for's. The descriptor lives in the
   // calling thread's job scratch, not on its stack (see JobScratch).
   if (options.wait && numThreads > 1 && ForkJoinAccess::isTaskSet<TaskSetT>()) {

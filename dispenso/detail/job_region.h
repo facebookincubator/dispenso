@@ -114,7 +114,7 @@ struct RegionTaskOf : RegionTask {
 // A participant's record: its deque, which other participants steal from. Records live in their
 // job's block (see RegionJob::create); a record's deque is empty whenever no region is running in
 // the block, so a reused block needs no reset.
-struct alignas(kDestructiveInterferenceSize) RegionRecord {
+struct DISPENSO_INTERFERENCE_ALIGNED RegionRecord {
   static constexpr size_t kDequeCapacity = 64;
   ChaseLevDeque<RegionTask*, kDequeCapacity> deque;
   // Owner-only: whether the record's thread is inside the region now (a rejoin token it picks up
@@ -134,7 +134,7 @@ struct alignas(kDestructiveInterferenceSize) RegionRecord {
 
 // The part of a region's block that outlives each region in it: a count of the regions it has
 // held, which tells a record whether its owner-only notes are about this region.
-struct alignas(kDestructiveInterferenceSize) RegionBlockState {
+struct DISPENSO_INTERFERENCE_ALIGNED RegionBlockState {
   std::atomic<uint64_t> gen{0};
 };
 
@@ -296,7 +296,7 @@ struct RegionJob : JobDescriptor {
   std::exception_ptr exception;
   // Parked participants (asleep on waiter). Read by every push; written only when someone parks or
   // wakes, so the read stays a cache hit while nobody parks.
-  struct alignas(kDestructiveInterferenceSize) IdleCounts {
+  struct DISPENSO_INTERFERENCE_ALIGNED IdleCounts {
     std::atomic<int32_t> parked{0};
   } idle;
   alignas(kDestructiveInterferenceSize) EpochWaiter waiter;
@@ -693,7 +693,7 @@ void jobSpawn(F&& f) {
 
 // Runs a region's root on the calling thread, outside any region: its spawns then run inline, so
 // the call returns only after they have. Without this a root run serially inside another region
-// (an outer region on another pool, or one that took every job slot) would spawn into that region,
+// (an outer region on another pool, or one that took every job entry) would spawn into that region,
 // and its children could run after the call returned, past the lifetime of what they reference.
 // A spawn that throws does not stop the others: finish() rethrows the first exception once the root
 // has returned, as a region does once its work has finished. Restores the caller's context
@@ -800,7 +800,7 @@ void jobRegion(ThreadPool& pool, F&& root) {
           job.rootSlot,
           JobOwnership::kSharedNoHelpers,
           &RegionJob::waitAsCaller)) {
-    // No job slot free: run it on this thread (spawns run inline outside a region).
+    // No job entry free: run it on this thread (spawns run inline outside a region).
     SerialRegion serial(ctx);
     rootFn();
     serial.finish();

@@ -23,14 +23,6 @@
 
 namespace dispenso {
 
-/**
- * Default pool-recursive inline load factor.  When a pool thread schedules
- * work and workRemaining exceeds numThreads * this factor, the work is
- * executed inline instead of queued.  Lower values (1.0) favor inlining
- * (good for pipeline data locality), higher values (3.0) favor distribution
- * (good for wide graph parallelism).
- **/
-constexpr float kDefaultPoolRecursiveLoadFactor = 3.0f;
 class TaskSetBase;
 
 namespace detail {
@@ -47,9 +39,6 @@ class FutureImplBase;
 class LimitGatedScheduler;
 
 struct SchedulePlacedWrapper;
-
-DISPENSO_DLL_ACCESS void pushThreadTaskSet(TaskSetBase* tasks);
-DISPENSO_DLL_ACCESS void popThreadTaskSet();
 
 // The calling thread's stack of task sets whose tasks it is running (the innermost is
 // parentTaskSet()). Waits run other tasks, so the depth can exceed kMaxSize; past it, size keeps
@@ -110,7 +99,7 @@ class ParentTaskSetScope {
 // pushed (and the doneSeen hint beside it) and finishing threads write completed, so neither
 // side's writes invalidate the lines the other writes. (On x86 the adjacent-line prefetcher moves
 // 64-byte lines in 128-byte pairs, so kCacheLineSize apart is not enough.)
-struct alignas(kDestructiveInterferenceSize) TaskSetCounters {
+struct DISPENSO_INTERFERENCE_ALIGNED TaskSetCounters {
   std::atomic<ssize_t> pushed{0};
   mutable std::atomic<ssize_t> doneSeen{0};
   // A TaskSet's tasks finished on its owner's thread, counted by the owner

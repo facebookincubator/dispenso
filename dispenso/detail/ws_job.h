@@ -148,7 +148,7 @@ struct WsTaskOf : WsTask {
   }
 };
 
-struct alignas(kDestructiveInterferenceSize) WsRecord {
+struct DISPENSO_INTERFERENCE_ALIGNED WsRecord {
   static constexpr size_t kDequeCapacity = 64;
   ChaseLevDeque<WsTask*, kDequeCapacity> deque;
   // Tasks this thread pushed, and tasks this thread finished (wherever they were pushed). Each is

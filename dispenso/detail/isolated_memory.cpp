@@ -162,7 +162,7 @@ struct SlotTable {
 };
 constexpr SlotTable kSlots{};
 
-struct alignas(kDestructiveInterferenceSize) SlotHead {
+struct DISPENSO_INTERFERENCE_ALIGNED SlotHead {
   std::atomic<bool> locked{false};
   size_t count = 0;
 };
