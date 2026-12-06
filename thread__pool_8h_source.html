@@ -132,8 +132,8 @@ $(function(){initNavTree('thread__pool_8h_source.html',''); initResizable(true);
 <div class="line"><a id="l00031" name="l00031"></a><span class="lineno">   31</span><span class="preprocessor">#include &lt;<a class="code" href="cpu__set_8h.html">dispenso/cpu_set.h</a>&gt;</span></div>
 <div class="line"><a id="l00032" name="l00032"></a><span class="lineno">   32</span><span class="preprocessor">#include &lt;dispenso/detail/asymmetric_fence.h&gt;</span></div>
 <div class="line"><a id="l00033" name="l00033"></a><span class="lineno">   33</span><span class="preprocessor">#include &lt;dispenso/detail/fork_join_tree.h&gt;</span></div>
-<div class="line"><a id="l00034" name="l00034"></a><span class="lineno">   34</span><span class="preprocessor">#include &lt;dispenso/detail/job_descriptor.h&gt;</span></div>
-<div class="line"><a id="l00035" name="l00035"></a><span class="lineno">   35</span><span class="preprocessor">#include &lt;dispenso/detail/mapped_pages.h&gt;</span></div>
+<div class="line"><a id="l00034" name="l00034"></a><span class="lineno">   34</span><span class="preprocessor">#include &lt;dispenso/detail/isolated_memory.h&gt;</span></div>
+<div class="line"><a id="l00035" name="l00035"></a><span class="lineno">   35</span><span class="preprocessor">#include &lt;dispenso/detail/job_descriptor.h&gt;</span></div>
 <div class="line"><a id="l00036" name="l00036"></a><span class="lineno">   36</span><span class="preprocessor">#include &lt;dispenso/detail/math.h&gt;</span></div>
 <div class="line"><a id="l00037" name="l00037"></a><span class="lineno">   37</span><span class="preprocessor">#include &lt;dispenso/detail/per_thread_info.h&gt;</span></div>
 <div class="line"><a id="l00038" name="l00038"></a><span class="lineno">   38</span><span class="preprocessor">#include &lt;dispenso/detail/thread_pool_wake.h&gt;</span></div>
@@ -644,10 +644,10 @@ $(function(){initNavTree('thread__pool_8h_source.html',''); initResizable(true);
 <div class="line"><a id="l00616" name="l00616"></a><span class="lineno">  616</span>    <span class="comment">// long, or are further apart than they are long.</span></div>
 <div class="line"><a id="l00617" name="l00617"></a><span class="lineno">  617</span>    <span class="keyword">alignas</span>(<a class="code hl_variable" href="platform_8h.html#ae54d1f01822e49385f244d7c5b59df31">kDestructiveInterferenceSize</a>) std::atomic&lt;int64_t&gt; warmTicks{0};</div>
 <div class="line"><a id="l00618" name="l00618"></a><span class="lineno">  618</span>  };</div>
-<div class="line"><a id="l00619" name="l00619"></a><span class="lineno">  619</span>  <span class="comment">// In pages of its own (fjPages_), wherever the pool itself lives: the L2 streamer</span></div>
-<div class="line"><a id="l00620" name="l00620"></a><span class="lineno">  620</span>  <span class="comment">// prefetches within a 4K page, so a hot line of someone else&#39;s on the same page (say, a counter</span></div>
-<div class="line"><a id="l00621" name="l00621"></a><span class="lineno">  621</span>  <span class="comment">// next to a pool on the stack) would be dragged into every core polling the job slots.</span></div>
-<div class="line"><a id="l00622" name="l00622"></a><span class="lineno">  622</span>  detail::MappedPages fjPages_;</div>
+<div class="line"><a id="l00619" name="l00619"></a><span class="lineno">  619</span>  <span class="comment">// In isolation blocks of its own (fjBlock_), wherever the pool itself lives: the L2 streamer</span></div>
+<div class="line"><a id="l00620" name="l00620"></a><span class="lineno">  620</span>  <span class="comment">// prefetches within a 4K block, so a hot line of someone else&#39;s in the same block (say, a</span></div>
+<div class="line"><a id="l00621" name="l00621"></a><span class="lineno">  621</span>  <span class="comment">// counter next to a pool on the stack) would be dragged into every core polling the job slots.</span></div>
+<div class="line"><a id="l00622" name="l00622"></a><span class="lineno">  622</span>  detail::IsolatedBlock fjBlock_;</div>
 <div class="line"><a id="l00623" name="l00623"></a><span class="lineno">  623</span>  ForkJoinState* <span class="keyword">const</span> fj_;</div>
 <div class="line"><a id="l00624" name="l00624"></a><span class="lineno">  624</span>  ForkJoinState&amp; fj() {</div>
 <div class="line"><a id="l00625" name="l00625"></a><span class="lineno">  625</span>    <span class="keywordflow">return</span> *fj_;</div>

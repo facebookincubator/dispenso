@@ -362,7 +362,7 @@ $(function(){initNavTree('task__set_8h_source.html',''); initResizable(true); })
 <div class="line"><a id="l00386" name="l00386"></a><span class="lineno">  386</span>      ParentCascadeCancel registerForParentCancel,</div>
 <div class="line"><a id="l00387" name="l00387"></a><span class="lineno">  387</span>      ssize_t stealingLoadMultiplier = kDefaultStealingMultiplier,</div>
 <div class="line"><a id="l00388" name="l00388"></a><span class="lineno">  388</span>      <a class="code hl_enumeration" href="task__set_8h.html#a52c2043af468d8544e92cd1a22833535">TaskCost</a> cost = TaskCost::kHeavy)</div>
-<div class="line"><a id="l00389" name="l00389"></a><span class="lineno">  389</span>      : TaskSetBase(pool, registerForParentCancel, stealingLoadMultiplier, true), cost_(cost) {}</div>
+<div class="line"><a id="l00389" name="l00389"></a><span class="lineno">  389</span>      : TaskSetBase(pool, registerForParentCancel, stealingLoadMultiplier, true, cost) {}</div>
 </div>
 <div class="line"><a id="l00390" name="l00390"></a><span class="lineno">  390</span> </div>
 <div class="foldopen" id="foldopen00392" data-start="{" data-end="}">
@@ -749,15 +749,12 @@ $(function(){initNavTree('task__set_8h_source.html',''); initResizable(true); })
 <div class="line"><a id="l00847" name="l00847"></a><span class="lineno">  847</span>    }</div>
 <div class="line"><a id="l00848" name="l00848"></a><span class="lineno">  848</span>    <span class="keywordflow">return</span> ws-&gt;record(<span class="keyword">static_cast&lt;</span><span class="keywordtype">size_t</span><span class="keyword">&gt;</span>(ring)).deque.size() &gt; 0;</div>
 <div class="line"><a id="l00849" name="l00849"></a><span class="lineno">  849</span>  }</div>
-<div class="line"><a id="l00850" name="l00850"></a><span class="lineno">  850</span> </div>
-<div class="line"><a id="l00851" name="l00851"></a><span class="lineno">  851</span>  <a class="code hl_enumeration" href="task__set_8h.html#a52c2043af468d8544e92cd1a22833535">TaskCost</a> cost_{TaskCost::kHeavy};</div>
-<div class="line"><a id="l00852" name="l00852"></a><span class="lineno">  852</span>  std::atomic&lt;detail::WsJob*&gt; ws_{<span class="keyword">nullptr</span>};</div>
-<div class="line"><a id="l00853" name="l00853"></a><span class="lineno">  853</span>};</div>
+<div class="line"><a id="l00850" name="l00850"></a><span class="lineno">  850</span>};</div>
 </div>
-<div class="line"><a id="l00854" name="l00854"></a><span class="lineno">  854</span> </div>
-<div class="line"><a id="l00860" name="l00860"></a><span class="lineno"><a class="line" href="task__set_8h.html#aff0e5c216460dbadab4af999d2a5ebc7">  860</a></span>DISPENSO_DLL_ACCESS TaskSetBase* <a class="code hl_function" href="task__set_8h.html#aff0e5c216460dbadab4af999d2a5ebc7">parentTaskSet</a>();</div>
-<div class="line"><a id="l00861" name="l00861"></a><span class="lineno">  861</span> </div>
-<div class="line"><a id="l00862" name="l00862"></a><span class="lineno">  862</span>} <span class="comment">// namespace dispenso</span></div>
+<div class="line"><a id="l00851" name="l00851"></a><span class="lineno">  851</span> </div>
+<div class="line"><a id="l00857" name="l00857"></a><span class="lineno"><a class="line" href="task__set_8h.html#aff0e5c216460dbadab4af999d2a5ebc7">  857</a></span>DISPENSO_DLL_ACCESS TaskSetBase* <a class="code hl_function" href="task__set_8h.html#aff0e5c216460dbadab4af999d2a5ebc7">parentTaskSet</a>();</div>
+<div class="line"><a id="l00858" name="l00858"></a><span class="lineno">  858</span> </div>
+<div class="line"><a id="l00859" name="l00859"></a><span class="lineno">  859</span>} <span class="comment">// namespace dispenso</span></div>
 <div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html">dispenso::ConcurrentTaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="#l00373">task_set.h:373</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html_a0fa9f5439135d62f4c2c4ef22555552a"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html#a0fa9f5439135d62f4c2c4ef22555552a">dispenso::ConcurrentTaskSet::schedule</a></div><div class="ttdeci">void schedule(F &amp;&amp;f, bool skipRecheck=false, float poolRecursiveLoadFactor=kDefaultPoolRecursiveLoadFactor)</div><div class="ttdef"><b>Definition</b> <a href="#l00431">task_set.h:431</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html_a248cfe647d470b481b062b4d7f531151"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html#a248cfe647d470b481b062b4d7f531151">dispenso::ConcurrentTaskSet::ConcurrentTaskSet</a></div><div class="ttdeci">ConcurrentTaskSet(ThreadPool &amp;p, ssize_t stealingLoadMultiplier)</div><div class="ttdef"><b>Definition</b> <a href="#l00400">task_set.h:400</a></div></div>
