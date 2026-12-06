@@ -31,8 +31,8 @@
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/asymmetric_fence.h>
 #include <dispenso/detail/fork_join_tree.h>
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/detail/job_descriptor.h>
-#include <dispenso/detail/mapped_pages.h>
 #include <dispenso/detail/math.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/thread_pool_wake.h>
@@ -616,10 +616,10 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
     // long, or are further apart than they are long.
     alignas(kDestructiveInterferenceSize) std::atomic<int64_t> warmTicks{0};
   };
-  // In pages of its own (fjPages_), wherever the pool itself lives: the L2 streamer
-  // prefetches within a 4K page, so a hot line of someone else's on the same page (say, a counter
-  // next to a pool on the stack) would be dragged into every core polling the job slots.
-  detail::MappedPages fjPages_;
+  // In isolation blocks of its own (fjBlock_), wherever the pool itself lives: the L2 streamer
+  // prefetches within a 4K block, so a hot line of someone else's in the same block (say, a
+  // counter next to a pool on the stack) would be dragged into every core polling the job slots.
+  detail::IsolatedBlock fjBlock_;
   ForkJoinState* const fj_;
   ForkJoinState& fj() {
     return *fj_;

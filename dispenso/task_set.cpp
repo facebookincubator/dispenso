@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <new>
 
-#include <dispenso/detail/mapped_pages.h>
+#include <dispenso/detail/isolated_memory.h>
 #include <dispenso/detail/thread_state.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/detail/weyl_probe.h>
@@ -20,16 +20,17 @@ namespace dispenso {
 
 namespace detail {
 namespace {
-// Where the counters sit in their page: mid-page rather than at its start, since the pool's other
-// page-aligned data (job slots, region records) starts at offset 0, which maps to the same L1 set
-// on every page.
-size_t counterOffset() {
-  return MappedPages::pageSize() / 2;
-}
+// Where the counters sit in their isolation block: mid-block rather than at its start, since the
+// pool's other block-aligned data (job slots, region records) starts at offset 0, which maps to the
+// same L1 set in every block.
+constexpr size_t kCounterOffset = kIsolationBytes / 2;
+static_assert(
+    kCounterOffset + sizeof(TaskSetCounters) <= kIsolationBytes,
+    "counters must fit in their block past the offset");
 
-// Each thread reuses the pages it released itself first: warm in its cache and on its NUMA node,
-// as counters inline in a set on its stack would be. Other pages come from and go to allocPages'
-// central cache, as do the pages a thread still holds when it exits.
+// Each thread reuses the blocks it released itself first: warm in its cache and on its NUMA node,
+// as counters inline in a set on its stack would be. Other blocks come from and go to
+// allocIsolated's central cache, as do the blocks a thread still holds when it exits.
 } // namespace
 struct ThreadCounterPages {
   static constexpr size_t kPages = 2;
@@ -39,7 +40,7 @@ struct ThreadCounterPages {
 namespace {
 
 // Once the thread's cache is destroyed (thread exit), later task sets on this thread go to
-// allocPages directly.
+// allocIsolated directly.
 ThreadCounterPages* threadCounterPages() {
   ThreadState& s = threadState();
   if (s.counterPages == nullptr && !s.counterPagesGone) {
@@ -50,7 +51,7 @@ ThreadCounterPages* threadCounterPages() {
 }
 
 void freeCounterPage(TaskSetCounters* counters) {
-  freePages(PageSpan{reinterpret_cast<char*>(counters) - counterOffset(), 1});
+  freeIsolated(IsolatedSpan{reinterpret_cast<char*>(counters) - kCounterOffset, 1});
 }
 
 } // namespace
@@ -77,9 +78,8 @@ TaskSetCounters* acquireTaskSetCounters() {
       }
     }
   }
-  static_assert(sizeof(TaskSetCounters) <= 2048, "counters must fit in half of the smallest page");
-  char* page = static_cast<char*>(allocPages(1).data);
-  return new (page + counterOffset()) TaskSetCounters();
+  char* block = static_cast<char*>(allocIsolated(1).data);
+  return new (block + kCounterOffset) TaskSetCounters();
 }
 
 void releaseTaskSetCounters(TaskSetCounters* counters) {
