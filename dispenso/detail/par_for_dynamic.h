@@ -101,29 +101,43 @@ void parallel_for_dynamicMultiGroupImpl(
     // dereferenced afterwards.
     const size_t totalWorkersLocal = block->totalWorkers;
     const bool owned = block->heapOwned;
-    while (true) {
-      auto cur = gr.index.fetch_add(1, std::memory_order_relaxed);
-      if (cur >= gr.numGroupChunks) {
-        break;
+    // Every worker counts itself out exactly once, also when a chunk throws: the last one frees
+    // the block and runs the exit action (the no-wait tail).
+    auto exitWorker = [block, totalWorkersLocal, owned, numChunks, &exitAction]() {
+      // The acq_rel increment orders every worker's prior block accesses
+      // before the last worker's free.
+      auto prev = block->exitCounter.fetch_add(1, std::memory_order_acq_rel);
+      if (prev + 1 == totalWorkersLocal) {
+        exitAction(numChunks + static_cast<decltype(numChunks)>(totalWorkersLocal) - 1);
+        if (owned) {
+          detail::alignedFree(block);
+        }
       }
-      auto globalChunk =
-          static_cast<typename ChunkedRange<IntegerT>::size_type>(gr.startChunk + cur);
-      auto sidx = static_cast<IntegerT>(start + globalChunk * chunkSize);
-      if (globalChunk + 1 == numChunks) {
-        runBody(f, s, sidx, end);
-      } else {
-        runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+    };
+#if defined(__cpp_exceptions)
+    try {
+#endif // __cpp_exceptions
+      while (true) {
+        auto cur = gr.index.fetch_add(1, std::memory_order_relaxed);
+        if (cur >= gr.numGroupChunks) {
+          break;
+        }
+        auto globalChunk =
+            static_cast<typename ChunkedRange<IntegerT>::size_type>(gr.startChunk + cur);
+        auto sidx = static_cast<IntegerT>(start + globalChunk * chunkSize);
+        if (globalChunk + 1 == numChunks) {
+          runBody(f, s, sidx, end);
+        } else {
+          runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+        }
       }
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      exitWorker();
+      throw;
     }
-    // The acq_rel increment orders every worker's prior block accesses
-    // before the last worker's free.
-    auto prev = block->exitCounter.fetch_add(1, std::memory_order_acq_rel);
-    if (prev + 1 == totalWorkersLocal) {
-      exitAction(numChunks + static_cast<decltype(numChunks)>(totalWorkersLocal) - 1);
-      if (owned) {
-        detail::alignedFree(block);
-      }
-    }
+#endif // __cpp_exceptions
+    exitWorker();
   };
 
   {
@@ -144,7 +158,9 @@ void parallel_for_dynamicMultiGroupImpl(
     if (gIdx >= effectiveGroups) {
       gIdx = effectiveGroups - 1;
     }
-    worker(*it, gIdx);
+    // As one of the set's tasks, as the fork-join paths run the caller's share: an exception is
+    // kept for wait() instead of unwinding past the workers.
+    detail::ForkJoinAccess::runAsTask(taskSet, [&worker, &it, gIdx]() { worker(*it, gIdx); });
     taskSet.wait();
   }
 }
@@ -253,11 +269,36 @@ void parallel_for_dynamicImpl(
         break;
       }
       auto sidx = static_cast<IntegerT>(start + cur * chunkSize);
-      if (cur + 1 == numChunks) {
-        runBody(f, s, sidx, end);
-      } else {
-        runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+#if defined(__cpp_exceptions)
+      try {
+#endif // __cpp_exceptions
+        if (cur + 1 == numChunks) {
+          runBody(f, s, sidx, end);
+        } else {
+          runBody(f, s, sidx, static_cast<IntegerT>(sidx + chunkSize));
+        }
+#if defined(__cpp_exceptions)
+      } catch (...) {
+        // Leave as a worker that found no chunk does, so the exit count stays exact for whoever
+        // frees index (the no-wait path) and the exit action runs once. The rest of the loop is
+        // skipped: jump the index past the end in one step, as if this worker had claimed every
+        // remaining chunk and then numChunks, its exit (one add per chunk took 0.7 s for 10^8).
+        cur = index.load(std::memory_order_relaxed);
+        while (true) {
+          if (cur >= numChunks) {
+            cur = index.fetch_add(1, std::memory_order_acq_rel);
+            break;
+          }
+          if (index.compare_exchange_weak(
+                  cur, numChunks + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            cur = numChunks;
+            break;
+          }
+        }
+        exitAction(cur);
+        throw;
       }
+#endif // __cpp_exceptions
     }
   };
 
@@ -274,7 +315,9 @@ void parallel_for_dynamicImpl(
   if (wait) {
     auto it = states.begin();
     std::advance(it, static_cast<ptrdiff_t>(numToLaunch));
-    worker(*it);
+    // As one of the set's tasks, as the fork-join paths run the caller's share: an exception is
+    // kept for wait() instead of unwinding past the workers, which still use index (the caller's).
+    detail::ForkJoinAccess::runAsTask(taskSet, [&worker, &it]() { worker(*it); });
     taskSet.wait();
   }
 }
