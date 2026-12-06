@@ -7,8 +7,12 @@
 
 #include <dispenso/pool_allocator.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
+#include <new>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -20,6 +24,36 @@ TEST(PoolAllocator, SimpleMallocFree) {
   *buf = 'a';
 
   allocator.dealloc(buf);
+}
+
+// A slab size below the chunk size is raised to one chunk: every allocation is its own slab, of
+// at least chunkSize bytes, and the chunks are distinct and reusable.
+TEST(PoolAllocator, SlabSmallerThanChunk) {
+  std::vector<size_t> slabSizes;
+  dispenso::PoolAllocator allocator(
+      64,
+      16,
+      [&slabSizes](size_t bytes) {
+        slabSizes.push_back(bytes);
+        return ::malloc(bytes);
+      },
+      ::free);
+  std::vector<char*> bufs;
+  for (int i = 0; i < 8; ++i) {
+    bufs.push_back(allocator.alloc());
+    std::memset(bufs.back(), i, 64);
+  }
+  EXPECT_EQ(slabSizes.size(), 8u);
+  for (size_t bytes : slabSizes) {
+    EXPECT_GE(bytes, 64u);
+  }
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(bufs[static_cast<size_t>(i)][63], static_cast<char>(i));
+    allocator.dealloc(bufs[static_cast<size_t>(i)]);
+  }
+  char* again = allocator.alloc();
+  EXPECT_NE(again, nullptr);
+  allocator.dealloc(again);
 }
 
 TEST(PoolAllocator, TrackAllocations) {
@@ -327,3 +361,26 @@ TEST(PoolAllocator, ReuseAfterDealloc) {
   // Contents may have been overwritten, but that's expected
   allocator.dealloc(buf2);
 }
+
+#if defined(__cpp_exceptions)
+// A slab allocation that throws leaves the allocator usable: the next alloc() reaches the slab
+// allocator again instead of spinning on a lock left held.
+TEST(PoolAllocator, ThrowingSlabAllocationReleasesLock) {
+  int calls = 0;
+  dispenso::PoolAllocator allocator(
+      64,
+      256,
+      [&calls](size_t bytes) -> void* {
+        if (++calls == 1) {
+          throw std::bad_alloc();
+        }
+        return ::malloc(bytes);
+      },
+      ::free);
+  EXPECT_THROW(allocator.alloc(), std::bad_alloc);
+  char* p = allocator.alloc();
+  ASSERT_NE(p, nullptr);
+  EXPECT_EQ(calls, 2);
+  allocator.dealloc(p);
+}
+#endif // __cpp_exceptions
