@@ -228,9 +228,16 @@ inline std::vector<int> mandelbrotThreadCounts() {
   return counts;
 }
 
+// The large image starts at 8 threads: at 2 it takes 30-106 s per case (one iteration each; 6 of
+// the suite's 10 minutes on the 112-thread Xeon), and the medium image already covers 2 threads.
+// On machines with fewer than 8 CPUs it keeps the counts it has.
 static void CustomArguments(benchmark::internal::Benchmark* b) {
+  const std::vector<int> counts = mandelbrotThreadCounts();
   for (int dim : {kMediumDim, kLargeDim}) {
-    for (int i : mandelbrotThreadCounts()) {
+    for (int i : counts) {
+      if (dim == kLargeDim && i < 8 && counts.back() >= 8) {
+        continue;
+      }
       b->Args({i, dim});
     }
   }

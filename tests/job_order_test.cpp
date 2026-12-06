@@ -21,6 +21,12 @@
 // median lag at most 1, 90th percentile up to 8 and worst up to 12, the high ones in single runs
 // under load. The bounds sit between that and the reordering's size (median ~26, 90th percentile
 // ~46, worst ~50 for 50 jobs): the median is the discriminating one.
+//
+// Only the median is guaranteed. A busy CI runner has pushed one task in 200 to a lag of 28
+// (Windows, 2026-12-04) while the median and 90th percentile stayed at 0, so the 90th-percentile
+// and worst-case bounds are checked only in job_order_strict_test, the same file built with
+// DISPENSO_JOB_ORDER_STRICT and labelled flaky (run by the weekly timing workflow, not on pull
+// requests). They catch a few tasks stranded behind many jobs, which the median does not.
 
 #include <dispenso/parallel_for.h>
 #include <dispenso/parallel_invoke.h>
@@ -35,6 +41,13 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+
+// The strict copy gets its own suite name, so CTest sees distinct test names.
+#if defined(DISPENSO_JOB_ORDER_STRICT)
+#define JOB_ORDER_SUITE JobOrderStrict
+#else
+#define JOB_ORDER_SUITE JobOrder
+#endif
 
 namespace {
 
@@ -94,10 +107,12 @@ void expectInOrder(const Lags& lags, const char* what) {
   // The reordering this guards against puts the median near kJobs / 2 and the worst near kJobs.
   EXPECT_LE(median, 2) << what << ": most tasks waited for later jobs (p90 " << p90 << ", max "
                        << worst << ")";
+#if defined(DISPENSO_JOB_ORDER_STRICT)
   EXPECT_LE(p90, kJobs / 4) << what << ": many tasks waited for later jobs (median " << median
                             << ", max " << worst << ")";
   EXPECT_LE(worst, kJobs / 2) << what << ": a task waited for " << worst << " later jobs (median "
                               << median << ", p90 " << p90 << ")";
+#endif
 }
 
 // One thread alternates: run a job (the call returns when it is done), then queue tasks.
@@ -185,20 +200,20 @@ Lags concurrentJobsAndTasks(JobKind kind) {
 
 } // namespace
 
-TEST(JobOrder, TasksBetweenSerialInvokeJobs) {
+TEST(JOB_ORDER_SUITE, TasksBetweenSerialInvokeJobs) {
   expectInOrder(serialJobsThenTasks(JobKind::kParallelInvoke), "parallel_invoke jobs, one thread");
 }
 
-TEST(JobOrder, TasksBetweenSerialForJobs) {
+TEST(JOB_ORDER_SUITE, TasksBetweenSerialForJobs) {
   expectInOrder(serialJobsThenTasks(JobKind::kParallelFor), "parallel_for jobs, one thread");
 }
 
-TEST(JobOrder, TasksAmongConcurrentInvokeJobs) {
+TEST(JOB_ORDER_SUITE, TasksAmongConcurrentInvokeJobs) {
   expectInOrder(
       concurrentJobsAndTasks(JobKind::kParallelInvoke), "parallel_invoke jobs, launcher thread");
 }
 
-TEST(JobOrder, TasksAmongConcurrentForJobs) {
+TEST(JOB_ORDER_SUITE, TasksAmongConcurrentForJobs) {
   expectInOrder(
       concurrentJobsAndTasks(JobKind::kParallelFor), "parallel_for jobs, launcher thread");
 }

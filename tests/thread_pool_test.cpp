@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <dispenso/parallel_for.h>
 #include <dispenso/task_set.h>
 #include <dispenso/thread_pool.h>
 
@@ -1134,12 +1135,13 @@ TEST(ThreadPool, BulkGeneratorThrowsMidChunk) {
 // until the wait's backstop (here 10 s) timed out.
 TEST(ThreadPool, BulkWakeReachesSleepersBehindBusyThreads) {
   using namespace std::chrono_literals;
-  dispenso::ThreadPool pool(16);
-  pool.setSignalingWake(true, 10s);
+  // The flags outlive the pool: its destructor waits for the tasks still reading them.
   std::atomic<int> started(0);
   std::atomic<int> exited(0);
   std::atomic<bool> releaseSecond(false);
   std::atomic<bool> releaseAll(false);
+  dispenso::ThreadPool pool(16);
+  pool.setSignalingWake(true, 10s);
   // Occupy every thread once, then let the second half go idle and fall asleep.
   pool.scheduleBulk(16, [&](size_t) {
     return [&]() {
@@ -1278,4 +1280,52 @@ TEST(ThreadPool, BulkSchedulesRacingResizesAllRun) {
   stop.store(true);
   submitter.join();
   EXPECT_EQ(ran.load(), scheduled);
+}
+
+// Fork-join loops keep running while the pool is resized under them: a job that opened with more
+// owners than the pool now has threads, or fewer, still runs every index exactly once (owners
+// that are gone have their slots taken over; new threads past the job's owners stay out of it).
+TEST(ThreadPool, ForkJoinLoopsAcrossResizes) {
+  constexpr size_t kN = 4096;
+  constexpr int kCallers = 3;
+  dispenso::ThreadPool pool(8);
+  std::atomic<bool> stop(false);
+  std::atomic<int> wrong(0);
+  std::atomic<int> loops(0);
+  std::vector<std::thread> callers;
+  for (int c = 0; c < kCallers; ++c) {
+    callers.emplace_back([&, c]() {
+      std::vector<std::atomic<int>> runs(kN);
+      dispenso::ParForOptions options;
+      options.defaultChunking =
+          c % 2 == 0 ? dispenso::ParForChunking::kStatic : dispenso::ParForChunking::kAdaptive;
+      while (!stop.load(std::memory_order_acquire)) {
+        for (auto& r : runs) {
+          r.store(0, std::memory_order_relaxed);
+        }
+        dispenso::TaskSet tasks(pool);
+        dispenso::parallel_for(
+            tasks, size_t{0}, kN, [&runs](size_t i) { runs[i].fetch_add(1); }, options);
+        for (auto& r : runs) {
+          if (r.load(std::memory_order_relaxed) != 1) {
+            wrong.fetch_add(1);
+            break;
+          }
+        }
+        loops.fetch_add(1);
+      }
+    });
+  }
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  size_t sizes[] = {2, 16, 1, 12, 4, 32, 8};
+  for (size_t i = 0; std::chrono::steady_clock::now() < until; ++i) {
+    pool.resize(static_cast<dispenso::ssize_t>(sizes[i % (sizeof(sizes) / sizeof(sizes[0]))]));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  stop.store(true, std::memory_order_release);
+  for (auto& t : callers) {
+    t.join();
+  }
+  EXPECT_EQ(wrong.load(), 0);
+  EXPECT_GT(loops.load(), kCallers);
 }
