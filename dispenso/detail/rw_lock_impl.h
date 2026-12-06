@@ -130,10 +130,6 @@ class RWLockImpl {
   // nothing counts waiters: the lock word changes with 4-byte atomics only, as a waiter count in
   // the same 8-byte word made two contending threads 1.5-2.7x slower.
   void readerRelease() {
-    // Publish a happens-before edge for TSAN; pairs with the HAPPENS_AFTER in
-    // waitForReaderDrain() (on macOS the writer's wait loads the lock word as part of an 8-byte
-    // atomic, which TSAN cannot match with this 4-byte release). No-op unless built under TSAN.
-    DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&event_);
     if (CompletionEventImpl::kAddressOnlyWake) {
       if (lockWord().fetch_sub(1, std::memory_order_acq_rel) == (kWriteBit | 1)) {
         event_.wakeAll();
@@ -166,11 +162,6 @@ inline void RWLockImpl::setWriteBit() {
 
 inline void RWLockImpl::waitForReaderDrain() {
   event_.waitUncounted(kWriteBit);
-  // Receive the happens-before edges published by each drained reader's
-  // readerRelease(). See readerRelease() for why the explicit annotation is
-  // needed (mixed-size atomic access defeats TSAN's per-(address, size) HB
-  // tracking on the macOS CompletionEventImpl).
-  DISPENSO_TSAN_ANNOTATE_HAPPENS_AFTER(&event_);
 }
 
 inline void RWLockImpl::lock() {

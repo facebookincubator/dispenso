@@ -261,15 +261,15 @@ class CompletionEventImpl {
     return before;
   }
 
-  // See the Linux version.
+  // See the Linux version. As there, the pair waits and wakes on the 4-byte status half alone, the
+  // size the changer uses (the counted calls use the whole 8-byte word; an event never mixes them).
   void wakeAll() const {
-    mac_futex_wake_all(&combined_, sizeof(uint64_t));
+    mac_futex_wake_all(&parts_[0], sizeof(int));
   }
   void waitUncounted(int completedStatus) const {
-    uint64_t val;
-    while (static_cast<int>(static_cast<uint32_t>(
-               val = combined_.load(std::memory_order_acquire))) != completedStatus) {
-      mac_futex_wait(&combined_, val, sizeof(uint64_t));
+    int current;
+    while ((current = parts_[0].load(std::memory_order_acquire)) != completedStatus) {
+      mac_futex_wait(&parts_[0], static_cast<uint32_t>(current), sizeof(int));
     }
   }
 
