@@ -193,16 +193,18 @@ $(function(){initNavTree('building.html',''); initResizable(true); });
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>DISPENSO_ASYMMETRIC_FENCE</code>   </td><td class="markdownTableBodyNone">ON   </td><td class="markdownTableBodyNone">Let a pool's threads go to sleep and be woken without a full fence on every schedule: the rare side of that handshake asks the kernel to fence every CPU running the process instead (Linux and FreeBSD 14.1+ <code>membarrier</code>, Windows <code>FlushProcessWriteBuffers</code>), and the frequent side costs nothing. A process with many small pools that go idle often issues many of those process-wide fences; dispenso shares concurrent ones, but such a process may still do better with this OFF, which makes both sides plain fences. The cost of OFF falls on a thread handing many small tasks to a pool that keeps up with it: on a 2-socket Xeon, a 2-thread pool running 10,000 tiny tasks took 3-4x as long; other workloads measured the same either way.    </td></tr>
 <tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><code>DISPENSO_PORTABLE_NOTIFIERS</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Use the portable waits and wakes (a mutex and condition variable) instead of the platform's own (Linux and FreeBSD futexes, macOS <code>os_sync</code>/<code>ulock</code>, Windows <code>WaitOnAddress</code>). Dispenso uses the portable ones only on platforms with none of those, so CI builds this to test them; it is slower.    </td></tr>
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>ADDRESS_SANITIZER</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Build everything with <code>-fsanitize=address -fsanitize=undefined</code> (GCC and Clang)    </td></tr>
-<tr class="markdownTableRowOdd">
+<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><code>THREAD_SANITIZER</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Build everything with <code>-fsanitize=thread</code> (GCC and Clang). Use Clang: GCC's ThreadSanitizer does not model <code>std::atomic_thread_fence</code> and reports false races in the lock-free queues.    </td></tr>
-<tr class="markdownTableRowEven">
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>DISPENSO_BUILD_FAST_MATH</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Build the experimental <code>fast_math</code> sublibrary. Its API is unstable.    </td></tr>
-<tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone"><code>DISPENSO_FAST_MATH_SIMD</code>   </td><td class="markdownTableBodyNone"><code>none</code>   </td><td class="markdownTableBodyNone">SIMD instruction set for the <code>fast_math</code> targets: <code>none</code>, <code>native</code>, <code>sse4.1</code>, <code>avx2</code>, <code>avx512</code> or <code>neon</code>    </td></tr>
 <tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone"><code>DISPENSO_FAST_MATH_HIGHWAY</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Add the <a href="https://github.com/google/highway">Highway</a> backend to <code>fast_math</code>, fetching Highway if it is not installed    </td></tr>
+<td class="markdownTableBodyNone"><code>DISPENSO_FAST_MATH_SIMD</code>   </td><td class="markdownTableBodyNone"><code>none</code>   </td><td class="markdownTableBodyNone">SIMD instruction set for the <code>fast_math</code> targets: <code>none</code>, <code>native</code>, <code>sse4.1</code>, <code>avx2</code>, <code>avx512</code> or <code>neon</code>    </td></tr>
 <tr class="markdownTableRowOdd">
+<td class="markdownTableBodyNone"><code>DISPENSO_FAST_MATH_HIGHWAY</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Add the <a href="https://github.com/google/highway">Highway</a> backend to <code>fast_math</code>, fetching Highway if it is not installed    </td></tr>
+<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><code>DISPENSO_FAST_MATH_CUDA</code>   </td><td class="markdownTableBodyNone">OFF   </td><td class="markdownTableBodyNone">Build the <code>fast_math</code> CUDA tests (needs the CUDA toolkit)   </td></tr>
 </table>
 <p>The sanitizer options are mutually exclusive. The <code>asan</code> and <code>tsan</code> presets set them for you.</p>
