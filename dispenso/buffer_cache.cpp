@@ -205,6 +205,9 @@ void* take(size_t node, size_t total) {
     // Newest match: the most likely still in cache.
     for (size_t i = c.count; i-- > 0;) {
 #endif
+      // An exact match, so the header bufferAlloc writes (total) is the buffer's capacity. A
+      // looser match (a larger buffer for a smaller request) would have to keep the buffer's own
+      // size in the header, or put, the budget and expiry would lose the difference.
       if (c.total[i] == total) {
         got = c.raw[i];
         c.removeAt(i);
