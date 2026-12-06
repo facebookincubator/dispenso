@@ -391,11 +391,21 @@ dispenso::pipeline(
         return readInput();
     }, 1),  // 1 = serial
     // Stage 2: parallel processing
-    dispenso::stage([](Data d) { return process(d); }, 0),  // 0 = parallel
+    dispenso::stage([](Data d) { return process(d); }, dispenso::kStageNoLimit),  // parallel
     // Stage 3: serial output
     dispenso::stage([](Data d) { writeOutput(d); }, 1)  // 1 = serial
 );
 ```
+
+A stage's limit is the most items it processes at once: 1 is serial, `dispenso::kStageNoLimit`
+(or any limit above the pool's thread count) is fully parallel, and a limit of 0 or less is treated
+as 1. A function passed without `stage()` is a serial stage.
+
+**Ordering:** dispenso has no equivalent of `tbb::filter::serial_in_order`. A serial stage
+processes one item at a time, but not necessarily in the order the items entered the pipeline, so
+it corresponds to `tbb::filter::serial_out_of_order`. If the output order matters (writing records
+in input order, say), carry a sequence number with each item and reorder in the last stage, or
+collect the results and sort them afterwards.
 
 ## Partitioners / Chunking
 

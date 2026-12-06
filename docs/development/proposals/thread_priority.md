@@ -3,7 +3,10 @@
 Status: not built. In 1.7 `setCurrentThreadPriority()` and `getCurrentThreadPriority()` are
 deprecated and keep working through 1.x, with the bugs listed under Current state fixed and
 `ThreadPriority` unchanged. This proposal is the replacement: new functions in a 1.x release, the
-old ones removed in 2.0.
+old ones removed in 2.0. Revised 2026-12-03 after a design review (Codex): pool priority is a
+worker setting with no general no-inversion promise, scopes restore the native state they changed,
+real-time fallbacks are explicit, pools get a lifecycle contract, the timer's real-time dispatch
+waits for a later release, and CPU share and wake latency are tested separately.
 
 ## Problem
 
@@ -92,13 +95,17 @@ What people use thread priority for, what each needs, and what this design gives
 - **Per thread, always.** No call changes any thread but the caller, on any platform.
 - **Say what was applied.** The result names the level the thread is at and, if it is not the one
   asked for, why (permission, unsupported), with the OS's error.
-- **Absolute and repeatable.** Asking twice is asking once, and costs nothing the second time.
+- **Absolute and repeatable.** Asking twice is asking once, and costs nothing the second time,
+  as long as dispenso's record of the thread's setting is still authoritative (see Levels).
   Every level can be asked for from any other, and where the OS will not allow the move (Linux
   demotion without privilege) the call says so and leaves the thread as it was.
 - **Pools first.** Most uses want a level for a pool's threads, not for one thread; the pool level
   ships with the first step, and scopes are mainly for the user's own threads.
-- **No inversion through dispenso's own waits.** A thread never sleeps waiting for work that only
-  lower-priority threads will run (see Waits).
+- **A pool's level is its workers' level.** It says which threads run the pool's queued work at
+  what level, not that every piece of the pool's work runs at that level: callers run work too (a
+  zero-thread pool runs everything on the caller, an overloaded `schedule` runs inline, waiters
+  run other queued work). dispenso does not promise that a high-level thread never waits on
+  lower-level execution (see Waits).
 - **Real-time is a separate, explicit opt-in**, with the period and budget it needs, scoped, and
   restored when the scope ends.
 - **No privilege for the common cases.** Background, low, normal and the best available interactive
@@ -162,22 +169,43 @@ EEVDF, without displacing system daemons that run at negative nice values. To me
 autogroup (the desktop default), nice values compete only within the session's group.
 
 Each call is a system call (about 1-5 us; on macOS a QoS change can also move the thread between
-core types). The current level is cached per thread, so asking for the level already set costs
-nothing; `threadLevel()` reads the OS.
+core types). The level dispenso last set is cached per thread, so asking for the level already set
+costs nothing. The cache only knows dispenso's own changes: a native change made through an escape
+hatch (a hook calling `setpriority`, `SCHED_DEADLINE`, an MMCSS registration) makes it stale.
+`threadLevel()` reads the OS and refreshes the cache, and a call (name open) drops it for code that
+changes the thread natively; a repeated request is skipped only while the cache is authoritative.
 
 ### Pools
 
 ```cpp
 struct ThreadPoolOptions {  // ThreadPool's constructor options, extended
-  ThreadLevel level = ThreadLevel::kNormal;
+  std::optional<ThreadLevel> level;  // unset: threads are left as created, no system calls
   PriorityFlags flags = kNone;
-  std::function<void(size_t index)> onThreadStart;  // on each pool thread, before it takes work
-  std::function<void(size_t index)> onThreadStop;   // on each pool thread, before it exits
+  // On each pool thread, after its level is applied and before it takes work; `result` is that
+  // level's PriorityResult (kOk when no level is set).
+  std::function<void(size_t index, NativeThreadId self, const PriorityResult& result)> onThreadStart;
+  std::function<void(size_t index)> onThreadStop;  // on each pool thread, before it exits
 };
-NativeThreadId ThreadPool::nativeThreadId(size_t index) const;  // tid, pthread_t or HANDLE
 ```
 
-Each pool thread applies the level when it starts, then runs `onThreadStart`. The global pool takes
+Each pool thread applies the level when it starts, then runs `onThreadStart`. The worker lifecycle
+contract:
+
+- **Startup.** The constructor (and a resize that adds threads) returns once every new thread has
+  applied its level and returned from `onThreadStart`, so the caller's next task runs on threads
+  that are set up.
+- **Failure.** A level that is refused does not stop the thread: it runs at the level it got, and
+  the result goes to `onThreadStart` and stays readable (`ThreadPool::levelResults()`, name open).
+  A hook that throws terminates the process, as an exception escaping any thread function does; a
+  hook that must fail softly catches its own.
+- **No level requested.** No system calls and no change from today.
+- **Resize.** New threads get the pool's current options; replaced threads run `onThreadStop`. A
+  resize to the same size returns at once today, so changing a running pool's options needs its own
+  call (`setOptions`, applied by each worker before its next task), not a same-size resize.
+- **Native identity.** Each thread's native id (tid, `pthread_t`, or a `HANDLE` the pool owns and
+  the hook must not close) is given to its own hooks, where it is valid. There is no indexed lookup
+  from outside: resizes replace the threads, so such an id would need a validity window and
+  Windows handle ownership rules. The global pool takes
 a level through `resizeGlobalThreadPool()`'s options; the `TimedTaskScheduler` thread takes it
 through its constructor. The hooks and native thread ids are the escape hatch for everything the
 library does not do itself: joining an `os_workgroup`, registering thread ids with an Android
@@ -190,34 +218,55 @@ before the rest of this design.
 dispenso's waits (`TaskSet::wait`, `Future::get`, `CompletionEvent`, `Latch`) block on addresses
 (futex, `WaitOnAddress`, `os_sync` and `ulock` on macOS) that name no owner, so no OS lends the
 waiter's priority to the threads it waits for. macOS QoS overrides, for example, flow only through
-primitives that know the owner (pthread mutexes, `os_unfair_lock`, dispatch). The rule is that a
-waiter runs the work it waits for itself instead of sleeping on lower-priority threads:
-`TaskSet::wait` and `ConcurrentTaskSet::wait` already do. `Future::get` on a future whose work sits
-in a lower-level pool's queue must take the work or say in its docs that it does not; a `kHigh`
-frame thread waiting on a `kBackground` pool's future is otherwise starved for as long as the
-machine stays busy. To decide before the pool level ships.
+primitives that know the owner (pthread mutexes, `os_unfair_lock`, dispatch).
+
+The first release keeps today's wait semantics and documents where a high-level thread can depend
+on lower-level execution: `TaskSet::wait` and `ConcurrentTaskSet::wait` run queued work themselves
+(their own, and possibly unrelated tasks, at the waiter's level); `Future::get` runs its own future
+inline if it has not started, but once another thread has claimed it, waits for that thread, at
+whatever level it runs. A `kHigh` frame thread waiting on a `kBackground` pool's running future is
+starved for as long as the machine stays busy; the docs say so. Any later helping or priority
+donation follows a specific dependency (this future, this task set), not a general guarantee.
 
 ### Scopes
 
 ```cpp
-class ScopedThreadLevel {  // restores the previous level when it ends, where the OS allows
+class ScopedThreadLevel {  // restores the native state it changed, where the OS allows
  public:
   explicit ScopedThreadLevel(ThreadLevel level, PriorityFlags flags = kNone);
-  ~ScopedThreadLevel();
+  ~ScopedThreadLevel();  // restore(), ignoring failure
+  ScopedThreadLevel(const ScopedThreadLevel&) = delete;
+  ScopedThreadLevel& operator=(const ScopedThreadLevel&) = delete;  // and not movable
   const PriorityResult& result() const;
   bool willRestore() const;  // false where the OS will not allow the way back (Linux demotion)
+  PriorityResult restore();  // early, reporting failure; the destructor then does nothing
 };
 ```
 
-Mainly for the user's own threads. Where restoring is impossible (an unprivileged Linux thread
-lowered to `kLow`), the scope refuses up front rather than leaving the thread demoted: `result()`
-reports `kNoPermission` and the thread is not changed. On a pool thread a scope leaks: a nested wait
+Mainly for the user's own threads. A scope saves the native state it is about to change (nice value,
+scheduling policy and its parameters, I/O class, QoS class, Windows priority and background mode)
+and restores exactly that, not a `ThreadLevel`: a thread at nice -5, under `SCHED_BATCH` or a GCD
+QoS class matches no level, and restoring the nearest level would change it. Scopes are created and
+destroyed on the same thread (Windows requires that for MMCSS teardown, and a scope's state is the
+thread's) and nest last-in, first-out; destroying one out of order is a precondition violation.
+Where restoring is known to be impossible (an unprivileged Linux thread lowered to `kLow`), the scope
+refuses up front rather than leaving the thread demoted: `result()` reports `kNoPermission` and the
+thread is not changed. Code that must handle a failed restore calls `restore()` and checks it. On a pool thread a scope leaks: a nested wait
 inside it runs other callers' queued tasks at the scope's level (high or low), and every scope costs
 two system calls, so short tasks should not use one. A pool at the right level is the tool there.
 
 ### Real-time
 
 ```cpp
+enum RealtimeBackend : uint32_t {
+  kDeadline = 1,        // Linux SCHED_DEADLINE: an admitted runtime/deadline/period reservation
+  kTimeConstraint = 2,  // macOS time-constraint policy: period, computation and constraint
+  kFifo = 4,            // Linux/FreeBSD fixed-priority real-time: no reservation, no budget
+  kMmcss = 8,           // Windows MMCSS task profile: real-time priority, no per-thread budget
+  kReservation = kDeadline | kTimeConstraint,
+  kAnyRealtime = kReservation | kFifo | kMmcss,
+};
+
 struct RealtimeParams {
   std::chrono::nanoseconds period;       // e.g. 2.7 ms: a 128-sample buffer at 48 kHz
   std::chrono::nanoseconds computation;  // the work per period
@@ -225,16 +274,29 @@ struct RealtimeParams {
   int fifoPriority = 50;                 // Linux SCHED_FIFO (when deadline is refused), FreeBSD
   const char* mmcssTask = "Pro Audio";   // Windows
   void* workgroup = nullptr;             // macOS os_workgroup_t to join, from Core Audio
+  uint32_t accept = kAnyRealtime;        // backends the caller accepts; kReservation to require one
+  bool fallBackToLevel = true;           // else fail rather than drop to kHigh
 };
 
 class RealtimeScope {
  public:
   explicit RealtimeScope(const RealtimeParams& params);
   ~RealtimeScope();  // the thread returns to the level it had
-  enum Granted { kDeadline, kFifo, kTimeConstraint, kMmcss, kNone } granted() const;
-  PriorityResult fallback() const;  // what the thread got instead when kNone (kHigh or less)
+  RealtimeBackend granted() const;  // 0 if none
+  uint32_t honored() const;  // which of period, computation, constraint the backend applies
+  // Each backend tried before the granted one, with why it failed (reason and OS error).
+  const std::vector<std::pair<RealtimeBackend, PriorityResult>>& attempts() const;
+  PriorityResult fallback() const;  // what the thread got instead when none (kHigh or less)
 };
 ```
+
+The backends are not equivalent, so falling from one to another is the caller's choice, not the
+library's: only `SCHED_DEADLINE` admits a reservation (runtime per period, refused if it does not
+fit); the macOS time-constraint policy takes the same three numbers as scheduling hints;
+`SCHED_FIFO` is fixed-priority scheduling with no reservation or budget; MMCSS applies a task
+profile and a relative priority. A caller that needs a reservation sets `accept = kReservation`; one
+that takes any real-time priority leaves the default. The scope reports which backend it got, which
+parameters that backend honours, and why each earlier one failed.
 
 | | Tried in order | Needs | Fallback |
 |---|---|---|---|
@@ -253,17 +315,22 @@ A library cannot make the right workgroup itself (Core Audio supplies the device
 parameter.
 
 Never the Windows realtime priority class: it is process-wide and can starve input and the OS's own
-threads. MMCSS gives a thread a real-time priority with a budget (by default 80% of each 10 ms; the
-rest is reserved for other work by `SystemResponsiveness`), after which it is demoted for the rest of
-the period, so a runaway thread cannot take the machine. That throttling also means a thread that
-never sleeps is the wrong use of it, as of every option in this table. `avrt.dll` is loaded at run
+threads. MMCSS raises a thread to a real-time priority under a task profile; `SystemResponsiveness`
+reserves a share of CPU time (by default 20%) for lower-priority work, during which MMCSS threads are
+demoted, so a runaway thread cannot take the machine. That is a system-wide reservation for other
+work, not a per-thread budget: MMCSS does not grant the requested computation time per period. A
+thread that never sleeps is the wrong use of it, as of every option in this table. `avrt.dll` is loaded at run
 time so that linking dispenso does not require `avrt.lib`.
 
 ### Library users of priority
 
 - `TimedTaskScheduler`: its thread wants `kHigh` (what `detail::raiseTimerThreadPriority()`
-  approximates today for `kNormal`), and a `RealtimeScope` when asked for real-time, with its tick
-  as the period. Its constructor takes a `ThreadLevel`; real-time becomes a separate option.
+  approximates today for `kNormal`), and its constructor takes a `ThreadLevel`, best effort. Not
+  real-time in the first release: the scheduler serves timers with different periods and arbitrary
+  deadlines, so there is no single period to reserve; it takes its queue's mutex and can run a
+  callback inline, so the thread's priority says little about when each callback finishes. A
+  real-time timer needs a dispatcher with an explicit budget and a bounded dispatch path, designed
+  on its own.
 - `ThreadPool`: the pool level and hooks above, in the first step.
 
 ### Out of scope
@@ -273,6 +340,7 @@ time so that linking dispenso does not require `avrt.lib`.
   allocates. More than a priority API; a roadmap item of its own. Until it exists, the docs say not
   to call dispenso from inside an audio callback.
 - **Queue priorities** ("run this task first"): OS priority does not reorder dispenso's queues.
+- **Real-time timer dispatch** (see Library users of priority): a later design.
 - **System services**: rtkit (D-Bus real-time grants on Linux desktops), cgroup management, Android
   ADPF sessions. The thread hooks let users do these.
 
@@ -300,17 +368,26 @@ The old `PriorityGetsCycles` compared mean sleep error across levels and could n
 the error was 0.5-0.8 ms at every level, set by the timer tick, and the comparison was compiled
 out until 1.7 (`#if !defined(DISPENSO_HAS_TSAN)`, a macro that is always defined).
 
-The new API adds a unit test per level and platform for the property that can be read back (Linux
-nice value, policy and I/O class; Windows `GetThreadPriority` and the unchanged process class; macOS
-QoS class), a pool test that every pool thread is at the pool's level and that the hooks ran once
-per thread, and a `RealtimeScope` test that the thread returns to its level.
+Wake latency is one of two things a level buys; the other is CPU share under sustained contention,
+which the deadline test does not measure (and which is all a Linux nice value changes). The
+replacement tests them separately:
+
+- **CI, deterministic contracts:** a unit test per level and platform for the native state that can
+  be read back (Linux nice value, policy and I/O class; Windows `GetThreadPriority` and the
+  unchanged process class; macOS QoS class); partial failures reported as such; scopes restoring the
+  exact native state, nested, and refusing when they could not; pool threads at the pool's level
+  with hooks run once per thread, across resizes; real-time scopes reporting what they got.
+- **Real hardware, benchmarks:** wake latency (the deadline test above: misses and tail delay) and
+  CPU share (threads at each level and at normal spinning on every CPU for seconds; each level's
+  share of CPU time), plus the process CPU each level costs. On CI they only report.
 
 ## Migration
 
 1. 1.7: old functions deprecated (`DISPENSO_DEPRECATED`, so from C++17), bugs fixed, behaviour
    otherwise unchanged.
-2. A 1.x release: `setThreadLevel`, `ScopedThreadLevel`, `RealtimeScope`, the pool level and the
-   thread hooks (the hooks may come first, alone). `TimedTaskScheduler` moves to them. The old
+2. A 1.x release: the thread hooks and worker lifecycle first, then the opt-in per-worker pool
+   level; `setThreadLevel`, `ScopedThreadLevel` and `RealtimeScope` once the scope and real-time
+   questions (native restore, accepted backends) are settled. `TimedTaskScheduler` moves to them. The old
    functions stay, deprecated, as they are.
 3. 2.0: old functions and `ThreadPriority` removed.
 
@@ -320,7 +397,8 @@ per thread, and a `RealtimeScope` test that the thread returns to its level.
   slice through `sched_setattr()` (`sched_runtime` for `SCHED_OTHER`); whether a shorter slice is
   allowed without privilege and whether it shortens wake-up latency enough to count as `kHigh` is
   to check.
-- `Future::get` against a lower-level pool (see Waits): take the work, or document it.
+- Priority donation or targeted helping for `Future::get` on a running future in a lower-level
+  pool (see Waits); the first release documents it.
 - macOS: whether to keep any precedence-policy use once QoS sets the level.
 - Windows: whether to set the MMCSS priority from the params; MMCSS on Windows Server.
 - The `kLow` bursts on Windows under load: confirm the anti-starvation boost and whether
