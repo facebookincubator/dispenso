@@ -179,7 +179,16 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
   stage's pickup wait plus a locality penalty), learned per call and then per call site and
   thread-count bucket. It learned spins of about 2.5 us and lost 17-41% on `mixed_workload`'s
   frames to a fixed 100 us spin, which also stops the permit from changing hands. Status: **tried
-  / rejected** (fixed spin kept).
+  / rejected** (fixed spin kept). Swept again 2026-12-05 (112-thread Xeon, 5 rounds, time and CPU
+  per iteration), with two bounds from the stage's own running mean call time: the mean times 2 or
+  4, and that times the spinners ahead plus one (a queue-aware wait). Both lost like short fixed
+  spins: `mixed_workload` frames +9-13% time and +18-20% CPU, its pipeline-only frame +38-49% time
+  and nearly 2x CPU. The serial stage's calls take a few us, but a spinner waits for the permit to
+  come round among many arrivals, so any bound built from one call is far too short. Fixed spins
+  from 0 to 200 us: the curve still improves at 100 us (200 us: pipeline-only -5..-7% time,
+  -9..-12% CPU, frames -2..-3%). A spinner that gives up does not save CPU: its item moves cores,
+  the permit changes hands, and participants poll more. At 16 threads (16 cores) and on one 28-core
+  socket every variant is level: every spin wins within about 0.4 us, so the length never matters.
 - **Morsel-driven execution.** V. Leis, P. Boncz, A. Kemper, T. Neumann. *Morsel-Driven
   Parallelism: A NUMA-Aware Query Evaluation Framework for the Many-Core Age.* SIGMOD 2014.
   Took: nothing yet. Status: **considered** for carrying small batches through parallel stages
