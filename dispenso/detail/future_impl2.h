@@ -289,6 +289,9 @@ auto whenAllTuple(Invoker& invoker, Futures&&... futures)
     future.then(
         [shared](auto&&) {
           if (shared->count.fetch_sub(1, std::memory_order_release) == 1) {
+            // Pairs with the other futures' release decrements, as in Future's shared state. f's
+            // first act is an acquire load of count that already orders it; this says so here.
+            std::atomic_thread_fence(std::memory_order_acquire);
             shared->f();
           }
         },
@@ -329,6 +332,9 @@ whenAllIterators(Invoker& invoker, InputIt first, InputIt last) {
     s.then(
         [shared](auto&&) {
           if (shared->count.fetch_sub(1, std::memory_order_release) == 1) {
+            // Pairs with the other futures' release decrements, as in Future's shared state. f's
+            // first act is an acquire load of count that already orders it; this says so here.
+            std::atomic_thread_fence(std::memory_order_acquire);
             shared->f();
           }
         },
