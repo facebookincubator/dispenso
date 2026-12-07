@@ -210,7 +210,7 @@ struct RegionJob : JobDescriptor {
     const size_t numMembers =
         static_cast<size_t>(topo->numLeaves) * static_cast<size_t>(topo->leafCapacity);
     const size_t at = recordsAt(numMembers);
-    const JdBlock blk = jdAcquire(JdKind::kRegion, at + sizeof(RegionRecord) * n);
+    const JdBlock blk = jdAcquire(JdKind::kRegion, at + sizeof(RegionRecord) * (n + 1));
     auto* records = reinterpret_cast<RegionRecord*>(blk.data + at);
     auto* state = reinterpret_cast<RegionBlockState*>(blk.data);
     if (blk.fresh) {
@@ -272,10 +272,14 @@ struct RegionJob : JobDescriptor {
   RegionJob& operator=(const RegionJob&) = delete;
 
   ThreadPool* pool;
-  // Records: one per pool thread (its ring), and the last for a caller from outside the pool.
+  // Fork-join slots: one per pool thread when the region opened, and one for the caller.
   size_t numSlots;
   const AdaptTopology* topo;
-  // Each thread's record (its deque stays empty until the thread arrives).
+  // Each thread's record (its deque stays empty until the thread arrives): numSlots + 1 of them,
+  // record r for the pool thread with ring r and the last (numSlots) for a caller from outside the
+  // pool. A thread a resize starts while the region runs can have ring numSlots - 1 and still take
+  // a slot (the fork-join job counts numSlots owners), so that ring needs a record of its own too:
+  // sharing the caller's would give one deque two owners.
   RegionRecord* records;
   // The slots running on each topology leaf, leafCapacity entries per leaf (-1 = none).
   std::atomic<int32_t>* members;
@@ -286,6 +290,10 @@ struct RegionJob : JobDescriptor {
   RegionTicket* ticket = nullptr;
   // The caller's record; the caller's thread never leaves (it waits for the region).
   size_t callerSlot = 0;
+  // The record for the calling thread: its ring's in the pool, else the outside caller's.
+  size_t recordFor(int32_t ring) const {
+    return ring >= 0 && static_cast<size_t>(ring) < numSlots ? static_cast<size_t>(ring) : numSlots;
+  }
   // The fork-join slot whose runner runs the root.
   size_t rootSlot = 0;
   RegionTask root{nullptr, nullptr, nullptr};
@@ -349,7 +357,7 @@ struct RegionJob : JobDescriptor {
         RegionJob* self = t->job;
         const int32_t ring = PerPoolPerThreadInfo::ringIndex(self->pool);
         if (!self->done.load(std::memory_order_acquire) && ring >= 0 &&
-            static_cast<size_t>(ring) + 1 < self->numSlots &&
+            static_cast<size_t>(ring) < self->numSlots &&
             !self->recordAt(static_cast<size_t>(ring))->inUse) {
           self->enter(static_cast<size_t>(ring), /*runRoot=*/false);
         }
@@ -496,7 +504,7 @@ struct RegionJob : JobDescriptor {
       }
     }
     for (int p = 0; p < kProbes; ++p) {
-      if (stealFrom(ctx, ctx.probe.next(numSlots))) {
+      if (stealFrom(ctx, ctx.probe.next(numSlots + 1))) {
         return true;
       }
     }
@@ -598,10 +606,7 @@ struct RegionJob : JobDescriptor {
   static void runSlot(JobDescriptor& d, size_t slot, size_t /*numSlots*/) {
     RegionJob& job = static_cast<RegionJob&>(d);
     const int32_t ring = PerPoolPerThreadInfo::ringIndex(job.pool);
-    const size_t rec = ring >= 0 && static_cast<size_t>(ring) + 1 < job.numSlots
-        ? static_cast<size_t>(ring)
-        : job.numSlots - 1;
-    job.enter(rec, slot == job.rootSlot);
+    job.enter(job.recordFor(ring), slot == job.rootSlot);
   }
 
   // The fork-join job's waitHelp: while its caller waits for slots other threads run (the root's,
@@ -782,8 +787,7 @@ void jobRegion(ThreadPool& pool, F&& root) {
   job.rootBody = [](void* p) { (*static_cast<RootFn*>(p))(); };
   job.rootCtx = &rootFn;
   const int32_t ring = PerPoolPerThreadInfo::ringIndex(&pool);
-  job.callerSlot = ring >= 0 && static_cast<size_t>(ring) + 1 < numSlots ? static_cast<size_t>(ring)
-                                                                         : numSlots - 1;
+  job.callerSlot = job.recordFor(ring);
   // The region opens as a fork-join job with a slot for every thread, so warm threads join at once
   // (opening with fewer slots and recruiting the rest through tokens ramped too slowly for long
   // builds); threads that leave come back through rejoin tokens. The root runs in the caller's
@@ -791,7 +795,7 @@ void jobRegion(ThreadPool& pool, F&& root) {
   // and slots of threads still asleep when the work is done are closed right away instead of after
   // the steal grace. Threads waiting to join other fork-join jobs never help with a region (see
   // kSharedNoHelpers).
-  job.rootSlot = job.callerSlot;
+  job.rootSlot = job.callerSlot < numSlots ? job.callerSlot : numSlots - 1;
   if (!ForkJoinAccess::runJob(
           pool,
           job,

@@ -253,6 +253,45 @@ TEST(JobRegion, ShortRegionsFromManyThreadsWithLateTokens) {
   EXPECT_EQ(wrong.load(), 0);
 }
 
+// Regions from outside the pool while another thread grows and shrinks it. A thread a resize starts
+// while a region runs can take one of the region's slots with a ring the region did not count; it
+// needs a record of its own, since sharing the caller's gives one deque two owners (tasks are lost
+// and the region never finishes).
+TEST(JobRegion, PoolResizedWhileRegionsRun) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<bool> stop(false);
+  std::thread resizer([&]() {
+    for (bool grow = true; !stop.load(); grow = !grow) {
+      pool.resize(grow ? 6 : 4);
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+  });
+  // Leaves that take a while, so regions are still open when the threads a resize starts arrive.
+  auto spin = []() {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(20);
+    while (std::chrono::steady_clock::now() < end) {
+    }
+  };
+  int wrong = 0;
+  for (int rep = 0; rep < 1000; ++rep) {
+    std::atomic<int64_t> leaves(0);
+    dispenso::detail::jobRegion(pool, [&]() {
+      for (int i = 0; i < 64; ++i) {
+        dispenso::detail::jobSpawn([&]() {
+          spin();
+          leaves.fetch_add(1, std::memory_order_relaxed);
+        });
+      }
+    });
+    if (leaves.load() != 64) {
+      ++wrong;
+    }
+  }
+  stop.store(true);
+  resizer.join();
+  EXPECT_EQ(wrong, 0);
+}
+
 #if defined(__cpp_exceptions)
 TEST(JobRegion, OversubscribedShortRegionsWithExceptions) {
   // More launching threads than cores, so threads that joined a region are often descheduled on
