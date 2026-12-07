@@ -210,8 +210,10 @@ class ChaseLevDeque {
     bottom_.store(b + 1, std::memory_order_release);
     alignas(T) char tmp[sizeof(T)];
     readSlot(b, tmp);
+    // Acquire on failure too: cachedTop_ then lets try_push reuse this slot, so the thief's read
+    // of it (before its release CAS) must happen before our later write.
     const bool won = top_.compare_exchange_strong(
-        t, t + 1, std::memory_order_seq_cst, std::memory_order_relaxed);
+        t, t + 1, std::memory_order_seq_cst, std::memory_order_acquire);
     cachedTop_ = b + 1; // top_ is b + 1 now, whoever won
     if (!won) {
       return false;
