@@ -52,6 +52,15 @@ TEST(CompletionEvent, WaitForSomeTime) {
   t.join();
 }
 
+// An event nobody notifies: waitFor lasts the time asked (on Apple silicon it once returned after a
+// 42nd of it, the timeout having been converted to clock ticks).
+TEST(CompletionEvent, WaitForLastsItsTimeout) {
+  dispenso::CompletionEvent event;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(event.waitFor(std::chrono::milliseconds(200)));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(190));
+}
+
 TEST(CompletionEvent, WaitForSomeTimeWithReset) {
   dispenso::CompletionEvent event;
   std::atomic<bool> barrier(0);

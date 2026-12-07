@@ -9,6 +9,7 @@
 
 // For fallback path
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 
 #include <dispenso/platform.h>
@@ -19,13 +20,17 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-// Architectures the kernel added after 5.1 are 64-bit-time_t only: they do not
-// define __NR_futex at all, just __NR_futex_time64. riscv32 is one. Where both
-// exist they are not interchangeable -- SYS_futex takes a 32-bit timespec on
-// those targets while SYS_futex_time64 takes a 64-bit one -- so prefer
-// SYS_futex and fall back only where it is absent, which is precisely where
-// timespec is already 64-bit and the layouts agree.
-#if defined(SYS_futex)
+// The futex system call must match this build's struct timespec. 64-bit targets have one
+// SYS_futex, with a 64-bit timespec. 32-bit targets the kernel added after 5.1 (riscv32) have only
+// SYS_futex_time64. Older 32-bit targets (armv7, i386) have both: SYS_futex reads a 32-bit
+// timespec, SYS_futex_time64 a 64-bit one, and which one struct timespec is depends on the build:
+// glibc with _TIME_BITS=64, the default on Debian and Ubuntu armhf since their 2024 time_t
+// transition, makes tv_sec 64 bits. Passing that timespec to SYS_futex reads tv_sec's low half as
+// the seconds and its high half (0) as the nanoseconds, so every timed wait timed out at once.
+#if defined(SYS_futex) && defined(SYS_futex_time64)
+#define DISPENSO_SYS_FUTEX \
+  (sizeof(::timespec::tv_sec) > sizeof(long) ? SYS_futex_time64 : SYS_futex)
+#elif defined(SYS_futex)
 #define DISPENSO_SYS_FUTEX SYS_futex
 #elif defined(SYS_futex_time64)
 #define DISPENSO_SYS_FUTEX SYS_futex_time64
@@ -152,15 +157,13 @@ inline void mac_futex_wait(void* addr, uint64_t expected, size_t size) {
 
 inline int mac_futex_wait_for(void* addr, uint64_t expected, size_t size, uint64_t relTimeUs) {
 #ifdef DISPENSO_HAS_OS_SYNC
-  static mach_timebase_info_data_t sTimebaseInfo = []() {
-    mach_timebase_info_data_t i;
-    mach_timebase_info(&i);
-    return i;
-  }();
-  uint64_t ns = relTimeUs * 1000;
-  uint64_t timeout = ns * sTimebaseInfo.denom / sTimebaseInfo.numer;
+  // The timeout is in nanoseconds: the clock id only names the clock that measures it. (Converting
+  // it to mach ticks made every wait 41.7x too short on Apple silicon, whose ticks are 41.67 ns.)
+  // Zero is rejected, and the multiplication saturates rather than wraps.
+  constexpr uint64_t kMaxUs = std::numeric_limits<uint64_t>::max() / 1000;
+  const uint64_t ns = relTimeUs == 0 ? 1 : relTimeUs > kMaxUs ? kMaxUs * 1000 : relTimeUs * 1000;
   return os_sync_wait_on_address_with_timeout(
-      addr, expected, size, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, timeout);
+      addr, expected, size, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, ns);
 #else
   (void)size;
   // __ulock_wait takes a uint32_t timeout in microseconds, which wraps at ~4295 seconds (~72 min).
