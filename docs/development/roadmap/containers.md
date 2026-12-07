@@ -42,6 +42,7 @@ Current design: [concurrent_vector](../architecture/concurrent_vector.md).
   2.0. ThreadPool's `rings_` would then move to `ConcurrentVector` or an internal
   type, keeping their cache-line alignment. Either way, the arena's copy operations go in 2.0 (see
   [language_and_api](language_and_api.md)).
+- **`ConcurrentVector` when memory runs out.** From an external code review (Alexander Bigerl, 2026-12): `emplace_back` claims an index, then allocates the next bucket ahead of time outside its `try`, so a `bad_alloc` there leaves the claimed slot unrecorded (a later `clear()` destroys an element that was never built); threads whose index falls in a bucket whose allocation failed wait for it for ever, since nothing marks it failed; and `finishFailedGrowth` allocates a `Gap` record while an exception propagates. Fixing these needs a protocol for a failed bucket allocation that waiting threads can see (then every waiter throws, or one of them retries), and gap bookkeeping that does not allocate. Out-of-memory only.
 
 ### Code TODOs
 

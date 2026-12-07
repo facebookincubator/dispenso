@@ -182,16 +182,33 @@ class SmallBufferAllocator {
       }
       uint32_t allocId = lock.fetch_add(1, std::memory_order_acquire);
       if (allocId == 0) {
-        char* buffer =
-            reinterpret_cast<char*>(detail::alignedMallocOrThrow(kMallocBytes, kChunkSize));
-        backingStore.push_back(buffer);
+        char* buffer;
+#if defined(__cpp_exceptions)
+        // If an allocation below throws, release the lock before propagating: threads waiting
+        // for it (the else branch) and every later refill would otherwise spin for ever.
+        try {
+#endif // __cpp_exceptions
+       // Room first, so that recording the block cannot throw once it is allocated.
+          if (backingStore.size() == backingStore.capacity()) {
+            backingStore.reserve(2 * backingStore.size() + 1);
+          }
+          buffer = reinterpret_cast<char*>(detail::alignedMallocOrThrow(kMallocBytes, kChunkSize));
+          backingStore.push_back(buffer);
 
-        constexpr size_t kNumToPush = kBuffersPerMalloc - kIdealNumTLBuffers;
-        char* topush[kNumToPush];
-        for (size_t i = 0; i < kNumToPush; ++i, buffer += kChunkSize) {
-          topush[i] = buffer;
+          constexpr size_t kNumToPush = kBuffersPerMalloc - kIdealNumTLBuffers;
+          char* topush[kNumToPush];
+          char* next = buffer;
+          for (size_t i = 0; i < kNumToPush; ++i, next += kChunkSize) {
+            topush[i] = next;
+          }
+          queue.enqueue_bulk(topush, kNumToPush);
+#if defined(__cpp_exceptions)
+        } catch (...) {
+          lock.store(0, std::memory_order_release);
+          throw;
         }
-        queue.enqueue_bulk(topush, kNumToPush);
+#endif // __cpp_exceptions
+        buffer += (kBuffersPerMalloc - kIdealNumTLBuffers) * kChunkSize;
         lock.store(0, std::memory_order_release);
         for (size_t i = 0; i < kIdealNumTLBuffers; ++i, buffer += kChunkSize) {
           buffers[i] = buffer;

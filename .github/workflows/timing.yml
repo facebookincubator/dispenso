@@ -1,7 +1,8 @@
 name: Timing diagnostics
 
 # The tests labelled "flaky" in tests/CMakeLists.txt (priority_test,
-# timed_task_test, timing_test) measure OS scheduling and timer behaviour, so
+# timed_task_test, timing_test, job_order_strict_test, nested_help_strict_test)
+# measure OS scheduling and timer behaviour, so
 # they are excluded from every build.yml job: a pull request should not fail
 # because a shared runner was busy. Left entirely unrun, though, a real
 # regression in thread priorities or timed tasks would go unseen. This

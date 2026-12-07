@@ -34,7 +34,7 @@ struct DISPENSO_CACHELINE_ALIGNED ThreadState {
   // Running a task set's task: the task stack's depth and innermost sets (pushed and popped
   // around every task) beside a concurrent set's work-stealing state (the pop floor and victim
   // sequence, when helping and stealing).
-  DISPENSO_CACHELINE_ALIGNED int64_t popFloor = INT64_MIN;
+  alignas(kCacheLineSize) int64_t popFloor = INT64_MIN;
   WeylProbe probe;
   ThreadTaskStack taskStack;
   // Every task set's construction and destruction: its counter page.
@@ -43,15 +43,15 @@ struct DISPENSO_CACHELINE_ALIGNED ThreadState {
   bool counterPagesGone = false;
 
   // Every region task.
-  DISPENSO_CACHELINE_ALIGNED RegionContext region;
+  alignas(kCacheLineSize) RegionContext region;
 
   // Every small-buffer allocation and free: the cache entry of the buffer's size.
-  DISPENSO_CACHELINE_ALIGNED SmallBufferThreadCaches caches = {};
+  alignas(kCacheLineSize) SmallBufferThreadCaches caches = {};
   bool cachesBound = false;
 
-  // An idle worker's look at the fork-join slots (ThreadPool::helpOpenJobs): the pool, and the
-  // generation of each slot's job this thread found nothing to take in.
-  DISPENSO_CACHELINE_ALIGNED const void* openJobsPool = nullptr;
+  // An idle worker's look at the fork-join job entries (ThreadPool::helpOpenJobs): the pool, and
+  // the generation of each slot's job this thread found nothing to take in.
+  alignas(kCacheLineSize) const void* openJobsPool = nullptr;
   uint64_t openJobsSeen[8] = {};
 };
 

@@ -453,4 +453,14 @@ TEST(ConcurrentObjectArena, ThrowingConstructorAfterLaterGrowLeavesGap) {
   // Only constructed elements were destroyed: no double destruction, nothing left over.
   EXPECT_EQ(ThrowingCounted::live, 0);
 }
+
+// A constructor whose initial elements throw frees what it built: the elements constructed before
+// the throw are destroyed, and its buffers freed (LeakSanitizer checks that under ASan).
+TEST(ConcurrentObjectArena, ThrowingInitialElementFreesArena) {
+  ThrowingCounted::live = 0;
+  ThrowingCounted::throwAt = 7;
+  using Arena = dispenso::ConcurrentObjectArena<ThrowingCounted>;
+  EXPECT_THROW(Arena(4, 10), std::runtime_error);
+  EXPECT_EQ(ThrowingCounted::live, 0);
+}
 #endif // __cpp_exceptions

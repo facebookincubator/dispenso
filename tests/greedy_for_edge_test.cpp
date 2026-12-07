@@ -6,6 +6,7 @@
  */
 
 #include <atomic>
+#include <limits>
 #include <list>
 #include <vector>
 
@@ -342,4 +343,53 @@ TEST(GreedyFor, TaskSetAdapter) {
       ASSERT_EQ(x, 3);
     }
   }
+}
+
+namespace {
+// A blocking kAdaptive loop (the fork-join job path) over a range ending within one unit of its
+// type's maximum, with a unit (minItemsPerChunk) that does not divide it: the start of the unit
+// past the last, short one lies beyond the maximum. Every index must run exactly once, and the
+// body must never see indices outside the range.
+template <typename T>
+void adaptiveNearMax(T start, T end, uint32_t minItems) {
+  dispenso::ThreadPool pool(8);
+  dispenso::TaskSet taskSet(pool);
+  dispenso::ParForOptions options;
+  options.defaultChunking = dispenso::ParForChunking::kAdaptive;
+  options.minItemsPerChunk = minItems;
+  const size_t n = static_cast<size_t>(end - start);
+  std::vector<std::atomic<int>> runs(n);
+  for (auto& r : runs) {
+    r.store(0);
+  }
+  std::atomic<int> outside(0);
+  dispenso::parallel_for(
+      taskSet,
+      dispenso::makeChunkedRange(start, end, dispenso::ParForChunking::kAdaptive),
+      [&](T b, T e) {
+        if (b < start || e > end || b > e) {
+          outside.fetch_add(1);
+          return;
+        }
+        for (T i = b; i < e; ++i) {
+          runs[static_cast<size_t>(i - start)].fetch_add(1);
+        }
+      },
+      options);
+  EXPECT_EQ(outside.load(), 0);
+  size_t wrong = 0;
+  for (auto& r : runs) {
+    wrong += r.load() != 1;
+  }
+  EXPECT_EQ(wrong, 0u);
+}
+} // namespace
+
+TEST(GreedyFor, AdaptiveRangeEndingNearTypeMax) {
+  adaptiveNearMax<uint64_t>(
+      std::numeric_limits<uint64_t>::max() - 1000, std::numeric_limits<uint64_t>::max() - 1, 7);
+  adaptiveNearMax<int64_t>(
+      std::numeric_limits<int64_t>::max() - 1000, std::numeric_limits<int64_t>::max() - 1, 7);
+  adaptiveNearMax<uint32_t>(
+      std::numeric_limits<uint32_t>::max() - 1000, std::numeric_limits<uint32_t>::max() - 1, 7);
 }

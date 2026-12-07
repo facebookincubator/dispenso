@@ -21,7 +21,7 @@
 
 #include "thread_benchmark_common.h"
 
-struct alignas(dispenso::kCacheLineSize) AlignedSum {
+struct DISPENSO_CACHELINE_ALIGNED AlignedSum {
   int64_t value{0};
 };
 

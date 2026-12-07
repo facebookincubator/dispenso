@@ -431,8 +431,11 @@ class Pipe<StageClass::kSingleStage, CurStage, SinkPipe> {
   Pipe(ConcurrentTaskSet& tasks, StageIn&& s) : tasks_(tasks), stage_(std::forward<StageIn>(s)) {}
 
   void execute() {
-    size_t numThreads = std::min(tasks_.numPoolThreads(), StageLimits<CurStage>::limit(stage_));
-    for (size_t i = 0; i < numThreads; ++i) {
+    // At least one task, as the generator's Pipe has: on a pool with no threads the task set runs
+    // it on the caller, and min() alone gave zero, so the stage never ran.
+    ssize_t numThreads = std::max<ssize_t>(
+        1, std::min(tasks_.numPoolThreads(), StageLimits<CurStage>::limit(stage_)));
+    for (ssize_t i = 0; i < numThreads; ++i) {
       tasks_.schedule([this]() {
         while (!tasks_.hasException() && stage_()) {
         }

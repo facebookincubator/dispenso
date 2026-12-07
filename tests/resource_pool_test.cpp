@@ -5,7 +5,9 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -101,3 +103,28 @@ TEST(ResourcePool, ThrowingInitDestroysConstructedResources) {
   EXPECT_EQ(live, 0);
 }
 #endif // __cpp_exceptions
+
+// Resources aligned more strictly than a cache line keep their alignment.
+TEST(ResourcePool, OverAlignedResources) {
+  struct alignas(256) Big {
+    char bytes[300];
+  };
+  dispenso::ResourcePool<Big> pool(3, []() { return Big{}; });
+  std::vector<dispenso::Resource<Big>> held;
+  for (int i = 0; i < 3; ++i) {
+    held.push_back(pool.acquire());
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(&held.back().get()) % 256, 0u);
+  }
+}
+
+// Destroying a pool while a resource is still out is a user bug; it must fail loudly in every
+// build rather than wait for ever for the resource to come back.
+TEST(ResourcePoolDeathTest, DestroyedWithResourceOut) {
+  EXPECT_DEATH(
+      {
+        auto* pool = new dispenso::ResourcePool<int>(2, []() { return 0; });
+        auto held = pool->acquire();
+        delete pool;
+      },
+      "1 of its 2 resources not returned");
+}

@@ -14,6 +14,9 @@
 
 #pragma once
 
+#include <cstdio>
+#include <cstdlib>
+
 #include <dispenso/platform.h>
 #include <dispenso/tsan_annotations.h>
 #include <moodycamel/blockingconcurrentqueue.h>
@@ -86,8 +89,8 @@ class ResourcePool {
   template <typename F>
   ResourcePool(size_t size, const F& init)
       : pool_(size),
-        backingResources_(reinterpret_cast<char*>(
-            detail::alignedMallocOrThrow(size * detail::alignToCacheLine(sizeof(T))))),
+        backingResources_(
+            reinterpret_cast<char*>(detail::alignedMallocOrThrow(size * kStride, kAlignment))),
         size_(size) {
     char* buf = backingResources_;
 
@@ -108,7 +111,7 @@ class ResourcePool {
           return;
         }
         for (size_t i = 0; i < constructed; ++i) {
-          reinterpret_cast<T*>(backing + i * detail::alignToCacheLine(sizeof(T)))->~T();
+          reinterpret_cast<T*>(backing + i * kStride)->~T();
         }
         detail::alignedFree(backing);
       }
@@ -118,7 +121,7 @@ class ResourcePool {
       T* t = new (buf) T(init());
       ++cleanup.constructed;
       pool_.enqueue(t);
-      buf += detail::alignToCacheLine(sizeof(T));
+      buf += kStride;
     }
     cleanup.backing = nullptr;
   }
@@ -138,10 +141,20 @@ class ResourcePool {
 
   /**
    * Destruct the ResourcePool.  The user must ensure that all resources are returned to the pool
-   * prior to destroying the pool.
+   * prior to destroying the pool.  If any are still out, it reports how many on stderr and calls
+   * std::abort(), in every build: waiting for them, as it used to in release builds, hung for ever.
    **/
   ~ResourcePool() {
-    assert(pool_.size_approx() == size_);
+    // No other thread may touch the pool now, so the approximate size is exact.
+    const size_t available = pool_.size_approx();
+    if (available != size_) {
+      std::fprintf(
+          stderr,
+          "dispenso::ResourcePool destroyed with %zu of its %zu resources not returned\n",
+          size_ - available,
+          size_);
+      std::abort();
+    }
     for (size_t i = 0; i < size_; ++i) {
       T* t;
       DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();
@@ -153,6 +166,10 @@ class ResourcePool {
   }
 
  private:
+  // Each resource starts on a cache line of its own, or on its own alignment if that is stricter.
+  static constexpr size_t kAlignment = alignof(T) > kCacheLineSize ? alignof(T) : kCacheLineSize;
+  static constexpr size_t kStride = (sizeof(T) + kAlignment - 1) / kAlignment * kAlignment;
+
   void recycle(T* t) {
     DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();
     pool_.enqueue(t);

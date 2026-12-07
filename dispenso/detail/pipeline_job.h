@@ -480,7 +480,7 @@ struct StageGate {
   using Ring = MpmcRingBuffer<Tagged, kLaneCapacity>;
   // A lane's ring is made on its first item: most lanes of a pipeline never see one (a gate has a
   // lane per leaf, and carried items skip the queues).
-  struct alignas(kDestructiveInterferenceSize) Lane {
+  struct DISPENSO_INTERFERENCE_ALIGNED Lane {
     std::atomic<ssize_t> queued{0};
     std::atomic<Ring*> ring{nullptr};
     ~Lane() {
@@ -499,7 +499,7 @@ struct StageGate {
       return *q;
     }
   };
-  struct alignas(kDestructiveInterferenceSize) NodeCount {
+  struct DISPENSO_INTERFERENCE_ALIGNED NodeCount {
     std::atomic<ssize_t> queued{0};
   };
 

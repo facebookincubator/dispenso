@@ -94,7 +94,7 @@ TEST(JobRegion, ExceptionPropagatesAfterAllWork) {
 #endif // __cpp_exceptions
 
 TEST(JobRegion, ManyConcurrentRegions) {
-  // More regions open at once than the pool has job slots: some run as jobs (several per thread
+  // More regions open at once than the pool has job entries: some run as jobs (several per thread
   // at times, which takes more than one record per thread), the rest inline.
   dispenso::ThreadPool pool(8);
   constexpr int kRegions = 32;
