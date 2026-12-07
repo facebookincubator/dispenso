@@ -1,4 +1,4 @@
-Unreleased
+1.7.0 (December 8, 2026)
 
 dispenso 1.7 rebuilds the thread pool's scheduling around fork-join jobs and work stealing. A blocking loop publishes one job that pool threads claim work from, instead of queuing a task per thread; task sets, the new waiting `parallel_invoke` and graphs spread work through per-thread work-stealing deques; and pipelines run as one job of participants. Waking, idling and memory placement were reworked to match, and an external review of the code (by [@bigerl](https://github.com/bigerl), among others) led to fixes for many long-standing bugs, mostly in exception safety and in waits. Times below are from a two-socket 112-thread Xeon unless they say otherwise; the benchmark dashboard compares dispenso with TBB, OpenMP, Taskflow and folly on Linux, Windows, macOS and Android.
 
