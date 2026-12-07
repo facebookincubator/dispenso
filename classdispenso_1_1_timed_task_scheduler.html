@@ -164,7 +164,7 @@ Public Member Functions</h2></td></tr>
 <p>Create a <a class="el" href="classdispenso_1_1_timed_task_scheduler.html">TimedTaskScheduler</a> with specified priority</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">priority</td><td>The priority to set. For highest level of periodicity accuracy, use kRealtime. </td></tr>
+    <tr><td class="paramname">priority</td><td>The priority to set. kNormal (the default) is recommended: the scheduler thread already runs a little above normal threads where the OS allows that without privilege. kHigh and kRealtime are not recommended (see <a class="el" href="priority_8h.html">priority.h</a>): on Windows they raise the priority class of the whole process. Where the OS refuses kRealtime (it needs privilege on Linux and an elevated process on Windows), the thread runs at kHigh if it can. </td></tr>
   </table>
   </dd>
 </dl>
@@ -216,7 +216,7 @@ template&lt;typename Schedulable , typename Rep , typename Period , typename F &
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00193">193</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00197">197</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
 
 </div>
 </div>
@@ -281,7 +281,7 @@ template&lt;typename Schedulable , typename Rep , typename Period , typename F &
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00229">229</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00233">233</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
 
 </div>
 </div>
@@ -328,7 +328,7 @@ template&lt;typename Schedulable , typename Clock , typename Duration , typename
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00208">208</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00212">212</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
 
 </div>
 </div>
@@ -393,7 +393,7 @@ template&lt;typename Schedulable , typename Rep , typename Period , typename Clo
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00261">261</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00265">265</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
 
 </div>
 </div>
@@ -458,7 +458,7 @@ template&lt;typename Schedulable , typename F &gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00170">170</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00174">174</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
 
 </div>
 </div>
@@ -486,7 +486,7 @@ template&lt;typename Schedulable , typename F &gt; </div>
 </div><div class="memdoc">
 <p>Set the priority for the backing thread. See note for constructor. </p>
 
-<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00150">150</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="timed__task_8h_source.html#l00154">154</a> of file <a class="el" href="timed__task_8h_source.html">timed_task.h</a>.</p>
 
 </div>
 </div>

@@ -104,8 +104,7 @@ $(function(){initNavTree('priority_8h.html',''); initResizable(true); });
 
 <div class="header">
   <div class="summary">
-<a href="#enum-members">Enumerations</a> &#124;
-<a href="#func-members">Functions</a>  </div>
+<a href="#enum-members">Enumerations</a>  </div>
   <div class="headertitle"><div class="title">priority.h File Reference<div class="ingroups"><a class="el" href="group__group__util.html">Utilities</a></div></div></div>
 </div><!--header-->
 <div class="contents">
@@ -121,17 +120,13 @@ Enumerations</h2></td></tr>
 , <b>kRealtime</b>
  }</td></tr>
 <tr class="separator:ad04637f316fbde5fba47d984c3700bb7"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
-Functions</h2></td></tr>
-<tr class="memitem:a4a77a651c542ffb0f5ce6d8c3076e8ae" id="r_a4a77a651c542ffb0f5ce6d8c3076e8ae"><td class="memItemLeft" align="right" valign="top">DISPENSO_DLL_ACCESS <a class="el" href="#ad04637f316fbde5fba47d984c3700bb7">ThreadPriority</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a4a77a651c542ffb0f5ce6d8c3076e8ae">dispenso::getCurrentThreadPriority</a> ()</td></tr>
-<tr class="separator:a4a77a651c542ffb0f5ce6d8c3076e8ae"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a672a1e8106af312301039a4db9e24288" id="r_a672a1e8106af312301039a4db9e24288"><td class="memItemLeft" align="right" valign="top">DISPENSO_DLL_ACCESS bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a672a1e8106af312301039a4db9e24288">dispenso::setCurrentThreadPriority</a> (<a class="el" href="#ad04637f316fbde5fba47d984c3700bb7">ThreadPriority</a> prio)</td></tr>
-<tr class="separator:a672a1e8106af312301039a4db9e24288"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Utilities for getting and setting thread priority. This is an attempt to unify concepts for thread priority usefully across multiple platforms. For finer control, use platform specific functionality.</p>
-<dl class="section note"><dt>Note</dt><dd>When using higher-than-normal priority, use caution! Too many threads running at too high priority can have a strong negative impact on the responsivity of the machine. Prefer to use realtime priority only for short running tasks that need to be very responsively run. </dd></dl>
+<dl class="section warning"><dt>Warning</dt><dd>Not recommended for new code. Above kNormal the levels do different, sometimes harmful, things on each platform: on Windows kHigh and kRealtime raise the priority class of the whole process (every thread in it, the thread pool's included) and nothing restores it; on Linux kHigh and kRealtime are refused without privilege, and kRealtime is SCHED_FIFO at the top priority, level with the kernel's own threads; on macOS kRealtime is a fixed 1 ms-per-10 ms time constraint. Until the replacement ships, set a thread's priority with the platform's own API on threads you create: QoS classes on macOS (pthread_set_qos_class_self_np), SetThreadPriority (never SetPriorityClass) or MMCSS on Windows, setpriority() or sched_setscheduler() on Linux. kLow and kNormal are safe to keep using where they are already used, except that on Linux a thread lowered to kLow cannot return to kNormal without privilege.</dd></dl>
+<dl class="section note"><dt>Note</dt><dd>setCurrentThreadPriority() and getCurrentThreadPriority() are deprecated: one four-level scale cannot express what the platforms offer (CPU share, wake-up latency, real-time deadlines), and on Windows kHigh and kRealtime change the whole process. They keep working through 1.x; a replacement that is per-thread on every platform and reports what it applied is planned (see docs/development/proposals/thread_priority.md). ThreadPriority itself, as TimedTaskScheduler takes it, is not deprecated.</dd>
+<dd>
+When using higher-than-normal priority, use caution! Too many threads running at too high priority can have a strong negative impact on the responsivity of the machine. Prefer to use realtime priority only for short running tasks that need to be very responsively run. </dd></dl>
 
 <p class="definition">Definition in file <a class="el" href="priority_8h_source.html">priority.h</a>.</p>
 </div><h2 class="groupheader">Enumeration Type Documentation</h2>
@@ -154,55 +149,15 @@ Functions</h2></td></tr>
   </tr>
 </table>
 </div><div class="memdoc">
-<p>A thread priority setting. Enum values in increasing order of priority. </p>
+<p>A thread priority setting. Enum values in increasing order of priority.</p>
+<p>What each level does, by platform:</p><ul>
+<li>Linux: kLow is nice 10, kNormal nice 0, kHigh nice -20 with CAP_SYS_NICE (otherwise as low as RLIMIT_NICE allows, and false where it allows nothing below 0, the default), kRealtime SCHED_FIFO at priority 99 (needs CAP_SYS_NICE or RLIMIT_RTPRIO). The nice value is the thread's own. Lowering it back needs the same permission as kHigh, so without it a thread set to kLow cannot return to kNormal.</li>
+<li>macOS: Mach thread precedence (importance 20, 37, 63); kRealtime adds a time-constraint policy of 1 ms of computation per 10 ms, under which a thread that computes longer is demoted.</li>
+<li>Windows: kLow and kNormal set the thread's priority (lowest, normal). kHigh and kRealtime set it to highest and also change the priority class of the whole process, every thread in it included, to high or to realtime (realtime only in an elevated process).</li>
+<li>FreeBSD: kLow, kNormal and kHigh behave alike; kRealtime is an rtprio real-time priority. </li>
+</ul>
 
-<p class="definition">Definition at line <a class="el" href="priority_8h_source.html#l00030">30</a> of file <a class="el" href="priority_8h_source.html">priority.h</a>.</p>
-
-</div>
-</div>
-<h2 class="groupheader">Function Documentation</h2>
-<a id="a4a77a651c542ffb0f5ce6d8c3076e8ae" name="a4a77a651c542ffb0f5ce6d8c3076e8ae"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a4a77a651c542ffb0f5ce6d8c3076e8ae">&#9670;&#160;</a></span>getCurrentThreadPriority()</h2>
-
-<div class="memitem">
-<div class="memproto">
-      <table class="memname">
-        <tr>
-          <td class="memname">DISPENSO_DLL_ACCESS ThreadPriority dispenso::getCurrentThreadPriority </td>
-          <td>(</td>
-          <td class="paramname"><span class="paramname"><em></em></span></td><td>)</td>
-          <td></td>
-        </tr>
-      </table>
-</div><div class="memdoc">
-<p>Access the current thread priority as set by setCurrentThreadPriority.</p>
-<dl class="section return"><dt>Returns</dt><dd>The priority of the current thread</dd></dl>
-<dl class="section note"><dt>Note</dt><dd>If the current thread priority has been set via a platform-specific mechanism, this may return an incorrect value. </dd></dl>
-
-</div>
-</div>
-<a id="a672a1e8106af312301039a4db9e24288" name="a672a1e8106af312301039a4db9e24288"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a672a1e8106af312301039a4db9e24288">&#9670;&#160;</a></span>setCurrentThreadPriority()</h2>
-
-<div class="memitem">
-<div class="memproto">
-      <table class="memname">
-        <tr>
-          <td class="memname">DISPENSO_DLL_ACCESS bool dispenso::setCurrentThreadPriority </td>
-          <td>(</td>
-          <td class="paramtype"><a class="el" href="#ad04637f316fbde5fba47d984c3700bb7">ThreadPriority</a></td>          <td class="paramname"><span class="paramname"><em>prio</em></span></td><td>)</td>
-          <td></td>
-        </tr>
-      </table>
-</div><div class="memdoc">
-<p>Set the current thread's priority</p>
-<dl class="params"><dt>Parameters</dt><dd>
-  <table class="params">
-    <tr><td class="paramname">prio</td><td>The priority to set to</td></tr>
-  </table>
-  </dd>
-</dl>
-<dl class="section return"><dt>Returns</dt><dd>true if the priority was modified, false otherwise. </dd></dl>
+<p class="definition">Definition at line <a class="el" href="priority_8h_source.html#l00061">61</a> of file <a class="el" href="priority_8h_source.html">priority.h</a>.</p>
 
 </div>
 </div>
