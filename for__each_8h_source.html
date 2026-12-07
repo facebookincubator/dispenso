@@ -178,7 +178,7 @@ $(function(){initNavTree('for__each_8h_source.html',''); initResizable(true); })
 <div class="line"><a id="l00099" name="l00099"></a><span class="lineno">   99</span>  };</div>
 <div class="line"><a id="l00100" name="l00100"></a><span class="lineno">  100</span>  <span class="keyword">using </span>RunChunk = <span class="keyword">decltype</span>(runChunk);</div>
 <div class="line"><a id="l00101" name="l00101"></a><span class="lineno">  101</span> </div>
-<div class="line"><a id="l00102" name="l00102"></a><span class="lineno">  102</span>  <span class="comment">// A waiting for_each runs as a fork-join job when a job slot is free: one slot per chunk,</span></div>
+<div class="line"><a id="l00102" name="l00102"></a><span class="lineno">  102</span>  <span class="comment">// A waiting for_each runs as a fork-join job when a job entry is free: one slot per chunk,</span></div>
 <div class="line"><a id="l00103" name="l00103"></a><span class="lineno">  103</span>  <span class="comment">// owned like a static parallel_for&#39;s. The descriptor lives in the</span></div>
 <div class="line"><a id="l00104" name="l00104"></a><span class="lineno">  104</span>  <span class="comment">// calling thread&#39;s job scratch, not on its stack (see JobScratch).</span></div>
 <div class="line"><a id="l00105" name="l00105"></a><span class="lineno">  105</span>  <span class="keywordflow">if</span> (options.<a class="code hl_variable" href="structdispenso_1_1_for_each_options.html#acb75ca2a2707c9b78df5fc5584e58c6c">wait</a> &amp;&amp; numThreads &gt; 1 &amp;&amp; ForkJoinAccess::isTaskSet&lt;TaskSetT&gt;()) {</div>

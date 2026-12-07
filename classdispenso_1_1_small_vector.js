@@ -5,7 +5,7 @@ var classdispenso_1_1_small_vector =
     [ "SmallVector", "classdispenso_1_1_small_vector.html#ad0171696c1d10eec4c804ae7b41e0a57", null ],
     [ "SmallVector", "classdispenso_1_1_small_vector.html#a7a714cfa2db9aeea40f0470f1d657920", null ],
     [ "SmallVector", "classdispenso_1_1_small_vector.html#a19b416b3436f833dfa8fa41e3931c0e9", null ],
-    [ "SmallVector", "classdispenso_1_1_small_vector.html#a6db2ceecb2aba145478657a26981507a", null ],
+    [ "SmallVector", "classdispenso_1_1_small_vector.html#a95820d1f4ba6dbf8dd3d3adb06d37039", null ],
     [ "back", "classdispenso_1_1_small_vector.html#a7bcff4128b5ec066eb057d8c00116071", null ],
     [ "back", "classdispenso_1_1_small_vector.html#a629588ca0235756af555263028c05f86", null ],
     [ "begin", "classdispenso_1_1_small_vector.html#a7efa0a26c4f24624dc9e9aa9651ff170", null ],

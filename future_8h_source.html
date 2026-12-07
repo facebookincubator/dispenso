@@ -131,457 +131,457 @@ $(function(){initNavTree('future_8h_source.html',''); initResizable(true); });
 <div class="line"><a id="l00036" name="l00036"></a><span class="lineno"><a class="line" href="future_8h.html#a8421f24280762e7f0fc576158306ebac">   36</a></span><span class="keyword">constexpr</span> std::launch <a class="code hl_variable" href="future_8h.html#a8421f24280762e7f0fc576158306ebac">kNotAsync</a> = <span class="keyword">static_cast&lt;</span>std::launch<span class="keyword">&gt;</span>(0);</div>
 <div class="line"><a id="l00042" name="l00042"></a><span class="lineno"><a class="line" href="future_8h.html#a945a27b88a64b1cf58ee4f7ef62f5e31">   42</a></span><span class="keyword">constexpr</span> std::launch <a class="code hl_variable" href="future_8h.html#a945a27b88a64b1cf58ee4f7ef62f5e31">kNotDeferred</a> = <span class="keyword">static_cast&lt;</span>std::launch<span class="keyword">&gt;</span>(0);</div>
 <div class="line"><a id="l00043" name="l00043"></a><span class="lineno">   43</span> </div>
-<div class="line"><a id="l00070" name="l00070"></a><span class="lineno">   70</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> Result&gt;</div>
-<div class="foldopen" id="foldopen00071" data-start="{" data-end="};">
-<div class="line"><a id="l00071" name="l00071"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html">   71</a></span><span class="keyword">class </span><a class="code hl_class" href="classdispenso_1_1_future.html">Future</a> : detail::FutureBase&lt;Result&gt; {</div>
-<div class="line"><a id="l00072" name="l00072"></a><span class="lineno">   72</span>  <span class="keyword">using </span>Base = detail::FutureBase&lt;Result&gt;;</div>
-<div class="line"><a id="l00073" name="l00073"></a><span class="lineno">   73</span> </div>
-<div class="line"><a id="l00074" name="l00074"></a><span class="lineno">   74</span> <span class="keyword">public</span>:</div>
-<div class="line"><a id="l00078" name="l00078"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#ab7cdf5be1df80fb28505a280206e8168">   78</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#ab7cdf5be1df80fb28505a280206e8168">Future</a>() noexcept : Base() {}</div>
-<div class="line"><a id="l00079" name="l00079"></a><span class="lineno">   79</span> </div>
-<div class="line"><a id="l00085" name="l00085"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#abec608bba0ffb5efe0911088af444b16">   85</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#abec608bba0ffb5efe0911088af444b16">Future</a>(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
-<div class="line"><a id="l00087" name="l00087"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a2bba6dd3701e615fe60b0480c7a2902d">   87</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a2bba6dd3701e615fe60b0480c7a2902d">Future</a>(Base&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
-<div class="line"><a id="l00088" name="l00088"></a><span class="lineno">   88</span> </div>
-<div class="line"><a id="l00095" name="l00095"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a897714e0541ae285d5fb24940f30c42c">   95</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a897714e0541ae285d5fb24940f30c42c">Future</a>(<span class="keyword">const</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; f) noexcept : Base(f) {}</div>
-<div class="line"><a id="l00097" name="l00097"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#ab7915e62c4fb9b5c147ef0abb9e878e3">   97</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#ab7915e62c4fb9b5c147ef0abb9e878e3">Future</a>(<span class="keyword">const</span> Base&amp; f) noexcept : Base(f) {}</div>
-<div class="line"><a id="l00098" name="l00098"></a><span class="lineno">   98</span> </div>
-<div class="line"><a id="l00113" name="l00113"></a><span class="lineno">  113</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
-<div class="foldopen" id="foldopen00114" data-start="{" data-end="}">
-<div class="line"><a id="l00114" name="l00114"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#aefc734821391a9975fd07f4ee80c8ec1">  114</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#aefc734821391a9975fd07f4ee80c8ec1">Future</a>(</div>
-<div class="line"><a id="l00115" name="l00115"></a><span class="lineno">  115</span>      F&amp;&amp; f,</div>
-<div class="line"><a id="l00116" name="l00116"></a><span class="lineno">  116</span>      Schedulable&amp; schedulable,</div>
-<div class="line"><a id="l00117" name="l00117"></a><span class="lineno">  117</span>      std::launch asyncPolicy = kNotAsync,</div>
-<div class="line"><a id="l00118" name="l00118"></a><span class="lineno">  118</span>      std::launch deferredPolicy = std::launch::deferred)</div>
-<div class="line"><a id="l00119" name="l00119"></a><span class="lineno">  119</span>      : Base(std::forward&lt;F&gt;(f), schedulable, asyncPolicy, deferredPolicy) {}</div>
+<div class="line"><a id="l00071" name="l00071"></a><span class="lineno">   71</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> Result&gt;</div>
+<div class="foldopen" id="foldopen00072" data-start="{" data-end="};">
+<div class="line"><a id="l00072" name="l00072"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html">   72</a></span><span class="keyword">class </span><a class="code hl_class" href="classdispenso_1_1_future.html">Future</a> : detail::FutureBase&lt;Result&gt; {</div>
+<div class="line"><a id="l00073" name="l00073"></a><span class="lineno">   73</span>  <span class="keyword">using </span>Base = detail::FutureBase&lt;Result&gt;;</div>
+<div class="line"><a id="l00074" name="l00074"></a><span class="lineno">   74</span> </div>
+<div class="line"><a id="l00075" name="l00075"></a><span class="lineno">   75</span> <span class="keyword">public</span>:</div>
+<div class="line"><a id="l00079" name="l00079"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#ab7cdf5be1df80fb28505a280206e8168">   79</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#ab7cdf5be1df80fb28505a280206e8168">Future</a>() noexcept : Base() {}</div>
+<div class="line"><a id="l00080" name="l00080"></a><span class="lineno">   80</span> </div>
+<div class="line"><a id="l00086" name="l00086"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#abec608bba0ffb5efe0911088af444b16">   86</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#abec608bba0ffb5efe0911088af444b16">Future</a>(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
+<div class="line"><a id="l00088" name="l00088"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a2bba6dd3701e615fe60b0480c7a2902d">   88</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a2bba6dd3701e615fe60b0480c7a2902d">Future</a>(Base&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
+<div class="line"><a id="l00089" name="l00089"></a><span class="lineno">   89</span> </div>
+<div class="line"><a id="l00096" name="l00096"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a897714e0541ae285d5fb24940f30c42c">   96</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a897714e0541ae285d5fb24940f30c42c">Future</a>(<span class="keyword">const</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; f) noexcept : Base(f) {}</div>
+<div class="line"><a id="l00098" name="l00098"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#ab7915e62c4fb9b5c147ef0abb9e878e3">   98</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#ab7915e62c4fb9b5c147ef0abb9e878e3">Future</a>(<span class="keyword">const</span> Base&amp; f) noexcept : Base(f) {}</div>
+<div class="line"><a id="l00099" name="l00099"></a><span class="lineno">   99</span> </div>
+<div class="line"><a id="l00114" name="l00114"></a><span class="lineno">  114</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
+<div class="foldopen" id="foldopen00115" data-start="{" data-end="}">
+<div class="line"><a id="l00115" name="l00115"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#aefc734821391a9975fd07f4ee80c8ec1">  115</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#aefc734821391a9975fd07f4ee80c8ec1">Future</a>(</div>
+<div class="line"><a id="l00116" name="l00116"></a><span class="lineno">  116</span>      F&amp;&amp; f,</div>
+<div class="line"><a id="l00117" name="l00117"></a><span class="lineno">  117</span>      Schedulable&amp; schedulable,</div>
+<div class="line"><a id="l00118" name="l00118"></a><span class="lineno">  118</span>      std::launch asyncPolicy = kNotAsync,</div>
+<div class="line"><a id="l00119" name="l00119"></a><span class="lineno">  119</span>      std::launch deferredPolicy = std::launch::deferred)</div>
+<div class="line"><a id="l00120" name="l00120"></a><span class="lineno">  120</span>      : Base(std::forward&lt;F&gt;(f), schedulable, asyncPolicy, deferredPolicy) {}</div>
 </div>
-<div class="line"><a id="l00120" name="l00120"></a><span class="lineno">  120</span> </div>
-<div class="line"><a id="l00126" name="l00126"></a><span class="lineno">  126</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; operator=(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) <span class="keyword">noexcept</span> {</div>
-<div class="line"><a id="l00127" name="l00127"></a><span class="lineno">  127</span>    Base::move(<span class="keyword">reinterpret_cast&lt;</span>Base&amp;&amp;<span class="keyword">&gt;</span>(f));</div>
-<div class="line"><a id="l00128" name="l00128"></a><span class="lineno">  128</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
-<div class="line"><a id="l00129" name="l00129"></a><span class="lineno">  129</span>  }</div>
-<div class="line"><a id="l00135" name="l00135"></a><span class="lineno">  135</span>  Future&amp; operator=(<span class="keyword">const</span> Future&amp; f) {</div>
-<div class="line"><a id="l00136" name="l00136"></a><span class="lineno">  136</span>    Base::copy(f);</div>
-<div class="line"><a id="l00137" name="l00137"></a><span class="lineno">  137</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
-<div class="line"><a id="l00138" name="l00138"></a><span class="lineno">  138</span>  }</div>
-<div class="line"><a id="l00139" name="l00139"></a><span class="lineno">  139</span> </div>
-<div class="line"><a id="l00144" name="l00144"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">  144</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">~Future</a>() = <span class="keywordflow">default</span>;</div>
-<div class="line"><a id="l00145" name="l00145"></a><span class="lineno">  145</span> </div>
-<div class="foldopen" id="foldopen00154" data-start="{" data-end="}">
-<div class="line"><a id="l00154" name="l00154"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#ad784baf84f9c498d58185d44442855da">  154</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_future.html#ad784baf84f9c498d58185d44442855da">valid</a>() const noexcept {</div>
-<div class="line"><a id="l00155" name="l00155"></a><span class="lineno">  155</span>    <span class="keywordflow">return</span> Base::valid();</div>
-<div class="line"><a id="l00156" name="l00156"></a><span class="lineno">  156</span>  }</div>
+<div class="line"><a id="l00121" name="l00121"></a><span class="lineno">  121</span> </div>
+<div class="line"><a id="l00127" name="l00127"></a><span class="lineno">  127</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; operator=(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) <span class="keyword">noexcept</span> {</div>
+<div class="line"><a id="l00128" name="l00128"></a><span class="lineno">  128</span>    Base::move(<span class="keyword">reinterpret_cast&lt;</span>Base&amp;&amp;<span class="keyword">&gt;</span>(f));</div>
+<div class="line"><a id="l00129" name="l00129"></a><span class="lineno">  129</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
+<div class="line"><a id="l00130" name="l00130"></a><span class="lineno">  130</span>  }</div>
+<div class="line"><a id="l00136" name="l00136"></a><span class="lineno">  136</span>  Future&amp; operator=(<span class="keyword">const</span> Future&amp; f) {</div>
+<div class="line"><a id="l00137" name="l00137"></a><span class="lineno">  137</span>    Base::copy(f);</div>
+<div class="line"><a id="l00138" name="l00138"></a><span class="lineno">  138</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
+<div class="line"><a id="l00139" name="l00139"></a><span class="lineno">  139</span>  }</div>
+<div class="line"><a id="l00140" name="l00140"></a><span class="lineno">  140</span> </div>
+<div class="line"><a id="l00145" name="l00145"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">  145</a></span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">~Future</a>() = <span class="keywordflow">default</span>;</div>
+<div class="line"><a id="l00146" name="l00146"></a><span class="lineno">  146</span> </div>
+<div class="foldopen" id="foldopen00155" data-start="{" data-end="}">
+<div class="line"><a id="l00155" name="l00155"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#ad784baf84f9c498d58185d44442855da">  155</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_future.html#ad784baf84f9c498d58185d44442855da">valid</a>() const noexcept {</div>
+<div class="line"><a id="l00156" name="l00156"></a><span class="lineno">  156</span>    <span class="keywordflow">return</span> Base::valid();</div>
+<div class="line"><a id="l00157" name="l00157"></a><span class="lineno">  157</span>  }</div>
 </div>
-<div class="line"><a id="l00157" name="l00157"></a><span class="lineno">  157</span> </div>
-<div class="foldopen" id="foldopen00165" data-start="{" data-end="}">
-<div class="line"><a id="l00165" name="l00165"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a0a7e740a75c91f5d6d9616e203613c93">  165</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_future.html#a0a7e740a75c91f5d6d9616e203613c93">is_ready</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00166" name="l00166"></a><span class="lineno">  166</span>    <span class="keywordflow">return</span> Base::is_ready();</div>
-<div class="line"><a id="l00167" name="l00167"></a><span class="lineno">  167</span>  }</div>
+<div class="line"><a id="l00158" name="l00158"></a><span class="lineno">  158</span> </div>
+<div class="foldopen" id="foldopen00166" data-start="{" data-end="}">
+<div class="line"><a id="l00166" name="l00166"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a0a7e740a75c91f5d6d9616e203613c93">  166</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_future.html#a0a7e740a75c91f5d6d9616e203613c93">is_ready</a>()<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00167" name="l00167"></a><span class="lineno">  167</span>    <span class="keywordflow">return</span> Base::is_ready();</div>
+<div class="line"><a id="l00168" name="l00168"></a><span class="lineno">  168</span>  }</div>
 </div>
-<div class="line"><a id="l00168" name="l00168"></a><span class="lineno">  168</span> </div>
-<div class="foldopen" id="foldopen00174" data-start="{" data-end="}">
-<div class="line"><a id="l00174" name="l00174"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">  174</a></span>  <span class="keywordtype">void</span> <a class="code hl_function" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">wait</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00175" name="l00175"></a><span class="lineno">  175</span>    Base::wait();</div>
-<div class="line"><a id="l00176" name="l00176"></a><span class="lineno">  176</span>  }</div>
+<div class="line"><a id="l00169" name="l00169"></a><span class="lineno">  169</span> </div>
+<div class="foldopen" id="foldopen00175" data-start="{" data-end="}">
+<div class="line"><a id="l00175" name="l00175"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">  175</a></span>  <span class="keywordtype">void</span> <a class="code hl_function" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">wait</a>()<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00176" name="l00176"></a><span class="lineno">  176</span>    Base::wait();</div>
+<div class="line"><a id="l00177" name="l00177"></a><span class="lineno">  177</span>  }</div>
 </div>
-<div class="line"><a id="l00177" name="l00177"></a><span class="lineno">  177</span> </div>
-<div class="line"><a id="l00189" name="l00189"></a><span class="lineno">  189</span>  <span class="keyword">template</span> &lt;<span class="keyword">class</span> Rep, <span class="keyword">class</span> Period&gt;</div>
-<div class="foldopen" id="foldopen00190" data-start="{" data-end="}">
-<div class="line"><a id="l00190" name="l00190"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a5ace98c08729172161d545a1efc892e8">  190</a></span>  std::future_status <a class="code hl_function" href="classdispenso_1_1_future.html#a5ace98c08729172161d545a1efc892e8">wait_for</a>(<span class="keyword">const</span> std::chrono::duration&lt;Rep, Period&gt;&amp; timeoutDuration)<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00191" name="l00191"></a><span class="lineno">  191</span>    <span class="keywordflow">return</span> Base::wait_for(timeoutDuration);</div>
-<div class="line"><a id="l00192" name="l00192"></a><span class="lineno">  192</span>  }</div>
+<div class="line"><a id="l00178" name="l00178"></a><span class="lineno">  178</span> </div>
+<div class="line"><a id="l00190" name="l00190"></a><span class="lineno">  190</span>  <span class="keyword">template</span> &lt;<span class="keyword">class</span> Rep, <span class="keyword">class</span> Period&gt;</div>
+<div class="foldopen" id="foldopen00191" data-start="{" data-end="}">
+<div class="line"><a id="l00191" name="l00191"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a5ace98c08729172161d545a1efc892e8">  191</a></span>  std::future_status <a class="code hl_function" href="classdispenso_1_1_future.html#a5ace98c08729172161d545a1efc892e8">wait_for</a>(<span class="keyword">const</span> std::chrono::duration&lt;Rep, Period&gt;&amp; timeoutDuration)<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00192" name="l00192"></a><span class="lineno">  192</span>    <span class="keywordflow">return</span> Base::wait_for(timeoutDuration);</div>
+<div class="line"><a id="l00193" name="l00193"></a><span class="lineno">  193</span>  }</div>
 </div>
-<div class="line"><a id="l00193" name="l00193"></a><span class="lineno">  193</span> </div>
-<div class="line"><a id="l00204" name="l00204"></a><span class="lineno">  204</span>  <span class="keyword">template</span> &lt;<span class="keyword">class</span> Clock, <span class="keyword">class</span> Duration&gt;</div>
-<div class="foldopen" id="foldopen00205" data-start="{" data-end="}">
-<div class="line"><a id="l00205" name="l00205"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a35007e2927c1277d4d612fae6498cb5a">  205</a></span>  std::future_status <a class="code hl_function" href="classdispenso_1_1_future.html#a35007e2927c1277d4d612fae6498cb5a">wait_until</a>(<span class="keyword">const</span> std::chrono::time_point&lt;Clock, Duration&gt;&amp; timeoutTime)<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00206" name="l00206"></a><span class="lineno">  206</span>    <span class="keywordflow">return</span> Base::wait_until(timeoutTime);</div>
-<div class="line"><a id="l00207" name="l00207"></a><span class="lineno">  207</span>  }</div>
+<div class="line"><a id="l00194" name="l00194"></a><span class="lineno">  194</span> </div>
+<div class="line"><a id="l00205" name="l00205"></a><span class="lineno">  205</span>  <span class="keyword">template</span> &lt;<span class="keyword">class</span> Clock, <span class="keyword">class</span> Duration&gt;</div>
+<div class="foldopen" id="foldopen00206" data-start="{" data-end="}">
+<div class="line"><a id="l00206" name="l00206"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a35007e2927c1277d4d612fae6498cb5a">  206</a></span>  std::future_status <a class="code hl_function" href="classdispenso_1_1_future.html#a35007e2927c1277d4d612fae6498cb5a">wait_until</a>(<span class="keyword">const</span> std::chrono::time_point&lt;Clock, Duration&gt;&amp; timeoutTime)<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00207" name="l00207"></a><span class="lineno">  207</span>    <span class="keywordflow">return</span> Base::wait_until(timeoutTime);</div>
+<div class="line"><a id="l00208" name="l00208"></a><span class="lineno">  208</span>  }</div>
 </div>
-<div class="line"><a id="l00208" name="l00208"></a><span class="lineno">  208</span> </div>
-<div class="line"><a id="l00213" name="l00213"></a><span class="lineno">  213</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a> share() {</div>
-<div class="line"><a id="l00214" name="l00214"></a><span class="lineno">  214</span>    <span class="keywordflow">return</span> std::move(*<span class="keyword">this</span>);</div>
-<div class="line"><a id="l00215" name="l00215"></a><span class="lineno">  215</span>  }</div>
-<div class="line"><a id="l00216" name="l00216"></a><span class="lineno">  216</span> </div>
-<div class="foldopen" id="foldopen00222" data-start="{" data-end="}">
-<div class="line"><a id="l00222" name="l00222"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">  222</a></span>  <span class="keyword">const</span> Result&amp; <a class="code hl_function" href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">get</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00223" name="l00223"></a><span class="lineno">  223</span>    <a class="code hl_function" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">wait</a>();</div>
-<div class="line"><a id="l00224" name="l00224"></a><span class="lineno">  224</span>    <span class="keywordflow">return</span> this-&gt;impl_-&gt;result();</div>
-<div class="line"><a id="l00225" name="l00225"></a><span class="lineno">  225</span>  }</div>
+<div class="line"><a id="l00209" name="l00209"></a><span class="lineno">  209</span> </div>
+<div class="line"><a id="l00214" name="l00214"></a><span class="lineno">  214</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a> share() {</div>
+<div class="line"><a id="l00215" name="l00215"></a><span class="lineno">  215</span>    <span class="keywordflow">return</span> std::move(*<span class="keyword">this</span>);</div>
+<div class="line"><a id="l00216" name="l00216"></a><span class="lineno">  216</span>  }</div>
+<div class="line"><a id="l00217" name="l00217"></a><span class="lineno">  217</span> </div>
+<div class="foldopen" id="foldopen00223" data-start="{" data-end="}">
+<div class="line"><a id="l00223" name="l00223"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">  223</a></span>  <span class="keyword">const</span> Result&amp; <a class="code hl_function" href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">get</a>()<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00224" name="l00224"></a><span class="lineno">  224</span>    <a class="code hl_function" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">wait</a>();</div>
+<div class="line"><a id="l00225" name="l00225"></a><span class="lineno">  225</span>    <span class="keywordflow">return</span> this-&gt;impl_-&gt;result();</div>
+<div class="line"><a id="l00226" name="l00226"></a><span class="lineno">  226</span>  }</div>
 </div>
-<div class="line"><a id="l00226" name="l00226"></a><span class="lineno">  226</span> </div>
-<div class="line"><a id="l00242" name="l00242"></a><span class="lineno">  242</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
-<div class="line"><a id="l00243" name="l00243"></a><span class="lineno">  243</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;</a>&amp;&amp;&gt;&gt; then(</div>
-<div class="line"><a id="l00244" name="l00244"></a><span class="lineno">  244</span>      F&amp;&amp; f,</div>
-<div class="line"><a id="l00245" name="l00245"></a><span class="lineno">  245</span>      Schedulable&amp; sched,</div>
-<div class="line"><a id="l00246" name="l00246"></a><span class="lineno">  246</span>      std::launch asyncPolicy = kNotAsync,</div>
-<div class="line"><a id="l00247" name="l00247"></a><span class="lineno">  247</span>      std::launch deferredPolicy = std::launch::deferred) {</div>
-<div class="line"><a id="l00248" name="l00248"></a><span class="lineno">  248</span>    <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;</a>&amp;&amp;&gt;&gt; retFuture;</div>
-<div class="line"><a id="l00249" name="l00249"></a><span class="lineno">  249</span>    retFuture.impl_ = this-&gt;<span class="keyword">template</span> thenImpl&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;&amp;&amp;&gt;&gt;(</div>
-<div class="line"><a id="l00250" name="l00250"></a><span class="lineno">  250</span>        std::forward&lt;F&gt;(f), sched, asyncPolicy, deferredPolicy);</div>
-<div class="line"><a id="l00251" name="l00251"></a><span class="lineno">  251</span>    <span class="keywordflow">return</span> retFuture;</div>
-<div class="line"><a id="l00252" name="l00252"></a><span class="lineno">  252</span>  }</div>
-<div class="line"><a id="l00253" name="l00253"></a><span class="lineno">  253</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F&gt;</div>
-<div class="line"><a id="l00254" name="l00254"></a><span class="lineno">  254</span>  Future&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;&amp;&amp;&gt;&gt; then(F&amp;&amp; f) {</div>
-<div class="line"><a id="l00255" name="l00255"></a><span class="lineno">  255</span>    <span class="keywordflow">return</span> then(std::forward&lt;F&gt;(f), globalThreadPool(), kNotAsync, std::launch::deferred);</div>
-<div class="line"><a id="l00256" name="l00256"></a><span class="lineno">  256</span>  }</div>
-<div class="line"><a id="l00257" name="l00257"></a><span class="lineno">  257</span> </div>
-<div class="line"><a id="l00258" name="l00258"></a><span class="lineno">  258</span> <span class="keyword">private</span>:</div>
-<div class="line"><a id="l00259" name="l00259"></a><span class="lineno">  259</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
-<div class="line"><a id="l00260" name="l00260"></a><span class="lineno">  260</span>  Future(T&amp;&amp; t, detail::ReadyTag) {</div>
-<div class="line"><a id="l00261" name="l00261"></a><span class="lineno">  261</span>    this-&gt;impl_ = detail::createValueFutureImplReady&lt;Result&gt;(std::forward&lt;T&gt;(t));</div>
-<div class="line"><a id="l00262" name="l00262"></a><span class="lineno">  262</span>  }</div>
-<div class="line"><a id="l00263" name="l00263"></a><span class="lineno">  263</span> </div>
-<div class="line"><a id="l00264" name="l00264"></a><span class="lineno">  264</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
-<div class="line"><a id="l00265" name="l00265"></a><span class="lineno">  265</span>  <span class="keyword">friend</span> Future&lt;std::decay_t&lt;T&gt;&gt; <a class="code hl_friend" href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">make_ready_future</a>(T&amp;&amp; t);</div>
-<div class="line"><a id="l00266" name="l00266"></a><span class="lineno">  266</span> </div>
-<div class="line"><a id="l00267" name="l00267"></a><span class="lineno">  267</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> R&gt;</div>
-<div class="line"><a id="l00268" name="l00268"></a><span class="lineno">  268</span>  <span class="keyword">friend</span> <span class="keyword">class </span>Future;</div>
-<div class="line"><a id="l00269" name="l00269"></a><span class="lineno">  269</span>  <span class="keyword">friend</span> <span class="keyword">struct </span>detail::FutureAccess;</div>
-<div class="line"><a id="l00270" name="l00270"></a><span class="lineno">  270</span>};</div>
+<div class="line"><a id="l00227" name="l00227"></a><span class="lineno">  227</span> </div>
+<div class="line"><a id="l00243" name="l00243"></a><span class="lineno">  243</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
+<div class="line"><a id="l00244" name="l00244"></a><span class="lineno">  244</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;</a>&amp;&amp;&gt;&gt; then(</div>
+<div class="line"><a id="l00245" name="l00245"></a><span class="lineno">  245</span>      F&amp;&amp; f,</div>
+<div class="line"><a id="l00246" name="l00246"></a><span class="lineno">  246</span>      Schedulable&amp; sched,</div>
+<div class="line"><a id="l00247" name="l00247"></a><span class="lineno">  247</span>      std::launch asyncPolicy = kNotAsync,</div>
+<div class="line"><a id="l00248" name="l00248"></a><span class="lineno">  248</span>      std::launch deferredPolicy = std::launch::deferred) {</div>
+<div class="line"><a id="l00249" name="l00249"></a><span class="lineno">  249</span>    <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;</a>&amp;&amp;&gt;&gt; retFuture;</div>
+<div class="line"><a id="l00250" name="l00250"></a><span class="lineno">  250</span>    retFuture.impl_ = this-&gt;<span class="keyword">template</span> thenImpl&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;&amp;&amp;&gt;&gt;(</div>
+<div class="line"><a id="l00251" name="l00251"></a><span class="lineno">  251</span>        std::forward&lt;F&gt;(f), sched, asyncPolicy, deferredPolicy);</div>
+<div class="line"><a id="l00252" name="l00252"></a><span class="lineno">  252</span>    <span class="keywordflow">return</span> retFuture;</div>
+<div class="line"><a id="l00253" name="l00253"></a><span class="lineno">  253</span>  }</div>
+<div class="line"><a id="l00254" name="l00254"></a><span class="lineno">  254</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F&gt;</div>
+<div class="line"><a id="l00255" name="l00255"></a><span class="lineno">  255</span>  Future&lt;detail::ResultOf&lt;F, Future&lt;Result&gt;&amp;&amp;&gt;&gt; then(F&amp;&amp; f) {</div>
+<div class="line"><a id="l00256" name="l00256"></a><span class="lineno">  256</span>    <span class="keywordflow">return</span> then(std::forward&lt;F&gt;(f), globalThreadPool(), kNotAsync, std::launch::deferred);</div>
+<div class="line"><a id="l00257" name="l00257"></a><span class="lineno">  257</span>  }</div>
+<div class="line"><a id="l00258" name="l00258"></a><span class="lineno">  258</span> </div>
+<div class="line"><a id="l00259" name="l00259"></a><span class="lineno">  259</span> <span class="keyword">private</span>:</div>
+<div class="line"><a id="l00260" name="l00260"></a><span class="lineno">  260</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
+<div class="line"><a id="l00261" name="l00261"></a><span class="lineno">  261</span>  Future(T&amp;&amp; t, detail::ReadyTag) {</div>
+<div class="line"><a id="l00262" name="l00262"></a><span class="lineno">  262</span>    this-&gt;impl_ = detail::createValueFutureImplReady&lt;Result&gt;(std::forward&lt;T&gt;(t));</div>
+<div class="line"><a id="l00263" name="l00263"></a><span class="lineno">  263</span>  }</div>
+<div class="line"><a id="l00264" name="l00264"></a><span class="lineno">  264</span> </div>
+<div class="line"><a id="l00265" name="l00265"></a><span class="lineno">  265</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
+<div class="line"><a id="l00266" name="l00266"></a><span class="lineno">  266</span>  <span class="keyword">friend</span> Future&lt;std::decay_t&lt;T&gt;&gt; <a class="code hl_friend" href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">make_ready_future</a>(T&amp;&amp; t);</div>
+<div class="line"><a id="l00267" name="l00267"></a><span class="lineno">  267</span> </div>
+<div class="line"><a id="l00268" name="l00268"></a><span class="lineno">  268</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> R&gt;</div>
+<div class="line"><a id="l00269" name="l00269"></a><span class="lineno">  269</span>  <span class="keyword">friend</span> <span class="keyword">class </span>Future;</div>
+<div class="line"><a id="l00270" name="l00270"></a><span class="lineno">  270</span>  <span class="keyword">friend</span> <span class="keyword">struct </span>detail::FutureAccess;</div>
+<div class="line"><a id="l00271" name="l00271"></a><span class="lineno">  271</span>};</div>
 </div>
-<div class="line"><a id="l00271" name="l00271"></a><span class="lineno">  271</span> </div>
-<div class="line"><a id="l00275" name="l00275"></a><span class="lineno">  275</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> Result&gt;</div>
-<div class="foldopen" id="foldopen00276" data-start="{" data-end="};">
-<div class="line"><a id="l00276" name="l00276"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html">  276</a></span><span class="keyword">class </span><a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;Result&amp;&gt; : detail::FutureBase&lt;Result&amp;&gt; {</div>
-<div class="line"><a id="l00277" name="l00277"></a><span class="lineno">  277</span>  <span class="keyword">using </span>Base = detail::FutureBase&lt;Result&amp;&gt;;</div>
-<div class="line"><a id="l00278" name="l00278"></a><span class="lineno">  278</span> </div>
-<div class="line"><a id="l00279" name="l00279"></a><span class="lineno">  279</span> <span class="keyword">public</span>:</div>
-<div class="line"><a id="l00281" name="l00281"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a65528611545588376517c6483a02e4f7">  281</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a65528611545588376517c6483a02e4f7">Future</a>() noexcept : Base() {}</div>
-<div class="line"><a id="l00283" name="l00283"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa32ca061270861d9a8305bd4eefa6fc0">  283</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa32ca061270861d9a8305bd4eefa6fc0">Future</a>(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
-<div class="line"><a id="l00285" name="l00285"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a4f0622176bbf0c7933bbdc1a0deba677">  285</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a4f0622176bbf0c7933bbdc1a0deba677">Future</a>(Base&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
-<div class="line"><a id="l00287" name="l00287"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a90d31ce51e54041e93a2674673430516">  287</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a90d31ce51e54041e93a2674673430516">Future</a>(<span class="keyword">const</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; f) noexcept : Base(f) {}</div>
-<div class="line"><a id="l00289" name="l00289"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a0b68402c52a2f4a5f7215a2af00c6ccc">  289</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a0b68402c52a2f4a5f7215a2af00c6ccc">Future</a>(<span class="keyword">const</span> Base&amp; f) noexcept : Base(f) {}</div>
-<div class="line"><a id="l00292" name="l00292"></a><span class="lineno">  292</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
-<div class="foldopen" id="foldopen00293" data-start="{" data-end="}">
-<div class="line"><a id="l00293" name="l00293"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#ad7a7a7a38974b559964de26f7a06174e">  293</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#ad7a7a7a38974b559964de26f7a06174e">Future</a>(</div>
-<div class="line"><a id="l00294" name="l00294"></a><span class="lineno">  294</span>      F&amp;&amp; f,</div>
-<div class="line"><a id="l00295" name="l00295"></a><span class="lineno">  295</span>      Schedulable&amp; schedulable,</div>
-<div class="line"><a id="l00296" name="l00296"></a><span class="lineno">  296</span>      std::launch asyncPolicy = kNotAsync,</div>
-<div class="line"><a id="l00297" name="l00297"></a><span class="lineno">  297</span>      std::launch deferredPolicy = std::launch::deferred)</div>
-<div class="line"><a id="l00298" name="l00298"></a><span class="lineno">  298</span>      : Base(std::forward&lt;F&gt;(f), schedulable, asyncPolicy, deferredPolicy) {}</div>
+<div class="line"><a id="l00272" name="l00272"></a><span class="lineno">  272</span> </div>
+<div class="line"><a id="l00276" name="l00276"></a><span class="lineno">  276</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> Result&gt;</div>
+<div class="foldopen" id="foldopen00277" data-start="{" data-end="};">
+<div class="line"><a id="l00277" name="l00277"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html">  277</a></span><span class="keyword">class </span><a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;Result&amp;&gt; : detail::FutureBase&lt;Result&amp;&gt; {</div>
+<div class="line"><a id="l00278" name="l00278"></a><span class="lineno">  278</span>  <span class="keyword">using </span>Base = detail::FutureBase&lt;Result&amp;&gt;;</div>
+<div class="line"><a id="l00279" name="l00279"></a><span class="lineno">  279</span> </div>
+<div class="line"><a id="l00280" name="l00280"></a><span class="lineno">  280</span> <span class="keyword">public</span>:</div>
+<div class="line"><a id="l00282" name="l00282"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a65528611545588376517c6483a02e4f7">  282</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a65528611545588376517c6483a02e4f7">Future</a>() noexcept : Base() {}</div>
+<div class="line"><a id="l00284" name="l00284"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa32ca061270861d9a8305bd4eefa6fc0">  284</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa32ca061270861d9a8305bd4eefa6fc0">Future</a>(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
+<div class="line"><a id="l00286" name="l00286"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a4f0622176bbf0c7933bbdc1a0deba677">  286</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a4f0622176bbf0c7933bbdc1a0deba677">Future</a>(Base&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
+<div class="line"><a id="l00288" name="l00288"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a90d31ce51e54041e93a2674673430516">  288</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a90d31ce51e54041e93a2674673430516">Future</a>(<span class="keyword">const</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; f) noexcept : Base(f) {}</div>
+<div class="line"><a id="l00290" name="l00290"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a0b68402c52a2f4a5f7215a2af00c6ccc">  290</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a0b68402c52a2f4a5f7215a2af00c6ccc">Future</a>(<span class="keyword">const</span> Base&amp; f) noexcept : Base(f) {}</div>
+<div class="line"><a id="l00293" name="l00293"></a><span class="lineno">  293</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
+<div class="foldopen" id="foldopen00294" data-start="{" data-end="}">
+<div class="line"><a id="l00294" name="l00294"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#ad7a7a7a38974b559964de26f7a06174e">  294</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#ad7a7a7a38974b559964de26f7a06174e">Future</a>(</div>
+<div class="line"><a id="l00295" name="l00295"></a><span class="lineno">  295</span>      F&amp;&amp; f,</div>
+<div class="line"><a id="l00296" name="l00296"></a><span class="lineno">  296</span>      Schedulable&amp; schedulable,</div>
+<div class="line"><a id="l00297" name="l00297"></a><span class="lineno">  297</span>      std::launch asyncPolicy = kNotAsync,</div>
+<div class="line"><a id="l00298" name="l00298"></a><span class="lineno">  298</span>      std::launch deferredPolicy = std::launch::deferred)</div>
+<div class="line"><a id="l00299" name="l00299"></a><span class="lineno">  299</span>      : Base(std::forward&lt;F&gt;(f), schedulable, asyncPolicy, deferredPolicy) {}</div>
 </div>
-<div class="line"><a id="l00299" name="l00299"></a><span class="lineno">  299</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; operator=(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) <span class="keyword">noexcept</span> {</div>
-<div class="line"><a id="l00300" name="l00300"></a><span class="lineno">  300</span>    Base::move(<span class="keyword">reinterpret_cast&lt;</span>Base&amp;&amp;<span class="keyword">&gt;</span>(f));</div>
-<div class="line"><a id="l00301" name="l00301"></a><span class="lineno">  301</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
-<div class="line"><a id="l00302" name="l00302"></a><span class="lineno">  302</span>  }</div>
-<div class="line"><a id="l00303" name="l00303"></a><span class="lineno">  303</span>  Future&amp; operator=(<span class="keyword">const</span> Future&amp; f) {</div>
-<div class="line"><a id="l00304" name="l00304"></a><span class="lineno">  304</span>    Base::copy(f);</div>
-<div class="line"><a id="l00305" name="l00305"></a><span class="lineno">  305</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
-<div class="line"><a id="l00306" name="l00306"></a><span class="lineno">  306</span>  }</div>
-<div class="line"><a id="l00307" name="l00307"></a><span class="lineno">  307</span>  ~Future() = <span class="keywordflow">default</span>;</div>
-<div class="line"><a id="l00308" name="l00308"></a><span class="lineno">  308</span>  <span class="keyword">using </span>Base::is_ready;</div>
-<div class="line"><a id="l00309" name="l00309"></a><span class="lineno">  309</span>  <span class="keyword">using </span>Base::valid;</div>
-<div class="line"><a id="l00310" name="l00310"></a><span class="lineno">  310</span>  <span class="keyword">using </span>Base::wait;</div>
-<div class="line"><a id="l00311" name="l00311"></a><span class="lineno">  311</span>  <span class="keyword">using </span>Base::wait_for;</div>
-<div class="line"><a id="l00312" name="l00312"></a><span class="lineno">  312</span>  <span class="keyword">using </span>Base::wait_until;</div>
-<div class="line"><a id="l00313" name="l00313"></a><span class="lineno">  313</span> </div>
-<div class="line"><a id="l00314" name="l00314"></a><span class="lineno">  314</span>  Future share() {</div>
-<div class="line"><a id="l00315" name="l00315"></a><span class="lineno">  315</span>    <span class="keywordflow">return</span> std::move(*<span class="keyword">this</span>);</div>
-<div class="line"><a id="l00316" name="l00316"></a><span class="lineno">  316</span>  }</div>
-<div class="line"><a id="l00317" name="l00317"></a><span class="lineno">  317</span> </div>
-<div class="foldopen" id="foldopen00323" data-start="{" data-end="}">
-<div class="line"><a id="l00323" name="l00323"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a60a140754635c9b407b86fd30c600dd8">  323</a></span>  Result&amp; <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a60a140754635c9b407b86fd30c600dd8">get</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00324" name="l00324"></a><span class="lineno">  324</span>    wait();</div>
-<div class="line"><a id="l00325" name="l00325"></a><span class="lineno">  325</span>    <span class="keywordflow">return</span> this-&gt;impl_-&gt;result();</div>
-<div class="line"><a id="l00326" name="l00326"></a><span class="lineno">  326</span>  }</div>
+<div class="line"><a id="l00300" name="l00300"></a><span class="lineno">  300</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; operator=(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) <span class="keyword">noexcept</span> {</div>
+<div class="line"><a id="l00301" name="l00301"></a><span class="lineno">  301</span>    Base::move(<span class="keyword">reinterpret_cast&lt;</span>Base&amp;&amp;<span class="keyword">&gt;</span>(f));</div>
+<div class="line"><a id="l00302" name="l00302"></a><span class="lineno">  302</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
+<div class="line"><a id="l00303" name="l00303"></a><span class="lineno">  303</span>  }</div>
+<div class="line"><a id="l00304" name="l00304"></a><span class="lineno">  304</span>  Future&amp; operator=(<span class="keyword">const</span> Future&amp; f) {</div>
+<div class="line"><a id="l00305" name="l00305"></a><span class="lineno">  305</span>    Base::copy(f);</div>
+<div class="line"><a id="l00306" name="l00306"></a><span class="lineno">  306</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
+<div class="line"><a id="l00307" name="l00307"></a><span class="lineno">  307</span>  }</div>
+<div class="line"><a id="l00308" name="l00308"></a><span class="lineno">  308</span>  ~Future() = <span class="keywordflow">default</span>;</div>
+<div class="line"><a id="l00309" name="l00309"></a><span class="lineno">  309</span>  <span class="keyword">using </span>Base::is_ready;</div>
+<div class="line"><a id="l00310" name="l00310"></a><span class="lineno">  310</span>  <span class="keyword">using </span>Base::valid;</div>
+<div class="line"><a id="l00311" name="l00311"></a><span class="lineno">  311</span>  <span class="keyword">using </span>Base::wait;</div>
+<div class="line"><a id="l00312" name="l00312"></a><span class="lineno">  312</span>  <span class="keyword">using </span>Base::wait_for;</div>
+<div class="line"><a id="l00313" name="l00313"></a><span class="lineno">  313</span>  <span class="keyword">using </span>Base::wait_until;</div>
+<div class="line"><a id="l00314" name="l00314"></a><span class="lineno">  314</span> </div>
+<div class="line"><a id="l00315" name="l00315"></a><span class="lineno">  315</span>  Future share() {</div>
+<div class="line"><a id="l00316" name="l00316"></a><span class="lineno">  316</span>    <span class="keywordflow">return</span> std::move(*<span class="keyword">this</span>);</div>
+<div class="line"><a id="l00317" name="l00317"></a><span class="lineno">  317</span>  }</div>
+<div class="line"><a id="l00318" name="l00318"></a><span class="lineno">  318</span> </div>
+<div class="foldopen" id="foldopen00324" data-start="{" data-end="}">
+<div class="line"><a id="l00324" name="l00324"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a60a140754635c9b407b86fd30c600dd8">  324</a></span>  Result&amp; <a class="code hl_function" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a60a140754635c9b407b86fd30c600dd8">get</a>()<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00325" name="l00325"></a><span class="lineno">  325</span>    wait();</div>
+<div class="line"><a id="l00326" name="l00326"></a><span class="lineno">  326</span>    <span class="keywordflow">return</span> this-&gt;impl_-&gt;result();</div>
+<div class="line"><a id="l00327" name="l00327"></a><span class="lineno">  327</span>  }</div>
 </div>
-<div class="line"><a id="l00327" name="l00327"></a><span class="lineno">  327</span> </div>
-<div class="line"><a id="l00328" name="l00328"></a><span class="lineno">  328</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
-<div class="line"><a id="l00329" name="l00329"></a><span class="lineno">  329</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;</a>&amp;&amp;&gt;&gt; then(</div>
-<div class="line"><a id="l00330" name="l00330"></a><span class="lineno">  330</span>      F&amp;&amp; f,</div>
-<div class="line"><a id="l00331" name="l00331"></a><span class="lineno">  331</span>      Schedulable&amp; sched,</div>
-<div class="line"><a id="l00332" name="l00332"></a><span class="lineno">  332</span>      std::launch asyncPolicy = kNotAsync,</div>
-<div class="line"><a id="l00333" name="l00333"></a><span class="lineno">  333</span>      std::launch deferredPolicy = std::launch::deferred) {</div>
-<div class="line"><a id="l00334" name="l00334"></a><span class="lineno">  334</span>    <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;</a>&amp;&amp;&gt;&gt; retFuture;</div>
-<div class="line"><a id="l00335" name="l00335"></a><span class="lineno">  335</span>    retFuture.impl_ = this-&gt;<span class="keyword">template</span> thenImpl&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;&amp;&amp;&gt;&gt;(</div>
-<div class="line"><a id="l00336" name="l00336"></a><span class="lineno">  336</span>        std::forward&lt;F&gt;(f), sched, asyncPolicy, deferredPolicy);</div>
-<div class="line"><a id="l00337" name="l00337"></a><span class="lineno">  337</span>    <span class="keywordflow">return</span> retFuture;</div>
-<div class="line"><a id="l00338" name="l00338"></a><span class="lineno">  338</span>  }</div>
-<div class="line"><a id="l00339" name="l00339"></a><span class="lineno">  339</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F&gt;</div>
-<div class="line"><a id="l00340" name="l00340"></a><span class="lineno">  340</span>  Future&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;&amp;&amp;&gt;&gt; then(F&amp;&amp; f) {</div>
-<div class="line"><a id="l00341" name="l00341"></a><span class="lineno">  341</span>    <span class="keywordflow">return</span> then(std::forward&lt;F&gt;(f), globalThreadPool(), kNotAsync, std::launch::deferred);</div>
-<div class="line"><a id="l00342" name="l00342"></a><span class="lineno">  342</span>  }</div>
-<div class="line"><a id="l00343" name="l00343"></a><span class="lineno">  343</span> </div>
-<div class="line"><a id="l00344" name="l00344"></a><span class="lineno">  344</span> <span class="keyword">private</span>:</div>
-<div class="line"><a id="l00345" name="l00345"></a><span class="lineno">  345</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
-<div class="line"><a id="l00346" name="l00346"></a><span class="lineno">  346</span>  Future(std::reference_wrapper&lt;T&gt; t, detail::ReadyTag) {</div>
-<div class="line"><a id="l00347" name="l00347"></a><span class="lineno">  347</span>    this-&gt;impl_ = detail::createRefFutureImplReady&lt;Result&gt;(t);</div>
-<div class="line"><a id="l00348" name="l00348"></a><span class="lineno">  348</span>  }</div>
-<div class="line"><a id="l00349" name="l00349"></a><span class="lineno">  349</span> </div>
-<div class="line"><a id="l00350" name="l00350"></a><span class="lineno">  350</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> X&gt;</div>
-<div class="line"><a id="l00351" name="l00351"></a><span class="lineno">  351</span>  <span class="keyword">friend</span> Future&lt;X&amp;&gt; <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>(std::reference_wrapper&lt;X&gt; x);</div>
-<div class="line"><a id="l00352" name="l00352"></a><span class="lineno">  352</span> </div>
-<div class="line"><a id="l00353" name="l00353"></a><span class="lineno">  353</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> R&gt;</div>
-<div class="line"><a id="l00354" name="l00354"></a><span class="lineno">  354</span>  <span class="keyword">friend</span> <span class="keyword">class </span>Future;</div>
-<div class="line"><a id="l00355" name="l00355"></a><span class="lineno">  355</span>  <span class="keyword">friend</span> <span class="keyword">struct </span>detail::FutureAccess;</div>
-<div class="line"><a id="l00356" name="l00356"></a><span class="lineno">  356</span>};</div>
+<div class="line"><a id="l00328" name="l00328"></a><span class="lineno">  328</span> </div>
+<div class="line"><a id="l00329" name="l00329"></a><span class="lineno">  329</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
+<div class="line"><a id="l00330" name="l00330"></a><span class="lineno">  330</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;</a>&amp;&amp;&gt;&gt; then(</div>
+<div class="line"><a id="l00331" name="l00331"></a><span class="lineno">  331</span>      F&amp;&amp; f,</div>
+<div class="line"><a id="l00332" name="l00332"></a><span class="lineno">  332</span>      Schedulable&amp; sched,</div>
+<div class="line"><a id="l00333" name="l00333"></a><span class="lineno">  333</span>      std::launch asyncPolicy = kNotAsync,</div>
+<div class="line"><a id="l00334" name="l00334"></a><span class="lineno">  334</span>      std::launch deferredPolicy = std::launch::deferred) {</div>
+<div class="line"><a id="l00335" name="l00335"></a><span class="lineno">  335</span>    <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;</a>&amp;&amp;&gt;&gt; retFuture;</div>
+<div class="line"><a id="l00336" name="l00336"></a><span class="lineno">  336</span>    retFuture.impl_ = this-&gt;<span class="keyword">template</span> thenImpl&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;&amp;&amp;&gt;&gt;(</div>
+<div class="line"><a id="l00337" name="l00337"></a><span class="lineno">  337</span>        std::forward&lt;F&gt;(f), sched, asyncPolicy, deferredPolicy);</div>
+<div class="line"><a id="l00338" name="l00338"></a><span class="lineno">  338</span>    <span class="keywordflow">return</span> retFuture;</div>
+<div class="line"><a id="l00339" name="l00339"></a><span class="lineno">  339</span>  }</div>
+<div class="line"><a id="l00340" name="l00340"></a><span class="lineno">  340</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F&gt;</div>
+<div class="line"><a id="l00341" name="l00341"></a><span class="lineno">  341</span>  Future&lt;detail::ResultOf&lt;F, Future&lt;Result&amp;&gt;&amp;&amp;&gt;&gt; then(F&amp;&amp; f) {</div>
+<div class="line"><a id="l00342" name="l00342"></a><span class="lineno">  342</span>    <span class="keywordflow">return</span> then(std::forward&lt;F&gt;(f), globalThreadPool(), kNotAsync, std::launch::deferred);</div>
+<div class="line"><a id="l00343" name="l00343"></a><span class="lineno">  343</span>  }</div>
+<div class="line"><a id="l00344" name="l00344"></a><span class="lineno">  344</span> </div>
+<div class="line"><a id="l00345" name="l00345"></a><span class="lineno">  345</span> <span class="keyword">private</span>:</div>
+<div class="line"><a id="l00346" name="l00346"></a><span class="lineno">  346</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
+<div class="line"><a id="l00347" name="l00347"></a><span class="lineno">  347</span>  Future(std::reference_wrapper&lt;T&gt; t, detail::ReadyTag) {</div>
+<div class="line"><a id="l00348" name="l00348"></a><span class="lineno">  348</span>    this-&gt;impl_ = detail::createRefFutureImplReady&lt;Result&gt;(t);</div>
+<div class="line"><a id="l00349" name="l00349"></a><span class="lineno">  349</span>  }</div>
+<div class="line"><a id="l00350" name="l00350"></a><span class="lineno">  350</span> </div>
+<div class="line"><a id="l00351" name="l00351"></a><span class="lineno">  351</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> X&gt;</div>
+<div class="line"><a id="l00352" name="l00352"></a><span class="lineno">  352</span>  <span class="keyword">friend</span> Future&lt;X&amp;&gt; <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>(std::reference_wrapper&lt;X&gt; x);</div>
+<div class="line"><a id="l00353" name="l00353"></a><span class="lineno">  353</span> </div>
+<div class="line"><a id="l00354" name="l00354"></a><span class="lineno">  354</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> R&gt;</div>
+<div class="line"><a id="l00355" name="l00355"></a><span class="lineno">  355</span>  <span class="keyword">friend</span> <span class="keyword">class </span>Future;</div>
+<div class="line"><a id="l00356" name="l00356"></a><span class="lineno">  356</span>  <span class="keyword">friend</span> <span class="keyword">struct </span>detail::FutureAccess;</div>
+<div class="line"><a id="l00357" name="l00357"></a><span class="lineno">  357</span>};</div>
 </div>
-<div class="line"><a id="l00357" name="l00357"></a><span class="lineno">  357</span> </div>
-<div class="line"><a id="l00361" name="l00361"></a><span class="lineno">  361</span><span class="keyword">template</span> &lt;&gt;</div>
-<div class="foldopen" id="foldopen00362" data-start="{" data-end="};">
-<div class="line"><a id="l00362" name="l00362"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html">  362</a></span><span class="keyword">class </span><a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;void&gt; : detail::FutureBase&lt;void&gt; {</div>
-<div class="line"><a id="l00363" name="l00363"></a><span class="lineno">  363</span>  <span class="keyword">using </span>Base = detail::FutureBase&lt;void&gt;;</div>
-<div class="line"><a id="l00364" name="l00364"></a><span class="lineno">  364</span> </div>
-<div class="line"><a id="l00365" name="l00365"></a><span class="lineno">  365</span> <span class="keyword">public</span>:</div>
-<div class="line"><a id="l00367" name="l00367"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#acdcfa787d6ed6968b932f21b9fb001d3">  367</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#acdcfa787d6ed6968b932f21b9fb001d3">Future</a>() noexcept : Base() {}</div>
-<div class="line"><a id="l00369" name="l00369"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#aa1c19baf6605eb15535a9480635866e6">  369</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#aa1c19baf6605eb15535a9480635866e6">Future</a>(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
-<div class="line"><a id="l00371" name="l00371"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#afa177d5acc3d4fa708fa92d423fdba02">  371</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#afa177d5acc3d4fa708fa92d423fdba02">Future</a>(Base&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
-<div class="line"><a id="l00373" name="l00373"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a8227256748e0deb461e4ffecbef65cdb">  373</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#a8227256748e0deb461e4ffecbef65cdb">Future</a>(<span class="keyword">const</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; f) noexcept : Base(f) {}</div>
-<div class="line"><a id="l00375" name="l00375"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a3a12285a44643ec286761bb2774ea4b0">  375</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#a3a12285a44643ec286761bb2774ea4b0">Future</a>(<span class="keyword">const</span> Base&amp; f) noexcept : Base(f) {}</div>
-<div class="line"><a id="l00378" name="l00378"></a><span class="lineno">  378</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
-<div class="line"><a id="l00379" name="l00379"></a><span class="lineno">  379</span>  DISPENSO_REQUIRES(OnceCallableFunc&lt;F&gt;)</div>
-<div class="foldopen" id="foldopen00380" data-start="{" data-end="}">
-<div class="line"><a id="l00380" name="l00380"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a9fa9938ce9ca8b422a2bf091abd11856">  380</a></span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>(</div>
-<div class="line"><a id="l00381" name="l00381"></a><span class="lineno">  381</span>      F&amp;&amp; f,</div>
-<div class="line"><a id="l00382" name="l00382"></a><span class="lineno">  382</span>      Schedulable&amp; schedulable,</div>
-<div class="line"><a id="l00383" name="l00383"></a><span class="lineno">  383</span>      std::launch asyncPolicy = kNotAsync,</div>
-<div class="line"><a id="l00384" name="l00384"></a><span class="lineno">  384</span>      std::launch deferredPolicy = std::launch::deferred)</div>
-<div class="line"><a id="l00385" name="l00385"></a><span class="lineno">  385</span>      : Base(std::forward&lt;F&gt;(f), schedulable, asyncPolicy, deferredPolicy) {}</div>
+<div class="line"><a id="l00358" name="l00358"></a><span class="lineno">  358</span> </div>
+<div class="line"><a id="l00362" name="l00362"></a><span class="lineno">  362</span><span class="keyword">template</span> &lt;&gt;</div>
+<div class="foldopen" id="foldopen00363" data-start="{" data-end="};">
+<div class="line"><a id="l00363" name="l00363"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html">  363</a></span><span class="keyword">class </span><a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;void&gt; : detail::FutureBase&lt;void&gt; {</div>
+<div class="line"><a id="l00364" name="l00364"></a><span class="lineno">  364</span>  <span class="keyword">using </span>Base = detail::FutureBase&lt;void&gt;;</div>
+<div class="line"><a id="l00365" name="l00365"></a><span class="lineno">  365</span> </div>
+<div class="line"><a id="l00366" name="l00366"></a><span class="lineno">  366</span> <span class="keyword">public</span>:</div>
+<div class="line"><a id="l00368" name="l00368"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#acdcfa787d6ed6968b932f21b9fb001d3">  368</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#acdcfa787d6ed6968b932f21b9fb001d3">Future</a>() noexcept : Base() {}</div>
+<div class="line"><a id="l00370" name="l00370"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#aa1c19baf6605eb15535a9480635866e6">  370</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#aa1c19baf6605eb15535a9480635866e6">Future</a>(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
+<div class="line"><a id="l00372" name="l00372"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#afa177d5acc3d4fa708fa92d423fdba02">  372</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#afa177d5acc3d4fa708fa92d423fdba02">Future</a>(Base&amp;&amp; f) noexcept : Base(std::move(f)) {}</div>
+<div class="line"><a id="l00374" name="l00374"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a8227256748e0deb461e4ffecbef65cdb">  374</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#a8227256748e0deb461e4ffecbef65cdb">Future</a>(<span class="keyword">const</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; f) noexcept : Base(f) {}</div>
+<div class="line"><a id="l00376" name="l00376"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a3a12285a44643ec286761bb2774ea4b0">  376</a></span>  <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#a3a12285a44643ec286761bb2774ea4b0">Future</a>(<span class="keyword">const</span> Base&amp; f) noexcept : Base(f) {}</div>
+<div class="line"><a id="l00379" name="l00379"></a><span class="lineno">  379</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
+<div class="line"><a id="l00380" name="l00380"></a><span class="lineno">  380</span>  DISPENSO_REQUIRES(OnceCallableFunc&lt;F&gt;)</div>
+<div class="foldopen" id="foldopen00381" data-start="{" data-end="}">
+<div class="line"><a id="l00381" name="l00381"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a9fa9938ce9ca8b422a2bf091abd11856">  381</a></span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>(</div>
+<div class="line"><a id="l00382" name="l00382"></a><span class="lineno">  382</span>      F&amp;&amp; f,</div>
+<div class="line"><a id="l00383" name="l00383"></a><span class="lineno">  383</span>      Schedulable&amp; schedulable,</div>
+<div class="line"><a id="l00384" name="l00384"></a><span class="lineno">  384</span>      std::launch asyncPolicy = kNotAsync,</div>
+<div class="line"><a id="l00385" name="l00385"></a><span class="lineno">  385</span>      std::launch deferredPolicy = std::launch::deferred)</div>
+<div class="line"><a id="l00386" name="l00386"></a><span class="lineno">  386</span>      : Base(std::forward&lt;F&gt;(f), schedulable, asyncPolicy, deferredPolicy) {}</div>
 </div>
-<div class="line"><a id="l00386" name="l00386"></a><span class="lineno">  386</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; operator=(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) <span class="keyword">noexcept</span> {</div>
-<div class="line"><a id="l00387" name="l00387"></a><span class="lineno">  387</span>    Base::move(<span class="keyword">reinterpret_cast&lt;</span>Base&amp;&amp;<span class="keyword">&gt;</span>(f));</div>
-<div class="line"><a id="l00388" name="l00388"></a><span class="lineno">  388</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
-<div class="line"><a id="l00389" name="l00389"></a><span class="lineno">  389</span>  }</div>
-<div class="line"><a id="l00390" name="l00390"></a><span class="lineno">  390</span>  Future&amp; operator=(<span class="keyword">const</span> Future&amp; f) {</div>
-<div class="line"><a id="l00391" name="l00391"></a><span class="lineno">  391</span>    Base::copy(f);</div>
-<div class="line"><a id="l00392" name="l00392"></a><span class="lineno">  392</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
-<div class="line"><a id="l00393" name="l00393"></a><span class="lineno">  393</span>  }</div>
-<div class="line"><a id="l00394" name="l00394"></a><span class="lineno">  394</span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">~Future</a>() = <span class="keywordflow">default</span>;</div>
-<div class="line"><a id="l00395" name="l00395"></a><span class="lineno">  395</span>  <span class="keyword">using </span>Base::is_ready;</div>
-<div class="line"><a id="l00396" name="l00396"></a><span class="lineno">  396</span>  <span class="keyword">using </span>Base::valid;</div>
-<div class="line"><a id="l00397" name="l00397"></a><span class="lineno">  397</span>  <span class="keyword">using </span>Base::wait;</div>
-<div class="line"><a id="l00398" name="l00398"></a><span class="lineno">  398</span>  <span class="keyword">using </span>Base::wait_for;</div>
-<div class="line"><a id="l00399" name="l00399"></a><span class="lineno">  399</span>  <span class="keyword">using </span>Base::wait_until;</div>
-<div class="line"><a id="l00400" name="l00400"></a><span class="lineno">  400</span> </div>
-<div class="line"><a id="l00401" name="l00401"></a><span class="lineno">  401</span>  Future share() {</div>
-<div class="line"><a id="l00402" name="l00402"></a><span class="lineno">  402</span>    <span class="keywordflow">return</span> std::move(*<span class="keyword">this</span>);</div>
-<div class="line"><a id="l00403" name="l00403"></a><span class="lineno">  403</span>  }</div>
-<div class="line"><a id="l00404" name="l00404"></a><span class="lineno">  404</span> </div>
-<div class="foldopen" id="foldopen00408" data-start="{" data-end="}">
-<div class="line"><a id="l00408" name="l00408"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#add2a777fcf6ea2633d06f1adf9a3f98c">  408</a></span>  <span class="keywordtype">void</span> <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#add2a777fcf6ea2633d06f1adf9a3f98c">get</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00409" name="l00409"></a><span class="lineno">  409</span>    <a class="code hl_function" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">wait</a>();</div>
-<div class="line"><a id="l00410" name="l00410"></a><span class="lineno">  410</span>    this-&gt;impl_-&gt;result();</div>
-<div class="line"><a id="l00411" name="l00411"></a><span class="lineno">  411</span>  }</div>
+<div class="line"><a id="l00387" name="l00387"></a><span class="lineno">  387</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp; operator=(<a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&amp;&amp; f) <span class="keyword">noexcept</span> {</div>
+<div class="line"><a id="l00388" name="l00388"></a><span class="lineno">  388</span>    Base::move(<span class="keyword">reinterpret_cast&lt;</span>Base&amp;&amp;<span class="keyword">&gt;</span>(f));</div>
+<div class="line"><a id="l00389" name="l00389"></a><span class="lineno">  389</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
+<div class="line"><a id="l00390" name="l00390"></a><span class="lineno">  390</span>  }</div>
+<div class="line"><a id="l00391" name="l00391"></a><span class="lineno">  391</span>  Future&amp; operator=(<span class="keyword">const</span> Future&amp; f) {</div>
+<div class="line"><a id="l00392" name="l00392"></a><span class="lineno">  392</span>    Base::copy(f);</div>
+<div class="line"><a id="l00393" name="l00393"></a><span class="lineno">  393</span>    <span class="keywordflow">return</span> *<span class="keyword">this</span>;</div>
+<div class="line"><a id="l00394" name="l00394"></a><span class="lineno">  394</span>  }</div>
+<div class="line"><a id="l00395" name="l00395"></a><span class="lineno">  395</span>  <a class="code hl_function" href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">~Future</a>() = <span class="keywordflow">default</span>;</div>
+<div class="line"><a id="l00396" name="l00396"></a><span class="lineno">  396</span>  <span class="keyword">using </span>Base::is_ready;</div>
+<div class="line"><a id="l00397" name="l00397"></a><span class="lineno">  397</span>  <span class="keyword">using </span>Base::valid;</div>
+<div class="line"><a id="l00398" name="l00398"></a><span class="lineno">  398</span>  <span class="keyword">using </span>Base::wait;</div>
+<div class="line"><a id="l00399" name="l00399"></a><span class="lineno">  399</span>  <span class="keyword">using </span>Base::wait_for;</div>
+<div class="line"><a id="l00400" name="l00400"></a><span class="lineno">  400</span>  <span class="keyword">using </span>Base::wait_until;</div>
+<div class="line"><a id="l00401" name="l00401"></a><span class="lineno">  401</span> </div>
+<div class="line"><a id="l00402" name="l00402"></a><span class="lineno">  402</span>  Future share() {</div>
+<div class="line"><a id="l00403" name="l00403"></a><span class="lineno">  403</span>    <span class="keywordflow">return</span> std::move(*<span class="keyword">this</span>);</div>
+<div class="line"><a id="l00404" name="l00404"></a><span class="lineno">  404</span>  }</div>
+<div class="line"><a id="l00405" name="l00405"></a><span class="lineno">  405</span> </div>
+<div class="foldopen" id="foldopen00409" data-start="{" data-end="}">
+<div class="line"><a id="l00409" name="l00409"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#add2a777fcf6ea2633d06f1adf9a3f98c">  409</a></span>  <span class="keywordtype">void</span> <a class="code hl_function" href="classdispenso_1_1_future_3_01void_01_4.html#add2a777fcf6ea2633d06f1adf9a3f98c">get</a>()<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00410" name="l00410"></a><span class="lineno">  410</span>    <a class="code hl_function" href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">wait</a>();</div>
+<div class="line"><a id="l00411" name="l00411"></a><span class="lineno">  411</span>    this-&gt;impl_-&gt;result();</div>
+<div class="line"><a id="l00412" name="l00412"></a><span class="lineno">  412</span>  }</div>
 </div>
-<div class="line"><a id="l00412" name="l00412"></a><span class="lineno">  412</span> </div>
-<div class="line"><a id="l00413" name="l00413"></a><span class="lineno">  413</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
-<div class="line"><a id="l00414" name="l00414"></a><span class="lineno">  414</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;void&gt;</a>&amp;&amp;&gt;&gt; then(</div>
-<div class="line"><a id="l00415" name="l00415"></a><span class="lineno">  415</span>      F&amp;&amp; f,</div>
-<div class="line"><a id="l00416" name="l00416"></a><span class="lineno">  416</span>      Schedulable&amp; sched,</div>
-<div class="line"><a id="l00417" name="l00417"></a><span class="lineno">  417</span>      std::launch asyncPolicy = kNotAsync,</div>
-<div class="line"><a id="l00418" name="l00418"></a><span class="lineno">  418</span>      std::launch deferredPolicy = std::launch::deferred) {</div>
-<div class="line"><a id="l00419" name="l00419"></a><span class="lineno">  419</span>    <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;void&gt;</a>&amp;&amp;&gt;&gt; retFuture;</div>
-<div class="line"><a id="l00420" name="l00420"></a><span class="lineno">  420</span>    retFuture.impl_ = this-&gt;<span class="keyword">template</span> thenImpl&lt;detail::ResultOf&lt;F, Future&lt;void&gt;&amp;&amp;&gt;&gt;(</div>
-<div class="line"><a id="l00421" name="l00421"></a><span class="lineno">  421</span>        std::forward&lt;F&gt;(f), sched, asyncPolicy, deferredPolicy);</div>
-<div class="line"><a id="l00422" name="l00422"></a><span class="lineno">  422</span>    <span class="keywordflow">return</span> retFuture;</div>
-<div class="line"><a id="l00423" name="l00423"></a><span class="lineno">  423</span>  }</div>
-<div class="line"><a id="l00424" name="l00424"></a><span class="lineno">  424</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F&gt;</div>
-<div class="line"><a id="l00425" name="l00425"></a><span class="lineno">  425</span>  Future&lt;detail::ResultOf&lt;F, Future&lt;void&gt;&amp;&amp;&gt;&gt; then(F&amp;&amp; f) {</div>
-<div class="line"><a id="l00426" name="l00426"></a><span class="lineno">  426</span>    <span class="keywordflow">return</span> then(std::forward&lt;F&gt;(f), globalThreadPool(), kNotAsync, std::launch::deferred);</div>
-<div class="line"><a id="l00427" name="l00427"></a><span class="lineno">  427</span>  }</div>
-<div class="line"><a id="l00428" name="l00428"></a><span class="lineno">  428</span> </div>
-<div class="line"><a id="l00429" name="l00429"></a><span class="lineno">  429</span> <span class="keyword">private</span>:</div>
-<div class="line"><a id="l00430" name="l00430"></a><span class="lineno">  430</span>  Future(detail::ReadyTag) {</div>
-<div class="line"><a id="l00431" name="l00431"></a><span class="lineno">  431</span>    impl_ = detail::createVoidFutureImplReady();</div>
-<div class="line"><a id="l00432" name="l00432"></a><span class="lineno">  432</span>  }</div>
-<div class="line"><a id="l00433" name="l00433"></a><span class="lineno">  433</span> </div>
-<div class="line"><a id="l00434" name="l00434"></a><span class="lineno">  434</span>  <span class="keyword">friend</span> Future&lt;void&gt; <a class="code hl_friend" href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">make_ready_future</a>();</div>
-<div class="line"><a id="l00435" name="l00435"></a><span class="lineno">  435</span> </div>
-<div class="line"><a id="l00436" name="l00436"></a><span class="lineno">  436</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> R&gt;</div>
-<div class="line"><a id="l00437" name="l00437"></a><span class="lineno">  437</span>  <span class="keyword">friend</span> <span class="keyword">class </span>Future;</div>
-<div class="line"><a id="l00438" name="l00438"></a><span class="lineno">  438</span>  <span class="keyword">friend</span> <span class="keyword">struct </span>detail::FutureAccess;</div>
-<div class="line"><a id="l00439" name="l00439"></a><span class="lineno">  439</span>};</div>
+<div class="line"><a id="l00413" name="l00413"></a><span class="lineno">  413</span> </div>
+<div class="line"><a id="l00414" name="l00414"></a><span class="lineno">  414</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F, <span class="keyword">typename</span> Schedulable&gt;</div>
+<div class="line"><a id="l00415" name="l00415"></a><span class="lineno">  415</span>  <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;void&gt;</a>&amp;&amp;&gt;&gt; then(</div>
+<div class="line"><a id="l00416" name="l00416"></a><span class="lineno">  416</span>      F&amp;&amp; f,</div>
+<div class="line"><a id="l00417" name="l00417"></a><span class="lineno">  417</span>      Schedulable&amp; sched,</div>
+<div class="line"><a id="l00418" name="l00418"></a><span class="lineno">  418</span>      std::launch asyncPolicy = kNotAsync,</div>
+<div class="line"><a id="l00419" name="l00419"></a><span class="lineno">  419</span>      std::launch deferredPolicy = std::launch::deferred) {</div>
+<div class="line"><a id="l00420" name="l00420"></a><span class="lineno">  420</span>    <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;detail::ResultOf&lt;F, Future&lt;void&gt;</a>&amp;&amp;&gt;&gt; retFuture;</div>
+<div class="line"><a id="l00421" name="l00421"></a><span class="lineno">  421</span>    retFuture.impl_ = this-&gt;<span class="keyword">template</span> thenImpl&lt;detail::ResultOf&lt;F, Future&lt;void&gt;&amp;&amp;&gt;&gt;(</div>
+<div class="line"><a id="l00422" name="l00422"></a><span class="lineno">  422</span>        std::forward&lt;F&gt;(f), sched, asyncPolicy, deferredPolicy);</div>
+<div class="line"><a id="l00423" name="l00423"></a><span class="lineno">  423</span>    <span class="keywordflow">return</span> retFuture;</div>
+<div class="line"><a id="l00424" name="l00424"></a><span class="lineno">  424</span>  }</div>
+<div class="line"><a id="l00425" name="l00425"></a><span class="lineno">  425</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> F&gt;</div>
+<div class="line"><a id="l00426" name="l00426"></a><span class="lineno">  426</span>  Future&lt;detail::ResultOf&lt;F, Future&lt;void&gt;&amp;&amp;&gt;&gt; then(F&amp;&amp; f) {</div>
+<div class="line"><a id="l00427" name="l00427"></a><span class="lineno">  427</span>    <span class="keywordflow">return</span> then(std::forward&lt;F&gt;(f), globalThreadPool(), kNotAsync, std::launch::deferred);</div>
+<div class="line"><a id="l00428" name="l00428"></a><span class="lineno">  428</span>  }</div>
+<div class="line"><a id="l00429" name="l00429"></a><span class="lineno">  429</span> </div>
+<div class="line"><a id="l00430" name="l00430"></a><span class="lineno">  430</span> <span class="keyword">private</span>:</div>
+<div class="line"><a id="l00431" name="l00431"></a><span class="lineno">  431</span>  Future(detail::ReadyTag) {</div>
+<div class="line"><a id="l00432" name="l00432"></a><span class="lineno">  432</span>    impl_ = detail::createVoidFutureImplReady();</div>
+<div class="line"><a id="l00433" name="l00433"></a><span class="lineno">  433</span>  }</div>
+<div class="line"><a id="l00434" name="l00434"></a><span class="lineno">  434</span> </div>
+<div class="line"><a id="l00435" name="l00435"></a><span class="lineno">  435</span>  <span class="keyword">friend</span> Future&lt;void&gt; <a class="code hl_friend" href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">make_ready_future</a>();</div>
+<div class="line"><a id="l00436" name="l00436"></a><span class="lineno">  436</span> </div>
+<div class="line"><a id="l00437" name="l00437"></a><span class="lineno">  437</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span> R&gt;</div>
+<div class="line"><a id="l00438" name="l00438"></a><span class="lineno">  438</span>  <span class="keyword">friend</span> <span class="keyword">class </span>Future;</div>
+<div class="line"><a id="l00439" name="l00439"></a><span class="lineno">  439</span>  <span class="keyword">friend</span> <span class="keyword">struct </span>detail::FutureAccess;</div>
+<div class="line"><a id="l00440" name="l00440"></a><span class="lineno">  440</span>};</div>
 </div>
-<div class="line"><a id="l00440" name="l00440"></a><span class="lineno">  440</span> </div>
-<div class="line"><a id="l00441" name="l00441"></a><span class="lineno">  441</span><span class="comment">// TODO(bbudge): Determine if we should</span></div>
-<div class="line"><a id="l00442" name="l00442"></a><span class="lineno">  442</span><span class="comment">// a. Expand launch policies, and logically inherit from std::launch and</span></div>
-<div class="line"><a id="l00443" name="l00443"></a><span class="lineno">  443</span><span class="comment">// b. Whether async should truly mean on a new thread.</span></div>
-<div class="line"><a id="l00444" name="l00444"></a><span class="lineno">  444</span><span class="comment">// For now we will treat std::launch::async such that we pass ForceQueuingTag</span></div>
-<div class="line"><a id="l00445" name="l00445"></a><span class="lineno">  445</span> </div>
-<div class="line"><a id="l00456" name="l00456"></a><span class="lineno">  456</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="foldopen" id="foldopen00457" data-start="{" data-end="}">
-<div class="line"><a id="l00457" name="l00457"></a><span class="lineno"><a class="line" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">  457</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00458" name="l00458"></a><span class="lineno">  458</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
-<div class="line"><a id="l00459" name="l00459"></a><span class="lineno">  459</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), <a class="code hl_function" href="thread__pool_8h.html#a482a36a8ab5d9a9c8667474bf0ec92d8">globalThreadPool</a>(), policy);</div>
-<div class="line"><a id="l00460" name="l00460"></a><span class="lineno">  460</span>}</div>
+<div class="line"><a id="l00441" name="l00441"></a><span class="lineno">  441</span> </div>
+<div class="line"><a id="l00442" name="l00442"></a><span class="lineno">  442</span><span class="comment">// TODO(bbudge): Determine if we should</span></div>
+<div class="line"><a id="l00443" name="l00443"></a><span class="lineno">  443</span><span class="comment">// a. Expand launch policies, and logically inherit from std::launch and</span></div>
+<div class="line"><a id="l00444" name="l00444"></a><span class="lineno">  444</span><span class="comment">// b. Whether async should truly mean on a new thread.</span></div>
+<div class="line"><a id="l00445" name="l00445"></a><span class="lineno">  445</span><span class="comment">// For now we will treat std::launch::async such that we pass ForceQueuingTag</span></div>
+<div class="line"><a id="l00446" name="l00446"></a><span class="lineno">  446</span> </div>
+<div class="line"><a id="l00457" name="l00457"></a><span class="lineno">  457</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="foldopen" id="foldopen00458" data-start="{" data-end="}">
+<div class="line"><a id="l00458" name="l00458"></a><span class="lineno"><a class="line" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">  458</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00459" name="l00459"></a><span class="lineno">  459</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
+<div class="line"><a id="l00460" name="l00460"></a><span class="lineno">  460</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), <a class="code hl_function" href="thread__pool_8h.html#a482a36a8ab5d9a9c8667474bf0ec92d8">globalThreadPool</a>(), policy);</div>
+<div class="line"><a id="l00461" name="l00461"></a><span class="lineno">  461</span>}</div>
 </div>
-<div class="line"><a id="l00461" name="l00461"></a><span class="lineno">  461</span> </div>
-<div class="line"><a id="l00468" name="l00468"></a><span class="lineno">  468</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="foldopen" id="foldopen00469" data-start="{" data-end="}">
-<div class="line"><a id="l00469" name="l00469"></a><span class="lineno"><a class="line" href="future_8h.html#a2663745582ce51e94dc0216c01240a89">  469</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00470" name="l00470"></a><span class="lineno">  470</span>  return ::dispenso::async(std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
-<div class="line"><a id="l00471" name="l00471"></a><span class="lineno">  471</span>}</div>
+<div class="line"><a id="l00462" name="l00462"></a><span class="lineno">  462</span> </div>
+<div class="line"><a id="l00469" name="l00469"></a><span class="lineno">  469</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="foldopen" id="foldopen00470" data-start="{" data-end="}">
+<div class="line"><a id="l00470" name="l00470"></a><span class="lineno"><a class="line" href="future_8h.html#a2663745582ce51e94dc0216c01240a89">  470</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00471" name="l00471"></a><span class="lineno">  471</span>  return ::dispenso::async(std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
+<div class="line"><a id="l00472" name="l00472"></a><span class="lineno">  472</span>}</div>
 </div>
-<div class="line"><a id="l00472" name="l00472"></a><span class="lineno">  472</span> </div>
-<div class="line"><a id="l00484" name="l00484"></a><span class="lineno">  484</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="line"><a id="l00485" name="l00485"></a><span class="lineno">  485</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
-<div class="foldopen" id="foldopen00486" data-start="{" data-end="}">
-<div class="line"><a id="l00486" name="l00486"></a><span class="lineno"><a class="line" href="future_8h.html#a4f276838faed8967d1071ec0dfdab2b6">  486</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_thread_pool.html">ThreadPool</a>&amp; pool, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00487" name="l00487"></a><span class="lineno">  487</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
-<div class="line"><a id="l00488" name="l00488"></a><span class="lineno">  488</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), pool, policy);</div>
-<div class="line"><a id="l00489" name="l00489"></a><span class="lineno">  489</span>}</div>
+<div class="line"><a id="l00473" name="l00473"></a><span class="lineno">  473</span> </div>
+<div class="line"><a id="l00485" name="l00485"></a><span class="lineno">  485</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="line"><a id="l00486" name="l00486"></a><span class="lineno">  486</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
+<div class="foldopen" id="foldopen00487" data-start="{" data-end="}">
+<div class="line"><a id="l00487" name="l00487"></a><span class="lineno"><a class="line" href="future_8h.html#a4f276838faed8967d1071ec0dfdab2b6">  487</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_thread_pool.html">ThreadPool</a>&amp; pool, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00488" name="l00488"></a><span class="lineno">  488</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
+<div class="line"><a id="l00489" name="l00489"></a><span class="lineno">  489</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), pool, policy);</div>
+<div class="line"><a id="l00490" name="l00490"></a><span class="lineno">  490</span>}</div>
 </div>
-<div class="line"><a id="l00490" name="l00490"></a><span class="lineno">  490</span> </div>
-<div class="line"><a id="l00498" name="l00498"></a><span class="lineno">  498</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="foldopen" id="foldopen00499" data-start="{" data-end="}">
-<div class="line"><a id="l00499" name="l00499"></a><span class="lineno"><a class="line" href="future_8h.html#a2fbbe09aa6efbf0d1b677cc66124bf01">  499</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_thread_pool.html">ThreadPool</a>&amp; pool, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00500" name="l00500"></a><span class="lineno">  500</span>  return ::dispenso::async(</div>
-<div class="line"><a id="l00501" name="l00501"></a><span class="lineno">  501</span>      pool, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
-<div class="line"><a id="l00502" name="l00502"></a><span class="lineno">  502</span>}</div>
+<div class="line"><a id="l00491" name="l00491"></a><span class="lineno">  491</span> </div>
+<div class="line"><a id="l00499" name="l00499"></a><span class="lineno">  499</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="foldopen" id="foldopen00500" data-start="{" data-end="}">
+<div class="line"><a id="l00500" name="l00500"></a><span class="lineno"><a class="line" href="future_8h.html#a2fbbe09aa6efbf0d1b677cc66124bf01">  500</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_thread_pool.html">ThreadPool</a>&amp; pool, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00501" name="l00501"></a><span class="lineno">  501</span>  return ::dispenso::async(</div>
+<div class="line"><a id="l00502" name="l00502"></a><span class="lineno">  502</span>      pool, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
+<div class="line"><a id="l00503" name="l00503"></a><span class="lineno">  503</span>}</div>
 </div>
-<div class="line"><a id="l00503" name="l00503"></a><span class="lineno">  503</span> </div>
-<div class="line"><a id="l00515" name="l00515"></a><span class="lineno">  515</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="line"><a id="l00516" name="l00516"></a><span class="lineno">  516</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
-<div class="foldopen" id="foldopen00517" data-start="{" data-end="}">
-<div class="line"><a id="l00517" name="l00517"></a><span class="lineno"><a class="line" href="future_8h.html#a6984b8486dd792e136e2d830c23405ea">  517</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; tasks, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00518" name="l00518"></a><span class="lineno">  518</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
-<div class="line"><a id="l00519" name="l00519"></a><span class="lineno">  519</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), tasks, policy);</div>
-<div class="line"><a id="l00520" name="l00520"></a><span class="lineno">  520</span>}</div>
+<div class="line"><a id="l00504" name="l00504"></a><span class="lineno">  504</span> </div>
+<div class="line"><a id="l00516" name="l00516"></a><span class="lineno">  516</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="line"><a id="l00517" name="l00517"></a><span class="lineno">  517</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
+<div class="foldopen" id="foldopen00518" data-start="{" data-end="}">
+<div class="line"><a id="l00518" name="l00518"></a><span class="lineno"><a class="line" href="future_8h.html#a6984b8486dd792e136e2d830c23405ea">  518</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; tasks, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00519" name="l00519"></a><span class="lineno">  519</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
+<div class="line"><a id="l00520" name="l00520"></a><span class="lineno">  520</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), tasks, policy);</div>
+<div class="line"><a id="l00521" name="l00521"></a><span class="lineno">  521</span>}</div>
 </div>
-<div class="line"><a id="l00521" name="l00521"></a><span class="lineno">  521</span> </div>
-<div class="line"><a id="l00529" name="l00529"></a><span class="lineno">  529</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="foldopen" id="foldopen00530" data-start="{" data-end="}">
-<div class="line"><a id="l00530" name="l00530"></a><span class="lineno"><a class="line" href="future_8h.html#acbfbc05ebb7e49046bc9807c02631445">  530</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; tasks, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00531" name="l00531"></a><span class="lineno">  531</span>  return ::dispenso::async(</div>
-<div class="line"><a id="l00532" name="l00532"></a><span class="lineno">  532</span>      tasks, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
-<div class="line"><a id="l00533" name="l00533"></a><span class="lineno">  533</span>}</div>
+<div class="line"><a id="l00522" name="l00522"></a><span class="lineno">  522</span> </div>
+<div class="line"><a id="l00530" name="l00530"></a><span class="lineno">  530</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="foldopen" id="foldopen00531" data-start="{" data-end="}">
+<div class="line"><a id="l00531" name="l00531"></a><span class="lineno"><a class="line" href="future_8h.html#acbfbc05ebb7e49046bc9807c02631445">  531</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; tasks, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00532" name="l00532"></a><span class="lineno">  532</span>  return ::dispenso::async(</div>
+<div class="line"><a id="l00533" name="l00533"></a><span class="lineno">  533</span>      tasks, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
+<div class="line"><a id="l00534" name="l00534"></a><span class="lineno">  534</span>}</div>
 </div>
-<div class="line"><a id="l00534" name="l00534"></a><span class="lineno">  534</span> </div>
-<div class="line"><a id="l00546" name="l00546"></a><span class="lineno">  546</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="line"><a id="l00547" name="l00547"></a><span class="lineno">  547</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
-<div class="foldopen" id="foldopen00548" data-start="{" data-end="}">
-<div class="line"><a id="l00548" name="l00548"></a><span class="lineno"><a class="line" href="future_8h.html#ad073d46308d3d3e6147576f59ece479e">  548</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; tasks, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00549" name="l00549"></a><span class="lineno">  549</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
-<div class="line"><a id="l00550" name="l00550"></a><span class="lineno">  550</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), tasks, policy);</div>
-<div class="line"><a id="l00551" name="l00551"></a><span class="lineno">  551</span>}</div>
+<div class="line"><a id="l00535" name="l00535"></a><span class="lineno">  535</span> </div>
+<div class="line"><a id="l00547" name="l00547"></a><span class="lineno">  547</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="line"><a id="l00548" name="l00548"></a><span class="lineno">  548</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
+<div class="foldopen" id="foldopen00549" data-start="{" data-end="}">
+<div class="line"><a id="l00549" name="l00549"></a><span class="lineno"><a class="line" href="future_8h.html#ad073d46308d3d3e6147576f59ece479e">  549</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; tasks, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00550" name="l00550"></a><span class="lineno">  550</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
+<div class="line"><a id="l00551" name="l00551"></a><span class="lineno">  551</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), tasks, policy);</div>
+<div class="line"><a id="l00552" name="l00552"></a><span class="lineno">  552</span>}</div>
 </div>
-<div class="line"><a id="l00552" name="l00552"></a><span class="lineno">  552</span> </div>
-<div class="line"><a id="l00560" name="l00560"></a><span class="lineno">  560</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="foldopen" id="foldopen00561" data-start="{" data-end="}">
-<div class="line"><a id="l00561" name="l00561"></a><span class="lineno"><a class="line" href="future_8h.html#a61a860d2866556db5bc7af1530fe0448">  561</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; tasks, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00562" name="l00562"></a><span class="lineno">  562</span>  return ::dispenso::async(</div>
-<div class="line"><a id="l00563" name="l00563"></a><span class="lineno">  563</span>      tasks, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
-<div class="line"><a id="l00564" name="l00564"></a><span class="lineno">  564</span>}</div>
+<div class="line"><a id="l00553" name="l00553"></a><span class="lineno">  553</span> </div>
+<div class="line"><a id="l00561" name="l00561"></a><span class="lineno">  561</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="foldopen" id="foldopen00562" data-start="{" data-end="}">
+<div class="line"><a id="l00562" name="l00562"></a><span class="lineno"><a class="line" href="future_8h.html#a61a860d2866556db5bc7af1530fe0448">  562</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; tasks, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00563" name="l00563"></a><span class="lineno">  563</span>  return ::dispenso::async(</div>
+<div class="line"><a id="l00564" name="l00564"></a><span class="lineno">  564</span>      tasks, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
+<div class="line"><a id="l00565" name="l00565"></a><span class="lineno">  565</span>}</div>
 </div>
-<div class="line"><a id="l00565" name="l00565"></a><span class="lineno">  565</span> </div>
-<div class="line"><a id="l00577" name="l00577"></a><span class="lineno">  577</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="line"><a id="l00578" name="l00578"></a><span class="lineno">  578</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
-<div class="foldopen" id="foldopen00579" data-start="{" data-end="}">
-<div class="line"><a id="l00579" name="l00579"></a><span class="lineno"><a class="line" href="future_8h.html#afeb2bd136b749226d31ebda2e63dd406">  579</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_new_thread_invoker.html">NewThreadInvoker</a> sched, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00580" name="l00580"></a><span class="lineno">  580</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
-<div class="line"><a id="l00581" name="l00581"></a><span class="lineno">  581</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), sched, policy);</div>
-<div class="line"><a id="l00582" name="l00582"></a><span class="lineno">  582</span>}</div>
+<div class="line"><a id="l00566" name="l00566"></a><span class="lineno">  566</span> </div>
+<div class="line"><a id="l00578" name="l00578"></a><span class="lineno">  578</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="line"><a id="l00579" name="l00579"></a><span class="lineno">  579</span><span class="keyword">inline</span> Future&lt;detail::ResultOf&lt;F, Args...&gt;&gt;</div>
+<div class="foldopen" id="foldopen00580" data-start="{" data-end="}">
+<div class="line"><a id="l00580" name="l00580"></a><span class="lineno"><a class="line" href="future_8h.html#afeb2bd136b749226d31ebda2e63dd406">  580</a></span><a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_new_thread_invoker.html">NewThreadInvoker</a> sched, std::launch policy, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00581" name="l00581"></a><span class="lineno">  581</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt;(</div>
+<div class="line"><a id="l00582" name="l00582"></a><span class="lineno">  582</span>      std::bind(std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...), sched, policy);</div>
+<div class="line"><a id="l00583" name="l00583"></a><span class="lineno">  583</span>}</div>
 </div>
-<div class="line"><a id="l00583" name="l00583"></a><span class="lineno">  583</span> </div>
-<div class="line"><a id="l00591" name="l00591"></a><span class="lineno">  591</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
-<div class="foldopen" id="foldopen00592" data-start="{" data-end="}">
-<div class="line"><a id="l00592" name="l00592"></a><span class="lineno"><a class="line" href="future_8h.html#a6af3653fadf485c17ef60c7e767a1064">  592</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_new_thread_invoker.html">NewThreadInvoker</a> sched, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00593" name="l00593"></a><span class="lineno">  593</span>  return ::dispenso::async(</div>
-<div class="line"><a id="l00594" name="l00594"></a><span class="lineno">  594</span>      sched, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
-<div class="line"><a id="l00595" name="l00595"></a><span class="lineno">  595</span>}</div>
+<div class="line"><a id="l00584" name="l00584"></a><span class="lineno">  584</span> </div>
+<div class="line"><a id="l00592" name="l00592"></a><span class="lineno">  592</span><span class="keyword">template</span> &lt;<span class="keyword">class </span>F, <span class="keyword">class</span>... Args&gt;</div>
+<div class="foldopen" id="foldopen00593" data-start="{" data-end="}">
+<div class="line"><a id="l00593" name="l00593"></a><span class="lineno"><a class="line" href="future_8h.html#a6af3653fadf485c17ef60c7e767a1064">  593</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future</a>&lt;detail::ResultOf&lt;F, Args...&gt;&gt; <a class="code hl_function" href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">async</a>(<a class="code hl_class" href="classdispenso_1_1_new_thread_invoker.html">NewThreadInvoker</a> sched, F&amp;&amp; f, Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00594" name="l00594"></a><span class="lineno">  594</span>  return ::dispenso::async(</div>
+<div class="line"><a id="l00595" name="l00595"></a><span class="lineno">  595</span>      sched, std::launch::deferred, std::forward&lt;F&gt;(f), std::forward&lt;Args&gt;(args)...);</div>
+<div class="line"><a id="l00596" name="l00596"></a><span class="lineno">  596</span>}</div>
 </div>
-<div class="line"><a id="l00596" name="l00596"></a><span class="lineno">  596</span> </div>
-<div class="line"><a id="l00603" name="l00603"></a><span class="lineno">  603</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
-<div class="foldopen" id="foldopen00604" data-start="{" data-end="};">
-<div class="line"><a id="l00604" name="l00604"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">  604</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::decay_t&lt;T&gt;</a>&gt; <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>(T&amp;&amp; t) {</div>
-<div class="line"><a id="l00605" name="l00605"></a><span class="lineno">  605</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::decay_t&lt;T&gt;</a>&gt;(std::forward&lt;T&gt;(t), detail::ReadyTag());</div>
-<div class="line"><a id="l00606" name="l00606"></a><span class="lineno">  606</span>}</div>
+<div class="line"><a id="l00597" name="l00597"></a><span class="lineno">  597</span> </div>
+<div class="line"><a id="l00604" name="l00604"></a><span class="lineno">  604</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> T&gt;</div>
+<div class="foldopen" id="foldopen00605" data-start="{" data-end="};">
+<div class="line"><a id="l00605" name="l00605"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">  605</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::decay_t&lt;T&gt;</a>&gt; <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>(T&amp;&amp; t) {</div>
+<div class="line"><a id="l00606" name="l00606"></a><span class="lineno">  606</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::decay_t&lt;T&gt;</a>&gt;(std::forward&lt;T&gt;(t), detail::ReadyTag());</div>
+<div class="line"><a id="l00607" name="l00607"></a><span class="lineno">  607</span>}</div>
 </div>
-<div class="line"><a id="l00607" name="l00607"></a><span class="lineno">  607</span> </div>
-<div class="line"><a id="l00614" name="l00614"></a><span class="lineno">  614</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> X&gt;</div>
-<div class="foldopen" id="foldopen00615" data-start="{" data-end="};">
-<div class="line"><a id="l00615" name="l00615"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa93316ea024a3394c97366152da96fa0">  615</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;X&amp;&gt;</a> <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>(std::reference_wrapper&lt;X&gt; x) {</div>
-<div class="line"><a id="l00616" name="l00616"></a><span class="lineno">  616</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;X&amp;&gt;</a>(x, detail::ReadyTag());</div>
-<div class="line"><a id="l00617" name="l00617"></a><span class="lineno">  617</span>}</div>
+<div class="line"><a id="l00608" name="l00608"></a><span class="lineno">  608</span> </div>
+<div class="line"><a id="l00615" name="l00615"></a><span class="lineno">  615</span><span class="keyword">template</span> &lt;<span class="keyword">typename</span> X&gt;</div>
+<div class="foldopen" id="foldopen00616" data-start="{" data-end="};">
+<div class="line"><a id="l00616" name="l00616"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa93316ea024a3394c97366152da96fa0">  616</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;X&amp;&gt;</a> <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>(std::reference_wrapper&lt;X&gt; x) {</div>
+<div class="line"><a id="l00617" name="l00617"></a><span class="lineno">  617</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;X&amp;&gt;</a>(x, detail::ReadyTag());</div>
+<div class="line"><a id="l00618" name="l00618"></a><span class="lineno">  618</span>}</div>
 </div>
-<div class="line"><a id="l00618" name="l00618"></a><span class="lineno">  618</span> </div>
-<div class="foldopen" id="foldopen00623" data-start="{" data-end="};">
-<div class="line"><a id="l00623" name="l00623"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a3723dabbb689021c27461f100d1bebc0">  623</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;void&gt;</a> <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>() {</div>
-<div class="line"><a id="l00624" name="l00624"></a><span class="lineno">  624</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;void&gt;</a>(detail::ReadyTag());</div>
-<div class="line"><a id="l00625" name="l00625"></a><span class="lineno">  625</span>}</div>
+<div class="line"><a id="l00619" name="l00619"></a><span class="lineno">  619</span> </div>
+<div class="foldopen" id="foldopen00624" data-start="{" data-end="};">
+<div class="line"><a id="l00624" name="l00624"></a><span class="lineno"><a class="line" href="classdispenso_1_1_future_3_01void_01_4.html#a3723dabbb689021c27461f100d1bebc0">  624</a></span><span class="keyword">inline</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;void&gt;</a> <a class="code hl_function" href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">make_ready_future</a>() {</div>
+<div class="line"><a id="l00625" name="l00625"></a><span class="lineno">  625</span>  <span class="keywordflow">return</span> <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;void&gt;</a>(detail::ReadyTag());</div>
+<div class="line"><a id="l00626" name="l00626"></a><span class="lineno">  626</span>}</div>
 </div>
-<div class="line"><a id="l00626" name="l00626"></a><span class="lineno">  626</span> </div>
-<div class="line"><a id="l00638" name="l00638"></a><span class="lineno">  638</span><span class="keyword">template</span> &lt;<span class="keyword">class</span> InputIt&gt;</div>
-<div class="line"><a id="l00639" name="l00639"></a><span class="lineno"><a class="line" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">  639</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::vector&lt;typename std::iterator_traits&lt;InputIt&gt;::value_type</a>&gt;&gt; <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(</div>
-<div class="line"><a id="l00640" name="l00640"></a><span class="lineno">  640</span>    InputIt first,</div>
-<div class="line"><a id="l00641" name="l00641"></a><span class="lineno">  641</span>    InputIt last);</div>
-<div class="line"><a id="l00642" name="l00642"></a><span class="lineno">  642</span> </div>
-<div class="line"><a id="l00653" name="l00653"></a><span class="lineno">  653</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
-<div class="line"><a id="l00654" name="l00654"></a><span class="lineno"><a class="line" href="future_8h.html#a435459bf87d4642d43757f48e01fac10">  654</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::tuple&lt;std::decay_t&lt;Futures&gt;</a>...&gt;&gt;;</div>
-<div class="line"><a id="l00655" name="l00655"></a><span class="lineno">  655</span> </div>
-<div class="line"><a id="l00669" name="l00669"></a><span class="lineno">  669</span><span class="keyword">template</span> &lt;<span class="keyword">class</span> InputIt&gt;</div>
-<div class="line"><a id="l00670" name="l00670"></a><span class="lineno">  670</span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::vector&lt;typename std::iterator_traits&lt;InputIt&gt;::value_type</a>&gt;&gt;</div>
-<div class="line"><a id="l00671" name="l00671"></a><span class="lineno"><a class="line" href="future_8h.html#a35bb015d86adb74f6866838450d2d5b0">  671</a></span><a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
-<div class="line"><a id="l00673" name="l00673"></a><span class="lineno">  673</span><span class="keyword">template</span> &lt;<span class="keyword">class</span> InputIt&gt;</div>
-<div class="line"><a id="l00674" name="l00674"></a><span class="lineno">  674</span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::vector&lt;typename std::iterator_traits&lt;InputIt&gt;::value_type</a>&gt;&gt;</div>
-<div class="line"><a id="l00675" name="l00675"></a><span class="lineno"><a class="line" href="future_8h.html#a631635d0ec0cb1238cf39c07534d4100">  675</a></span><a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
-<div class="line"><a id="l00676" name="l00676"></a><span class="lineno">  676</span> </div>
-<div class="line"><a id="l00689" name="l00689"></a><span class="lineno">  689</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
-<div class="line"><a id="l00690" name="l00690"></a><span class="lineno"><a class="line" href="future_8h.html#a288cfa6cecc896633af51a109c31c184">  690</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures)</div>
-<div class="line"><a id="l00691" name="l00691"></a><span class="lineno">  691</span>    -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::tuple&lt;std::decay_t&lt;Futures&gt;</a>...&gt;&gt;;</div>
-<div class="line"><a id="l00692" name="l00692"></a><span class="lineno">  692</span> </div>
-<div class="line"><a id="l00694" name="l00694"></a><span class="lineno">  694</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
-<div class="line"><a id="l00695" name="l00695"></a><span class="lineno"><a class="line" href="future_8h.html#a674cefd55fc65ac0fed54441031d515e">  695</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures)</div>
-<div class="line"><a id="l00696" name="l00696"></a><span class="lineno">  696</span>    -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::tuple&lt;std::decay_t&lt;Futures&gt;</a>...&gt;&gt;;</div>
-<div class="line"><a id="l00697" name="l00697"></a><span class="lineno">  697</span> </div>
-<div class="line"><a id="l00721" name="l00721"></a><span class="lineno">  721</span><span class="comment">// The trailing `iterator_traits&lt;InputIt&gt;::value_type` default constrains this</span></div>
-<div class="line"><a id="l00722" name="l00722"></a><span class="lineno">  722</span><span class="comment">// overload to real iterators. Without it, a two-future call such as</span></div>
-<div class="line"><a id="l00723" name="l00723"></a><span class="lineno">  723</span><span class="comment">// when_any(f1, f2) would prefer this (InputIt, InputIt) overload over the</span></div>
-<div class="line"><a id="l00724" name="l00724"></a><span class="lineno">  724</span><span class="comment">// variadic one below and fail; with it, non-iterator arguments drop the</span></div>
-<div class="line"><a id="l00725" name="l00725"></a><span class="lineno">  725</span><span class="comment">// overload from resolution so the variadic form is selected -- matching</span></div>
-<div class="line"><a id="l00726" name="l00726"></a><span class="lineno">  726</span><span class="comment">// std::experimental::when_any. (when_all achieves the same via its return type.)</span></div>
-<div class="line"><a id="l00727" name="l00727"></a><span class="lineno">  727</span>template &lt;class InputIt, class = typename std::iterator_traits&lt;InputIt&gt;::value_type&gt;</div>
-<div class="line"><a id="l00728" name="l00728"></a><span class="lineno"><a class="line" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">  728</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(InputIt first, InputIt last);</div>
-<div class="line"><a id="l00729" name="l00729"></a><span class="lineno">  729</span> </div>
-<div class="line"><a id="l00742" name="l00742"></a><span class="lineno">  742</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
-<div class="line"><a id="l00743" name="l00743"></a><span class="lineno"><a class="line" href="future_8h.html#aac45c1efcafd3c404841f20f2488e3a7">  743</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a>;</div>
-<div class="line"><a id="l00744" name="l00744"></a><span class="lineno">  744</span> </div>
-<div class="line"><a id="l00748" name="l00748"></a><span class="lineno">  748</span>template &lt;class InputIt, class = typename std::iterator_traits&lt;InputIt&gt;::value_type&gt;</div>
-<div class="line"><a id="l00749" name="l00749"></a><span class="lineno"><a class="line" href="future_8h.html#aec70913f50cfbc8ede2ac9878b9c5d29">  749</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
-<div class="line"><a id="l00751" name="l00751"></a><span class="lineno">  751</span>template &lt;class InputIt, class = typename std::iterator_traits&lt;InputIt&gt;::value_type&gt;</div>
-<div class="line"><a id="l00752" name="l00752"></a><span class="lineno"><a class="line" href="future_8h.html#a3e403b21c3656d9a9dab895b6dd0a4ef">  752</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
-<div class="line"><a id="l00754" name="l00754"></a><span class="lineno">  754</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
-<div class="line"><a id="l00755" name="l00755"></a><span class="lineno"><a class="line" href="future_8h.html#acb706af0afa4de4e692cca3d3b2244fb">  755</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a>;</div>
-<div class="line"><a id="l00757" name="l00757"></a><span class="lineno">  757</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
-<div class="line"><a id="l00758" name="l00758"></a><span class="lineno"><a class="line" href="future_8h.html#aad67543c7825ab6f9964e607078743f1">  758</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a>;</div>
-<div class="line"><a id="l00759" name="l00759"></a><span class="lineno">  759</span>} <span class="comment">// namespace dispenso</span></div>
-<div class="line"><a id="l00760" name="l00760"></a><span class="lineno">  760</span> </div>
-<div class="line"><a id="l00761" name="l00761"></a><span class="lineno">  761</span><span class="preprocessor">#include &lt;dispenso/detail/future_impl2.h&gt;</span></div>
+<div class="line"><a id="l00627" name="l00627"></a><span class="lineno">  627</span> </div>
+<div class="line"><a id="l00639" name="l00639"></a><span class="lineno">  639</span><span class="keyword">template</span> &lt;<span class="keyword">class</span> InputIt&gt;</div>
+<div class="line"><a id="l00640" name="l00640"></a><span class="lineno"><a class="line" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">  640</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::vector&lt;typename std::iterator_traits&lt;InputIt&gt;::value_type</a>&gt;&gt; <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(</div>
+<div class="line"><a id="l00641" name="l00641"></a><span class="lineno">  641</span>    InputIt first,</div>
+<div class="line"><a id="l00642" name="l00642"></a><span class="lineno">  642</span>    InputIt last);</div>
+<div class="line"><a id="l00643" name="l00643"></a><span class="lineno">  643</span> </div>
+<div class="line"><a id="l00654" name="l00654"></a><span class="lineno">  654</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
+<div class="line"><a id="l00655" name="l00655"></a><span class="lineno"><a class="line" href="future_8h.html#a435459bf87d4642d43757f48e01fac10">  655</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::tuple&lt;std::decay_t&lt;Futures&gt;</a>...&gt;&gt;;</div>
+<div class="line"><a id="l00656" name="l00656"></a><span class="lineno">  656</span> </div>
+<div class="line"><a id="l00670" name="l00670"></a><span class="lineno">  670</span><span class="keyword">template</span> &lt;<span class="keyword">class</span> InputIt&gt;</div>
+<div class="line"><a id="l00671" name="l00671"></a><span class="lineno">  671</span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::vector&lt;typename std::iterator_traits&lt;InputIt&gt;::value_type</a>&gt;&gt;</div>
+<div class="line"><a id="l00672" name="l00672"></a><span class="lineno"><a class="line" href="future_8h.html#a35bb015d86adb74f6866838450d2d5b0">  672</a></span><a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
+<div class="line"><a id="l00674" name="l00674"></a><span class="lineno">  674</span><span class="keyword">template</span> &lt;<span class="keyword">class</span> InputIt&gt;</div>
+<div class="line"><a id="l00675" name="l00675"></a><span class="lineno">  675</span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::vector&lt;typename std::iterator_traits&lt;InputIt&gt;::value_type</a>&gt;&gt;</div>
+<div class="line"><a id="l00676" name="l00676"></a><span class="lineno"><a class="line" href="future_8h.html#a631635d0ec0cb1238cf39c07534d4100">  676</a></span><a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
+<div class="line"><a id="l00677" name="l00677"></a><span class="lineno">  677</span> </div>
+<div class="line"><a id="l00690" name="l00690"></a><span class="lineno">  690</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
+<div class="line"><a id="l00691" name="l00691"></a><span class="lineno"><a class="line" href="future_8h.html#a288cfa6cecc896633af51a109c31c184">  691</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures)</div>
+<div class="line"><a id="l00692" name="l00692"></a><span class="lineno">  692</span>    -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::tuple&lt;std::decay_t&lt;Futures&gt;</a>...&gt;&gt;;</div>
+<div class="line"><a id="l00693" name="l00693"></a><span class="lineno">  693</span> </div>
+<div class="line"><a id="l00695" name="l00695"></a><span class="lineno">  695</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
+<div class="line"><a id="l00696" name="l00696"></a><span class="lineno"><a class="line" href="future_8h.html#a674cefd55fc65ac0fed54441031d515e">  696</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">when_all</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures)</div>
+<div class="line"><a id="l00697" name="l00697"></a><span class="lineno">  697</span>    -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;std::tuple&lt;std::decay_t&lt;Futures&gt;</a>...&gt;&gt;;</div>
+<div class="line"><a id="l00698" name="l00698"></a><span class="lineno">  698</span> </div>
+<div class="line"><a id="l00722" name="l00722"></a><span class="lineno">  722</span><span class="comment">// The trailing `iterator_traits&lt;InputIt&gt;::value_type` default constrains this</span></div>
+<div class="line"><a id="l00723" name="l00723"></a><span class="lineno">  723</span><span class="comment">// overload to real iterators. Without it, a two-future call such as</span></div>
+<div class="line"><a id="l00724" name="l00724"></a><span class="lineno">  724</span><span class="comment">// when_any(f1, f2) would prefer this (InputIt, InputIt) overload over the</span></div>
+<div class="line"><a id="l00725" name="l00725"></a><span class="lineno">  725</span><span class="comment">// variadic one below and fail; with it, non-iterator arguments drop the</span></div>
+<div class="line"><a id="l00726" name="l00726"></a><span class="lineno">  726</span><span class="comment">// overload from resolution so the variadic form is selected -- matching</span></div>
+<div class="line"><a id="l00727" name="l00727"></a><span class="lineno">  727</span><span class="comment">// std::experimental::when_any. (when_all achieves the same via its return type.)</span></div>
+<div class="line"><a id="l00728" name="l00728"></a><span class="lineno">  728</span>template &lt;class InputIt, class = typename std::iterator_traits&lt;InputIt&gt;::value_type&gt;</div>
+<div class="line"><a id="l00729" name="l00729"></a><span class="lineno"><a class="line" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">  729</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(InputIt first, InputIt last);</div>
+<div class="line"><a id="l00730" name="l00730"></a><span class="lineno">  730</span> </div>
+<div class="line"><a id="l00743" name="l00743"></a><span class="lineno">  743</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
+<div class="line"><a id="l00744" name="l00744"></a><span class="lineno"><a class="line" href="future_8h.html#aac45c1efcafd3c404841f20f2488e3a7">  744</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a>;</div>
+<div class="line"><a id="l00745" name="l00745"></a><span class="lineno">  745</span> </div>
+<div class="line"><a id="l00749" name="l00749"></a><span class="lineno">  749</span>template &lt;class InputIt, class = typename std::iterator_traits&lt;InputIt&gt;::value_type&gt;</div>
+<div class="line"><a id="l00750" name="l00750"></a><span class="lineno"><a class="line" href="future_8h.html#aec70913f50cfbc8ede2ac9878b9c5d29">  750</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
+<div class="line"><a id="l00752" name="l00752"></a><span class="lineno">  752</span>template &lt;class InputIt, class = typename std::iterator_traits&lt;InputIt&gt;::value_type&gt;</div>
+<div class="line"><a id="l00753" name="l00753"></a><span class="lineno"><a class="line" href="future_8h.html#a3e403b21c3656d9a9dab895b6dd0a4ef">  753</a></span><a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, InputIt first, InputIt last);</div>
+<div class="line"><a id="l00755" name="l00755"></a><span class="lineno">  755</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
+<div class="line"><a id="l00756" name="l00756"></a><span class="lineno"><a class="line" href="future_8h.html#acb706af0afa4de4e692cca3d3b2244fb">  756</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_task_set.html">TaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a>;</div>
+<div class="line"><a id="l00758" name="l00758"></a><span class="lineno">  758</span><span class="keyword">template</span> &lt;<span class="keyword">class</span>... Futures&gt;</div>
+<div class="line"><a id="l00759" name="l00759"></a><span class="lineno"><a class="line" href="future_8h.html#aad67543c7825ab6f9964e607078743f1">  759</a></span><span class="keyword">auto</span> <a class="code hl_function" href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">when_any</a>(<a class="code hl_class" href="classdispenso_1_1_concurrent_task_set.html">ConcurrentTaskSet</a>&amp; taskSet, Futures&amp;&amp;... futures) -&gt; <a class="code hl_class" href="classdispenso_1_1_future.html">Future&lt;size_t&gt;</a>;</div>
+<div class="line"><a id="l00760" name="l00760"></a><span class="lineno">  760</span>} <span class="comment">// namespace dispenso</span></div>
+<div class="line"><a id="l00761" name="l00761"></a><span class="lineno">  761</span> </div>
+<div class="line"><a id="l00762" name="l00762"></a><span class="lineno">  762</span><span class="preprocessor">#include &lt;dispenso/detail/future_impl2.h&gt;</span></div>
 <div class="ttc" id="aclassdispenso_1_1_concurrent_task_set_html"><div class="ttname"><a href="classdispenso_1_1_concurrent_task_set.html">dispenso::ConcurrentTaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00373">task_set.h:373</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a0b68402c52a2f4a5f7215a2af00c6ccc"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a0b68402c52a2f4a5f7215a2af00c6ccc">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(const Base &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00289">future.h:289</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a4f0622176bbf0c7933bbdc1a0deba677"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a4f0622176bbf0c7933bbdc1a0deba677">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(Base &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00285">future.h:285</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a60a140754635c9b407b86fd30c600dd8"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a60a140754635c9b407b86fd30c600dd8">dispenso::Future&lt; Result &amp; &gt;::get</a></div><div class="ttdeci">Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="#l00323">future.h:323</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a65528611545588376517c6483a02e4f7"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a65528611545588376517c6483a02e4f7">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future() noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00281">future.h:281</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a90d31ce51e54041e93a2674673430516"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a90d31ce51e54041e93a2674673430516">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(const Future &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00287">future.h:287</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_aa32ca061270861d9a8305bd4eefa6fc0"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa32ca061270861d9a8305bd4eefa6fc0">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(Future &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00283">future.h:283</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_ad7a7a7a38974b559964de26f7a06174e"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#ad7a7a7a38974b559964de26f7a06174e">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(F &amp;&amp;f, Schedulable &amp;schedulable, std::launch asyncPolicy=kNotAsync, std::launch deferredPolicy=std::launch::deferred)</div><div class="ttdef"><b>Definition</b> <a href="#l00293">future.h:293</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_a3a12285a44643ec286761bb2774ea4b0"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#a3a12285a44643ec286761bb2774ea4b0">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(const Base &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00375">future.h:375</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_a8227256748e0deb461e4ffecbef65cdb"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#a8227256748e0deb461e4ffecbef65cdb">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(const Future &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00373">future.h:373</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_aa1c19baf6605eb15535a9480635866e6"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#aa1c19baf6605eb15535a9480635866e6">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(Future &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00369">future.h:369</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_acdcfa787d6ed6968b932f21b9fb001d3"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#acdcfa787d6ed6968b932f21b9fb001d3">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future() noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00367">future.h:367</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_add2a777fcf6ea2633d06f1adf9a3f98c"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#add2a777fcf6ea2633d06f1adf9a3f98c">dispenso::Future&lt; void &gt;::get</a></div><div class="ttdeci">void get() const</div><div class="ttdef"><b>Definition</b> <a href="#l00408">future.h:408</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_afa177d5acc3d4fa708fa92d423fdba02"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#afa177d5acc3d4fa708fa92d423fdba02">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(Base &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00371">future.h:371</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html"><div class="ttname"><a href="classdispenso_1_1_future.html">dispenso::Future</a></div><div class="ttdef"><b>Definition</b> <a href="#l00071">future.h:71</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a0a7e740a75c91f5d6d9616e203613c93"><div class="ttname"><a href="classdispenso_1_1_future.html#a0a7e740a75c91f5d6d9616e203613c93">dispenso::Future::is_ready</a></div><div class="ttdeci">bool is_ready() const</div><div class="ttdef"><b>Definition</b> <a href="#l00165">future.h:165</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a0b68402c52a2f4a5f7215a2af00c6ccc"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a0b68402c52a2f4a5f7215a2af00c6ccc">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(const Base &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00290">future.h:290</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a4f0622176bbf0c7933bbdc1a0deba677"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a4f0622176bbf0c7933bbdc1a0deba677">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(Base &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00286">future.h:286</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a60a140754635c9b407b86fd30c600dd8"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a60a140754635c9b407b86fd30c600dd8">dispenso::Future&lt; Result &amp; &gt;::get</a></div><div class="ttdeci">Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="#l00324">future.h:324</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a65528611545588376517c6483a02e4f7"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a65528611545588376517c6483a02e4f7">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future() noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00282">future.h:282</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_a90d31ce51e54041e93a2674673430516"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#a90d31ce51e54041e93a2674673430516">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(const Future &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00288">future.h:288</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_aa32ca061270861d9a8305bd4eefa6fc0"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#aa32ca061270861d9a8305bd4eefa6fc0">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(Future &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00284">future.h:284</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01_result_01_6_01_4_html_ad7a7a7a38974b559964de26f7a06174e"><div class="ttname"><a href="classdispenso_1_1_future_3_01_result_01_6_01_4.html#ad7a7a7a38974b559964de26f7a06174e">dispenso::Future&lt; Result &amp; &gt;::Future</a></div><div class="ttdeci">Future(F &amp;&amp;f, Schedulable &amp;schedulable, std::launch asyncPolicy=kNotAsync, std::launch deferredPolicy=std::launch::deferred)</div><div class="ttdef"><b>Definition</b> <a href="#l00294">future.h:294</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_a3a12285a44643ec286761bb2774ea4b0"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#a3a12285a44643ec286761bb2774ea4b0">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(const Base &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00376">future.h:376</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_a8227256748e0deb461e4ffecbef65cdb"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#a8227256748e0deb461e4ffecbef65cdb">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(const Future &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00374">future.h:374</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_aa1c19baf6605eb15535a9480635866e6"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#aa1c19baf6605eb15535a9480635866e6">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(Future &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00370">future.h:370</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_acdcfa787d6ed6968b932f21b9fb001d3"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#acdcfa787d6ed6968b932f21b9fb001d3">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future() noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00368">future.h:368</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_add2a777fcf6ea2633d06f1adf9a3f98c"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#add2a777fcf6ea2633d06f1adf9a3f98c">dispenso::Future&lt; void &gt;::get</a></div><div class="ttdeci">void get() const</div><div class="ttdef"><b>Definition</b> <a href="#l00409">future.h:409</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_3_01void_01_4_html_afa177d5acc3d4fa708fa92d423fdba02"><div class="ttname"><a href="classdispenso_1_1_future_3_01void_01_4.html#afa177d5acc3d4fa708fa92d423fdba02">dispenso::Future&lt; void &gt;::Future</a></div><div class="ttdeci">Future(Base &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00372">future.h:372</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html"><div class="ttname"><a href="classdispenso_1_1_future.html">dispenso::Future</a></div><div class="ttdef"><b>Definition</b> <a href="#l00072">future.h:72</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a0a7e740a75c91f5d6d9616e203613c93"><div class="ttname"><a href="classdispenso_1_1_future.html#a0a7e740a75c91f5d6d9616e203613c93">dispenso::Future::is_ready</a></div><div class="ttdeci">bool is_ready() const</div><div class="ttdef"><b>Definition</b> <a href="#l00166">future.h:166</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_future_html_a14d27f2276dedd9e4e6d17b6fcfdb74f"><div class="ttname"><a href="classdispenso_1_1_future.html#a14d27f2276dedd9e4e6d17b6fcfdb74f">dispenso::Future::~Future</a></div><div class="ttdeci">~Future()=default</div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a2bba6dd3701e615fe60b0480c7a2902d"><div class="ttname"><a href="classdispenso_1_1_future.html#a2bba6dd3701e615fe60b0480c7a2902d">dispenso::Future::Future</a></div><div class="ttdeci">Future(Base &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00087">future.h:87</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a35007e2927c1277d4d612fae6498cb5a"><div class="ttname"><a href="classdispenso_1_1_future.html#a35007e2927c1277d4d612fae6498cb5a">dispenso::Future::wait_until</a></div><div class="ttdeci">std::future_status wait_until(const std::chrono::time_point&lt; Clock, Duration &gt; &amp;timeoutTime) const</div><div class="ttdef"><b>Definition</b> <a href="#l00205">future.h:205</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a4d8ce8faf23b4e63fda01518b5a3870c"><div class="ttname"><a href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">dispenso::Future::wait</a></div><div class="ttdeci">void wait() const</div><div class="ttdef"><b>Definition</b> <a href="#l00174">future.h:174</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a571dd0ed8a44ca5d527addf221316f8c"><div class="ttname"><a href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">dispenso::Future::make_ready_future</a></div><div class="ttdeci">friend Future&lt; std::decay_t&lt; T &gt; &gt; make_ready_future(T &amp;&amp;t)</div><div class="ttdef"><b>Definition</b> <a href="#l00604">future.h:604</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a5ace98c08729172161d545a1efc892e8"><div class="ttname"><a href="classdispenso_1_1_future.html#a5ace98c08729172161d545a1efc892e8">dispenso::Future::wait_for</a></div><div class="ttdeci">std::future_status wait_for(const std::chrono::duration&lt; Rep, Period &gt; &amp;timeoutDuration) const</div><div class="ttdef"><b>Definition</b> <a href="#l00190">future.h:190</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a6048c658bf896ca65535dd7ffa6623a5"><div class="ttname"><a href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">dispenso::Future::get</a></div><div class="ttdeci">const Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="#l00222">future.h:222</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a897714e0541ae285d5fb24940f30c42c"><div class="ttname"><a href="classdispenso_1_1_future.html#a897714e0541ae285d5fb24940f30c42c">dispenso::Future::Future</a></div><div class="ttdeci">Future(const Future &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00095">future.h:95</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_ab7915e62c4fb9b5c147ef0abb9e878e3"><div class="ttname"><a href="classdispenso_1_1_future.html#ab7915e62c4fb9b5c147ef0abb9e878e3">dispenso::Future::Future</a></div><div class="ttdeci">Future(const Base &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00097">future.h:97</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_ab7cdf5be1df80fb28505a280206e8168"><div class="ttname"><a href="classdispenso_1_1_future.html#ab7cdf5be1df80fb28505a280206e8168">dispenso::Future::Future</a></div><div class="ttdeci">Future() noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00078">future.h:78</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_abec608bba0ffb5efe0911088af444b16"><div class="ttname"><a href="classdispenso_1_1_future.html#abec608bba0ffb5efe0911088af444b16">dispenso::Future::Future</a></div><div class="ttdeci">Future(Future &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00085">future.h:85</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_ad784baf84f9c498d58185d44442855da"><div class="ttname"><a href="classdispenso_1_1_future.html#ad784baf84f9c498d58185d44442855da">dispenso::Future::valid</a></div><div class="ttdeci">bool valid() const noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00154">future.h:154</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_aefc734821391a9975fd07f4ee80c8ec1"><div class="ttname"><a href="classdispenso_1_1_future.html#aefc734821391a9975fd07f4ee80c8ec1">dispenso::Future::Future</a></div><div class="ttdeci">Future(F &amp;&amp;f, Schedulable &amp;schedulable, std::launch asyncPolicy=kNotAsync, std::launch deferredPolicy=std::launch::deferred)</div><div class="ttdef"><b>Definition</b> <a href="#l00114">future.h:114</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a2bba6dd3701e615fe60b0480c7a2902d"><div class="ttname"><a href="classdispenso_1_1_future.html#a2bba6dd3701e615fe60b0480c7a2902d">dispenso::Future::Future</a></div><div class="ttdeci">Future(Base &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00088">future.h:88</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a35007e2927c1277d4d612fae6498cb5a"><div class="ttname"><a href="classdispenso_1_1_future.html#a35007e2927c1277d4d612fae6498cb5a">dispenso::Future::wait_until</a></div><div class="ttdeci">std::future_status wait_until(const std::chrono::time_point&lt; Clock, Duration &gt; &amp;timeoutTime) const</div><div class="ttdef"><b>Definition</b> <a href="#l00206">future.h:206</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a4d8ce8faf23b4e63fda01518b5a3870c"><div class="ttname"><a href="classdispenso_1_1_future.html#a4d8ce8faf23b4e63fda01518b5a3870c">dispenso::Future::wait</a></div><div class="ttdeci">void wait() const</div><div class="ttdef"><b>Definition</b> <a href="#l00175">future.h:175</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a571dd0ed8a44ca5d527addf221316f8c"><div class="ttname"><a href="classdispenso_1_1_future.html#a571dd0ed8a44ca5d527addf221316f8c">dispenso::Future::make_ready_future</a></div><div class="ttdeci">friend Future&lt; std::decay_t&lt; T &gt; &gt; make_ready_future(T &amp;&amp;t)</div><div class="ttdef"><b>Definition</b> <a href="#l00605">future.h:605</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a5ace98c08729172161d545a1efc892e8"><div class="ttname"><a href="classdispenso_1_1_future.html#a5ace98c08729172161d545a1efc892e8">dispenso::Future::wait_for</a></div><div class="ttdeci">std::future_status wait_for(const std::chrono::duration&lt; Rep, Period &gt; &amp;timeoutDuration) const</div><div class="ttdef"><b>Definition</b> <a href="#l00191">future.h:191</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a6048c658bf896ca65535dd7ffa6623a5"><div class="ttname"><a href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">dispenso::Future::get</a></div><div class="ttdeci">const Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="#l00223">future.h:223</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a897714e0541ae285d5fb24940f30c42c"><div class="ttname"><a href="classdispenso_1_1_future.html#a897714e0541ae285d5fb24940f30c42c">dispenso::Future::Future</a></div><div class="ttdeci">Future(const Future &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00096">future.h:96</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_ab7915e62c4fb9b5c147ef0abb9e878e3"><div class="ttname"><a href="classdispenso_1_1_future.html#ab7915e62c4fb9b5c147ef0abb9e878e3">dispenso::Future::Future</a></div><div class="ttdeci">Future(const Base &amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00098">future.h:98</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_ab7cdf5be1df80fb28505a280206e8168"><div class="ttname"><a href="classdispenso_1_1_future.html#ab7cdf5be1df80fb28505a280206e8168">dispenso::Future::Future</a></div><div class="ttdeci">Future() noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00079">future.h:79</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_abec608bba0ffb5efe0911088af444b16"><div class="ttname"><a href="classdispenso_1_1_future.html#abec608bba0ffb5efe0911088af444b16">dispenso::Future::Future</a></div><div class="ttdeci">Future(Future &amp;&amp;f) noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00086">future.h:86</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_ad784baf84f9c498d58185d44442855da"><div class="ttname"><a href="classdispenso_1_1_future.html#ad784baf84f9c498d58185d44442855da">dispenso::Future::valid</a></div><div class="ttdeci">bool valid() const noexcept</div><div class="ttdef"><b>Definition</b> <a href="#l00155">future.h:155</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_aefc734821391a9975fd07f4ee80c8ec1"><div class="ttname"><a href="classdispenso_1_1_future.html#aefc734821391a9975fd07f4ee80c8ec1">dispenso::Future::Future</a></div><div class="ttdeci">Future(F &amp;&amp;f, Schedulable &amp;schedulable, std::launch asyncPolicy=kNotAsync, std::launch deferredPolicy=std::launch::deferred)</div><div class="ttdef"><b>Definition</b> <a href="#l00115">future.h:115</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_new_thread_invoker_html"><div class="ttname"><a href="classdispenso_1_1_new_thread_invoker.html">dispenso::NewThreadInvoker</a></div><div class="ttdef"><b>Definition</b> <a href="schedulable_8h_source.html#l00098">schedulable.h:98</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_task_set_html"><div class="ttname"><a href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a></div><div class="ttdef"><b>Definition</b> <a href="task__set_8h_source.html#l00071">task_set.h:71</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00118">thread_pool.h:118</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00136">thread_pool.h:136</a></div></div>
 <div class="ttc" id="afuture_8h_html_a02290b8e80de65d09c2e4e306a43bfb9"><div class="ttname"><a href="future_8h.html#a02290b8e80de65d09c2e4e306a43bfb9">dispenso::when_any</a></div><div class="ttdeci">Future&lt; size_t &gt; when_any(InputIt first, InputIt last)</div></div>
-<div class="ttc" id="afuture_8h_html_a1e26a81b8ac83022faf9be5fa9116944"><div class="ttname"><a href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">dispenso::async</a></div><div class="ttdeci">Future&lt; detail::ResultOf&lt; F, Args... &gt; &gt; async(std::launch policy, F &amp;&amp;f, Args &amp;&amp;... args)</div><div class="ttdef"><b>Definition</b> <a href="#l00457">future.h:457</a></div></div>
-<div class="ttc" id="afuture_8h_html_a76b9f7ac83b05ef4121ea164c3b8127c"><div class="ttname"><a href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">dispenso::make_ready_future</a></div><div class="ttdeci">Future&lt; std::decay_t&lt; T &gt; &gt; make_ready_future(T &amp;&amp;t)</div><div class="ttdef"><b>Definition</b> <a href="#l00604">future.h:604</a></div></div>
+<div class="ttc" id="afuture_8h_html_a1e26a81b8ac83022faf9be5fa9116944"><div class="ttname"><a href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">dispenso::async</a></div><div class="ttdeci">Future&lt; detail::ResultOf&lt; F, Args... &gt; &gt; async(std::launch policy, F &amp;&amp;f, Args &amp;&amp;... args)</div><div class="ttdef"><b>Definition</b> <a href="#l00458">future.h:458</a></div></div>
+<div class="ttc" id="afuture_8h_html_a76b9f7ac83b05ef4121ea164c3b8127c"><div class="ttname"><a href="future_8h.html#a76b9f7ac83b05ef4121ea164c3b8127c">dispenso::make_ready_future</a></div><div class="ttdeci">Future&lt; std::decay_t&lt; T &gt; &gt; make_ready_future(T &amp;&amp;t)</div><div class="ttdef"><b>Definition</b> <a href="#l00605">future.h:605</a></div></div>
 <div class="ttc" id="afuture_8h_html_a7910e3bd46b9cf1c12fe246ef65053f1"><div class="ttname"><a href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">dispenso::when_all</a></div><div class="ttdeci">Future&lt; std::vector&lt; typename std::iterator_traits&lt; InputIt &gt;::value_type &gt; &gt; when_all(InputIt first, InputIt last)</div></div>
 <div class="ttc" id="afuture_8h_html_a8421f24280762e7f0fc576158306ebac"><div class="ttname"><a href="future_8h.html#a8421f24280762e7f0fc576158306ebac">dispenso::kNotAsync</a></div><div class="ttdeci">constexpr std::launch kNotAsync</div><div class="ttdef"><b>Definition</b> <a href="#l00036">future.h:36</a></div></div>
 <div class="ttc" id="afuture_8h_html_a945a27b88a64b1cf58ee4f7ef62f5e31"><div class="ttname"><a href="future_8h.html#a945a27b88a64b1cf58ee4f7ef62f5e31">dispenso::kNotDeferred</a></div><div class="ttdeci">constexpr std::launch kNotDeferred</div><div class="ttdef"><b>Definition</b> <a href="#l00042">future.h:42</a></div></div>

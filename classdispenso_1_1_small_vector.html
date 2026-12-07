@@ -124,8 +124,8 @@ Public Member Functions</h2></td></tr>
 <tr class="separator:a7a714cfa2db9aeea40f0470f1d657920"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a19b416b3436f833dfa8fa41e3931c0e9" id="r_a19b416b3436f833dfa8fa41e3931c0e9"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a19b416b3436f833dfa8fa41e3931c0e9">SmallVector</a> (const <a class="el" href="classdispenso_1_1_small_vector.html">SmallVector</a> &amp;other)</td></tr>
 <tr class="separator:a19b416b3436f833dfa8fa41e3931c0e9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a6db2ceecb2aba145478657a26981507a" id="r_a6db2ceecb2aba145478657a26981507a"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a6db2ceecb2aba145478657a26981507a">SmallVector</a> (<a class="el" href="classdispenso_1_1_small_vector.html">SmallVector</a> &amp;&amp;other) noexcept</td></tr>
-<tr class="separator:a6db2ceecb2aba145478657a26981507a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a95820d1f4ba6dbf8dd3d3adb06d37039" id="r_a95820d1f4ba6dbf8dd3d3adb06d37039"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a95820d1f4ba6dbf8dd3d3adb06d37039">SmallVector</a> (<a class="el" href="classdispenso_1_1_small_vector.html">SmallVector</a> &amp;&amp;other) noexcept(std::is_nothrow_move_constructible&lt; T &gt;::value)</td></tr>
+<tr class="separator:a95820d1f4ba6dbf8dd3d3adb06d37039"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a79574bd6bc9471799032deac01fb1e77" id="r_a79574bd6bc9471799032deac01fb1e77"><td class="memItemLeft" align="right" valign="top">reference&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a79574bd6bc9471799032deac01fb1e77">front</a> ()</td></tr>
 <tr class="separator:a79574bd6bc9471799032deac01fb1e77"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6937e46de018304d3ac011f6ef690e33" id="r_a6937e46de018304d3ac011f6ef690e33"><td class="memItemLeft" align="right" valign="top">const_reference&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a6937e46de018304d3ac011f6ef690e33">front</a> () const</td></tr>
@@ -189,7 +189,7 @@ class dispenso::SmallVector&lt; T, N &gt;</div><p>A vector-like container that s
 <p>Memory layout: Uses a union to share space between inline storage and heap pointer/capacity. The high bit of the size field tracks whether heap storage is active, so no additional bool or flag field is needed.</p>
 <p>Once on heap, the vector stays on heap until <a class="el" href="#af131baed57b1ead39f7829693566dc31">clear()</a> is called. This ensures <a class="el" href="#a084feb6c20c51b90ca78a9db6fd183fa">reserve()</a> capacity is preserved across push_back/pop_back sequences. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00051">51</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00052">52</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="a3e134ddb7176bb8a9c580ba6c834a77d" name="a3e134ddb7176bb8a9c580ba6c834a77d"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a3e134ddb7176bb8a9c580ba6c834a77d">&#9670;&#160;</a></span>SmallVector() <span class="overload">[1/6]</span></h2>
@@ -217,7 +217,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Construct an empty <a class="el" href="classdispenso_1_1_small_vector.html">SmallVector</a>. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00069">69</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00070">70</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -253,7 +253,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00076">76</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00077">77</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -294,7 +294,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00086">86</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00087">87</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -330,7 +330,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00095">95</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00096">96</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -360,12 +360,12 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Copy constructor. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00105">105</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00106">106</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
-<a id="a6db2ceecb2aba145478657a26981507a" name="a6db2ceecb2aba145478657a26981507a"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a6db2ceecb2aba145478657a26981507a">&#9670;&#160;</a></span>SmallVector() <span class="overload">[6/6]</span></h2>
+<a id="a95820d1f4ba6dbf8dd3d3adb06d37039" name="a95820d1f4ba6dbf8dd3d3adb06d37039"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a95820d1f4ba6dbf8dd3d3adb06d37039">&#9670;&#160;</a></span>SmallVector() <span class="overload">[6/6]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -388,9 +388,9 @@ template&lt;typename T , size_t N = 4&gt; </div>
   </tr>
 </table>
 </div><div class="memdoc">
-<p>Move constructor. Moves elements and leaves <code>other</code> empty. </p>
+<p>Move constructor. Moves elements and leaves <code>other</code> empty. Inline elements are moved one by one, or copied where T's move constructor can throw (std::move_if_noexcept, as std::vector does); if that throws, the exception propagates and nothing is leaked. <code>other</code> is then unchanged, except for a move-only T (no copy to fall back on) whose move can throw: the elements moved before the throw are left moved-from. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00115">115</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00122">122</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -419,7 +419,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </table>
 </div><div class="memdoc">
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00133">133</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00135">135</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -450,7 +450,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Access the last element. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00197">197</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00195">195</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -482,7 +482,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Access the last element.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00201">201</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00199">199</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -514,7 +514,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Return an iterator to the first element.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00221">221</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00219">219</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -544,7 +544,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Return an iterator to the first element. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00217">217</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00215">215</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -574,7 +574,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Return the current capacity. Returns N while using inline storage, or the heap capacity otherwise. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00256">256</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00254">254</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -606,7 +606,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Return an iterator to the first element.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00225">225</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00223">223</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -638,7 +638,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Return an iterator past the last element.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00237">237</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00235">235</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -668,7 +668,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Remove all elements and release heap storage (if any). After <a class="el" href="#af131baed57b1ead39f7829693566dc31">clear()</a>, the vector returns to inline storage mode. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00275">275</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00273">273</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -700,7 +700,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Return a pointer to the underlying element storage.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00210">210</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00208">208</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -730,7 +730,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Return a pointer to the underlying element storage. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00206">206</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00204">204</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -769,7 +769,7 @@ template&lt;typename... Args&gt; </div>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>A reference to the newly constructed element. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00296">296</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00294">294</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -799,7 +799,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Check whether the vector is empty. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00244">244</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00242">242</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -831,7 +831,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Return an iterator past the last element.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00233">233</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00231">231</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -861,7 +861,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Return an iterator past the last element. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00229">229</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00227">227</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -898,7 +898,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>Iterator to the element following the erased one. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00386">386</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00384">384</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -928,7 +928,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Access the first element. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00189">189</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00187">187</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -960,7 +960,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 <p></p>
 <p>Access the first element.    </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00193">193</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00191">191</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -990,7 +990,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Remove the last element. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00321">321</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00319">319</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -1020,7 +1020,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Append a copy of <code>value</code>. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00281">281</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00279">279</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -1050,7 +1050,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Append <code>value</code> by moving. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00285">285</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00283">283</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -1080,7 +1080,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Reserve capacity for at least newCap elements. If newCap &gt; N, transitions to heap storage. Once on heap, capacity is preserved until <a class="el" href="#af131baed57b1ead39f7829693566dc31">clear()</a>. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00265">265</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00263">263</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -1116,7 +1116,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00334">334</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00332">332</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -1157,7 +1157,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00356">356</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00354">354</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>
@@ -1187,7 +1187,7 @@ template&lt;typename T , size_t N = 4&gt; </div>
 </div><div class="memdoc">
 <p>Return the number of elements. </p>
 
-<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00248">248</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__vector_8h_source.html#l00246">246</a> of file <a class="el" href="small__vector_8h_source.html">small_vector.h</a>.</p>
 
 </div>
 </div>

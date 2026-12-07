@@ -170,8 +170,8 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00238" name="l00238"></a><span class="lineno">  238</span>    <span class="comment">// At destruction time there must be no concurrent access, so we can</span></div>
 <div class="line"><a id="l00239" name="l00239"></a><span class="lineno">  239</span>    <span class="comment">// read head/tail relaxed and walk forward, destroying elements whose</span></div>
 <div class="line"><a id="l00240" name="l00240"></a><span class="lineno">  240</span>    <span class="comment">// sequence numbers indicate they contain data.</span></div>
-<div class="line"><a id="l00241" name="l00241"></a><span class="lineno">  241</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
-<div class="line"><a id="l00242" name="l00242"></a><span class="lineno">  242</span>    <span class="keywordtype">size_t</span> tail = tail_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00241" name="l00241"></a><span class="lineno">  241</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00242" name="l00242"></a><span class="lineno">  242</span>    Counter tail = tail_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00243" name="l00243"></a><span class="lineno">  243</span>    <span class="keywordflow">while</span> (head != tail) {</div>
 <div class="line"><a id="l00244" name="l00244"></a><span class="lineno">  244</span>      <span class="keywordtype">size_t</span> pos = wrapIndex(head);</div>
 <div class="line"><a id="l00245" name="l00245"></a><span class="lineno">  245</span>      dataPtr(slots_[pos])-&gt;~T();</div>
@@ -230,7 +230,7 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00367" name="l00367"></a><span class="lineno">  367</span>        std::is_nothrow_move_assignable&lt;T&gt;::value,</div>
 <div class="line"><a id="l00368" name="l00368"></a><span class="lineno">  368</span>        <span class="stringliteral">&quot;MpmcRingBuffer::try_pop(T&amp;) requires a nothrow-move-assignable T; &quot;</span></div>
 <div class="line"><a id="l00369" name="l00369"></a><span class="lineno">  369</span>        <span class="stringliteral">&quot;use try_pop() or try_pop_into() for nothrow-move-constructible-only types&quot;</span>);</div>
-<div class="line"><a id="l00370" name="l00370"></a><span class="lineno">  370</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00370" name="l00370"></a><span class="lineno">  370</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00371" name="l00371"></a><span class="lineno">  371</span>    <span class="comment">// Fast empty-check: a relaxed tail load is much cheaper than the acquire</span></div>
 <div class="line"><a id="l00372" name="l00372"></a><span class="lineno">  372</span>    <span class="comment">// slot.seq load below (esp. on weak-memory architectures: ldr vs ldar).</span></div>
 <div class="line"><a id="l00373" name="l00373"></a><span class="lineno">  373</span>    <span class="comment">// Callers that poll many sources for work hit this path constantly.</span></div>
@@ -238,8 +238,8 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00375" name="l00375"></a><span class="lineno">  375</span>      <span class="keywordflow">return</span> <span class="keyword">false</span>;</div>
 <div class="line"><a id="l00376" name="l00376"></a><span class="lineno">  376</span>    }</div>
 <div class="line"><a id="l00377" name="l00377"></a><span class="lineno">  377</span>    Slot&amp; slot = slots_[wrapIndex(head)];</div>
-<div class="line"><a id="l00378" name="l00378"></a><span class="lineno">  378</span>    <span class="keywordtype">size_t</span> seq = slot.seq.load(std::memory_order_acquire);</div>
-<div class="line"><a id="l00379" name="l00379"></a><span class="lineno">  379</span>    intptr_t diff = <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(seq) - <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(head + 1);</div>
+<div class="line"><a id="l00378" name="l00378"></a><span class="lineno">  378</span>    Counter seq = slot.seq.load(std::memory_order_acquire);</div>
+<div class="line"><a id="l00379" name="l00379"></a><span class="lineno">  379</span>    int64_t diff = <span class="keyword">static_cast&lt;</span>int64_t<span class="keyword">&gt;</span>(seq - (head + 1));</div>
 <div class="line"><a id="l00380" name="l00380"></a><span class="lineno">  380</span>    <span class="keywordflow">if</span> (diff == 0) {</div>
 <div class="line"><a id="l00381" name="l00381"></a><span class="lineno">  381</span>      <span class="keywordflow">if</span> (head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {</div>
 <div class="line"><a id="l00382" name="l00382"></a><span class="lineno">  382</span>        T* elem = dataPtr(slot);</div>
@@ -255,13 +255,13 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00391" name="l00391"></a><span class="lineno">  391</span> </div>
 <div class="foldopen" id="foldopen00413" data-start="{" data-end="}">
 <div class="line"><a id="l00413" name="l00413"></a><span class="lineno"><a class="line" href="classdispenso_1_1_mpmc_ring_buffer.html#a838a5e881005213aa83c218a4baeace7">  413</a></span>  OpResult&lt;T&gt; <a class="code hl_function" href="classdispenso_1_1_mpmc_ring_buffer.html#a838a5e881005213aa83c218a4baeace7">try_pop</a>() {</div>
-<div class="line"><a id="l00414" name="l00414"></a><span class="lineno">  414</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00414" name="l00414"></a><span class="lineno">  414</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00415" name="l00415"></a><span class="lineno">  415</span>    <span class="keywordflow">if</span> (head == tail_.load(std::memory_order_relaxed)) {</div>
 <div class="line"><a id="l00416" name="l00416"></a><span class="lineno">  416</span>      <span class="keywordflow">return</span> {};</div>
 <div class="line"><a id="l00417" name="l00417"></a><span class="lineno">  417</span>    }</div>
 <div class="line"><a id="l00418" name="l00418"></a><span class="lineno">  418</span>    Slot&amp; slot = slots_[wrapIndex(head)];</div>
-<div class="line"><a id="l00419" name="l00419"></a><span class="lineno">  419</span>    <span class="keywordtype">size_t</span> seq = slot.seq.load(std::memory_order_acquire);</div>
-<div class="line"><a id="l00420" name="l00420"></a><span class="lineno">  420</span>    intptr_t diff = <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(seq) - <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(head + 1);</div>
+<div class="line"><a id="l00419" name="l00419"></a><span class="lineno">  419</span>    Counter seq = slot.seq.load(std::memory_order_acquire);</div>
+<div class="line"><a id="l00420" name="l00420"></a><span class="lineno">  420</span>    int64_t diff = <span class="keyword">static_cast&lt;</span>int64_t<span class="keyword">&gt;</span>(seq - (head + 1));</div>
 <div class="line"><a id="l00421" name="l00421"></a><span class="lineno">  421</span>    <span class="keywordflow">if</span> (diff == 0) {</div>
 <div class="line"><a id="l00422" name="l00422"></a><span class="lineno">  422</span>      <span class="keywordflow">if</span> (head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {</div>
 <div class="line"><a id="l00423" name="l00423"></a><span class="lineno">  423</span>        T* elem = dataPtr(slot);</div>
@@ -277,13 +277,13 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00432" name="l00432"></a><span class="lineno">  432</span> </div>
 <div class="foldopen" id="foldopen00448" data-start="{" data-end="}">
 <div class="line"><a id="l00448" name="l00448"></a><span class="lineno"><a class="line" href="classdispenso_1_1_mpmc_ring_buffer.html#aed6f7d5d41a371d71b52fdeb1de9423e">  448</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_mpmc_ring_buffer.html#aed6f7d5d41a371d71b52fdeb1de9423e">try_pop_into</a>(T* storage) {</div>
-<div class="line"><a id="l00449" name="l00449"></a><span class="lineno">  449</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00449" name="l00449"></a><span class="lineno">  449</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00450" name="l00450"></a><span class="lineno">  450</span>    <span class="keywordflow">if</span> (head == tail_.load(std::memory_order_relaxed)) {</div>
 <div class="line"><a id="l00451" name="l00451"></a><span class="lineno">  451</span>      <span class="keywordflow">return</span> <span class="keyword">false</span>;</div>
 <div class="line"><a id="l00452" name="l00452"></a><span class="lineno">  452</span>    }</div>
 <div class="line"><a id="l00453" name="l00453"></a><span class="lineno">  453</span>    Slot&amp; slot = slots_[wrapIndex(head)];</div>
-<div class="line"><a id="l00454" name="l00454"></a><span class="lineno">  454</span>    <span class="keywordtype">size_t</span> seq = slot.seq.load(std::memory_order_acquire);</div>
-<div class="line"><a id="l00455" name="l00455"></a><span class="lineno">  455</span>    intptr_t diff = <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(seq) - <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(head + 1);</div>
+<div class="line"><a id="l00454" name="l00454"></a><span class="lineno">  454</span>    Counter seq = slot.seq.load(std::memory_order_acquire);</div>
+<div class="line"><a id="l00455" name="l00455"></a><span class="lineno">  455</span>    int64_t diff = <span class="keyword">static_cast&lt;</span>int64_t<span class="keyword">&gt;</span>(seq - (head + 1));</div>
 <div class="line"><a id="l00456" name="l00456"></a><span class="lineno">  456</span>    <span class="keywordflow">if</span> (diff == 0) {</div>
 <div class="line"><a id="l00457" name="l00457"></a><span class="lineno">  457</span>      <span class="keywordflow">if</span> (head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {</div>
 <div class="line"><a id="l00458" name="l00458"></a><span class="lineno">  458</span>        T* elem = dataPtr(slot);</div>
@@ -306,14 +306,14 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00501" name="l00501"></a><span class="lineno">  501</span>      count = kBufferSize;</div>
 <div class="line"><a id="l00502" name="l00502"></a><span class="lineno">  502</span>    }</div>
 <div class="line"><a id="l00503" name="l00503"></a><span class="lineno">  503</span> </div>
-<div class="line"><a id="l00504" name="l00504"></a><span class="lineno">  504</span>    <span class="keywordtype">size_t</span> tail = tail_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00504" name="l00504"></a><span class="lineno">  504</span>    Counter tail = tail_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00505" name="l00505"></a><span class="lineno">  505</span> </div>
 <div class="line"><a id="l00506" name="l00506"></a><span class="lineno">  506</span>    <span class="comment">// Validate each slot in the reservation range.</span></div>
 <div class="line"><a id="l00507" name="l00507"></a><span class="lineno">  507</span>    <span class="keywordtype">size_t</span> available = 0;</div>
 <div class="line"><a id="l00508" name="l00508"></a><span class="lineno">  508</span>    <span class="keywordflow">for</span> (<span class="keywordtype">size_t</span> i = 0; i &lt; count; ++i) {</div>
 <div class="line"><a id="l00509" name="l00509"></a><span class="lineno">  509</span>      Slot&amp; slot = slots_[wrapIndex(tail + i)];</div>
-<div class="line"><a id="l00510" name="l00510"></a><span class="lineno">  510</span>      <span class="keywordtype">size_t</span> seq = slot.seq.load(std::memory_order_acquire);</div>
-<div class="line"><a id="l00511" name="l00511"></a><span class="lineno">  511</span>      intptr_t diff = <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(seq) - <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(tail + i);</div>
+<div class="line"><a id="l00510" name="l00510"></a><span class="lineno">  510</span>      Counter seq = slot.seq.load(std::memory_order_acquire);</div>
+<div class="line"><a id="l00511" name="l00511"></a><span class="lineno">  511</span>      int64_t diff = <span class="keyword">static_cast&lt;</span>int64_t<span class="keyword">&gt;</span>(seq - (tail + i));</div>
 <div class="line"><a id="l00512" name="l00512"></a><span class="lineno">  512</span>      <span class="keywordflow">if</span> (diff != 0) {</div>
 <div class="line"><a id="l00513" name="l00513"></a><span class="lineno">  513</span>        <span class="keywordflow">break</span>;</div>
 <div class="line"><a id="l00514" name="l00514"></a><span class="lineno">  514</span>      }</div>
@@ -338,25 +338,25 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00532" name="l00532"></a><span class="lineno">  532</span> </div>
 <div class="foldopen" id="foldopen00541" data-start="{" data-end="}">
 <div class="line"><a id="l00541" name="l00541"></a><span class="lineno"><a class="line" href="classdispenso_1_1_mpmc_ring_buffer.html#af67103dd31f4bc7d53e5948fd1051898">  541</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_mpmc_ring_buffer.html#af67103dd31f4bc7d53e5948fd1051898">empty</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00542" name="l00542"></a><span class="lineno">  542</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
-<div class="line"><a id="l00543" name="l00543"></a><span class="lineno">  543</span>    <span class="keywordtype">size_t</span> tail = tail_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00542" name="l00542"></a><span class="lineno">  542</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00543" name="l00543"></a><span class="lineno">  543</span>    Counter tail = tail_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00544" name="l00544"></a><span class="lineno">  544</span>    <span class="keywordflow">return</span> head == tail;</div>
 <div class="line"><a id="l00545" name="l00545"></a><span class="lineno">  545</span>  }</div>
 </div>
 <div class="line"><a id="l00546" name="l00546"></a><span class="lineno">  546</span> </div>
 <div class="foldopen" id="foldopen00555" data-start="{" data-end="}">
 <div class="line"><a id="l00555" name="l00555"></a><span class="lineno"><a class="line" href="classdispenso_1_1_mpmc_ring_buffer.html#a7074848dca086c26221a5b01fdcfcd6b">  555</a></span>  <span class="keywordtype">bool</span> <a class="code hl_function" href="classdispenso_1_1_mpmc_ring_buffer.html#a7074848dca086c26221a5b01fdcfcd6b">full</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00556" name="l00556"></a><span class="lineno">  556</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
-<div class="line"><a id="l00557" name="l00557"></a><span class="lineno">  557</span>    <span class="keywordtype">size_t</span> tail = tail_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00556" name="l00556"></a><span class="lineno">  556</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00557" name="l00557"></a><span class="lineno">  557</span>    Counter tail = tail_.load(std::memory_order_relaxed);</div>
 <div class="line"><a id="l00558" name="l00558"></a><span class="lineno">  558</span>    <span class="keywordflow">return</span> (tail - head) &gt;= kBufferSize;</div>
 <div class="line"><a id="l00559" name="l00559"></a><span class="lineno">  559</span>  }</div>
 </div>
 <div class="line"><a id="l00560" name="l00560"></a><span class="lineno">  560</span> </div>
 <div class="foldopen" id="foldopen00570" data-start="{" data-end="}">
 <div class="line"><a id="l00570" name="l00570"></a><span class="lineno"><a class="line" href="classdispenso_1_1_mpmc_ring_buffer.html#a894960bf0027e34fbb6063a0e80383de">  570</a></span>  size_type <a class="code hl_function" href="classdispenso_1_1_mpmc_ring_buffer.html#a894960bf0027e34fbb6063a0e80383de">size</a>()<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00571" name="l00571"></a><span class="lineno">  571</span>    <span class="keywordtype">size_t</span> head = head_.load(std::memory_order_relaxed);</div>
-<div class="line"><a id="l00572" name="l00572"></a><span class="lineno">  572</span>    <span class="keywordtype">size_t</span> tail = tail_.load(std::memory_order_relaxed);</div>
-<div class="line"><a id="l00573" name="l00573"></a><span class="lineno">  573</span>    <span class="keywordflow">return</span> tail - head;</div>
+<div class="line"><a id="l00571" name="l00571"></a><span class="lineno">  571</span>    Counter head = head_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00572" name="l00572"></a><span class="lineno">  572</span>    Counter tail = tail_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00573" name="l00573"></a><span class="lineno">  573</span>    <span class="keywordflow">return</span> <span class="keyword">static_cast&lt;</span>size_type<span class="keyword">&gt;</span>(tail - head);</div>
 <div class="line"><a id="l00574" name="l00574"></a><span class="lineno">  574</span>  }</div>
 </div>
 <div class="line"><a id="l00575" name="l00575"></a><span class="lineno">  575</span> </div>
@@ -378,61 +378,66 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="line"><a id="l00597" name="l00597"></a><span class="lineno">  597</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> <span class="keywordtype">bool</span> kIsPow2 = (kBufferSize &amp; (kBufferSize - 1)) == 0;</div>
 <div class="line"><a id="l00598" name="l00598"></a><span class="lineno">  598</span>  <span class="keyword">static</span> <span class="keyword">constexpr</span> <span class="keywordtype">size_t</span> kMask = kBufferSize - 1;</div>
 <div class="line"><a id="l00599" name="l00599"></a><span class="lineno">  599</span> </div>
-<div class="line"><a id="l00600" name="l00600"></a><span class="lineno">  600</span>  <span class="keyword">static</span> <span class="keywordtype">size_t</span> wrapIndex(<span class="keywordtype">size_t</span> i) {</div>
-<div class="line"><a id="l00601" name="l00601"></a><span class="lineno">  601</span>    <span class="keywordflow">return</span> kIsPow2 ? (i &amp; kMask) : (i % kBufferSize);</div>
-<div class="line"><a id="l00602" name="l00602"></a><span class="lineno">  602</span>  }</div>
-<div class="line"><a id="l00603" name="l00603"></a><span class="lineno">  603</span> </div>
-<div class="line"><a id="l00604" name="l00604"></a><span class="lineno">  604</span>  <span class="comment">// Shared single-slot fast path for try_push() and try_emplace(): reserve one slot with a single</span></div>
-<div class="line"><a id="l00605" name="l00605"></a><span class="lineno">  605</span>  <span class="comment">// CAS on the tail, then construct T in place from the forwarded arguments. Intentionally</span></div>
-<div class="line"><a id="l00606" name="l00606"></a><span class="lineno">  606</span>  <span class="comment">// unconstrained -- the public overloads carry the nothrow-construction constraints; this just</span></div>
-<div class="line"><a id="l00607" name="l00607"></a><span class="lineno">  607</span>  <span class="comment">// centralizes the (otherwise identical) algorithm so it lives in one place. Fully inlined, so</span></div>
-<div class="line"><a id="l00608" name="l00608"></a><span class="lineno">  608</span>  <span class="comment">// the forwarding adds no runtime cost on the hot path.</span></div>
-<div class="line"><a id="l00609" name="l00609"></a><span class="lineno">  609</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span>... Args&gt;</div>
-<div class="line"><a id="l00610" name="l00610"></a><span class="lineno">  610</span>  <span class="keywordtype">bool</span> emplaceImpl(Args&amp;&amp;... args) {</div>
-<div class="line"><a id="l00611" name="l00611"></a><span class="lineno">  611</span>    <span class="keywordtype">size_t</span> tail = tail_.load(std::memory_order_relaxed);</div>
-<div class="line"><a id="l00612" name="l00612"></a><span class="lineno">  612</span>    Slot&amp; slot = slots_[wrapIndex(tail)];</div>
-<div class="line"><a id="l00613" name="l00613"></a><span class="lineno">  613</span>    <span class="keywordtype">size_t</span> seq = slot.seq.load(std::memory_order_acquire);</div>
-<div class="line"><a id="l00614" name="l00614"></a><span class="lineno">  614</span>    intptr_t diff = <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(seq) - <span class="keyword">static_cast&lt;</span>intptr_t<span class="keyword">&gt;</span>(tail);</div>
-<div class="line"><a id="l00615" name="l00615"></a><span class="lineno">  615</span>    <span class="keywordflow">if</span> (diff == 0) {</div>
-<div class="line"><a id="l00616" name="l00616"></a><span class="lineno">  616</span>      <span class="comment">// ABA-free: tail_ is a monotonic 64-bit counter, so a successful CAS proves no other</span></div>
-<div class="line"><a id="l00617" name="l00617"></a><span class="lineno">  617</span>      <span class="comment">// producer claimed this position since the load (see &quot;Correctness &amp; ABA-freedom&quot; above).</span></div>
-<div class="line"><a id="l00618" name="l00618"></a><span class="lineno">  618</span>      <span class="comment">// Fail-fast: a single attempt, no retry loop -- contention returns false, not corruption.</span></div>
-<div class="line"><a id="l00619" name="l00619"></a><span class="lineno">  619</span>      <span class="keywordflow">if</span> (tail_.compare_exchange_strong(tail, tail + 1, std::memory_order_relaxed)) {</div>
-<div class="line"><a id="l00620" name="l00620"></a><span class="lineno">  620</span>        <span class="keyword">new</span> (dataPtr(slot)) T(std::forward&lt;Args&gt;(args)...);</div>
-<div class="line"><a id="l00621" name="l00621"></a><span class="lineno">  621</span>        slot.seq.store(tail + 1, std::memory_order_release);</div>
-<div class="line"><a id="l00622" name="l00622"></a><span class="lineno">  622</span>        <span class="keywordflow">return</span> <span class="keyword">true</span>;</div>
-<div class="line"><a id="l00623" name="l00623"></a><span class="lineno">  623</span>      }</div>
-<div class="line"><a id="l00624" name="l00624"></a><span class="lineno">  624</span>    }</div>
-<div class="line"><a id="l00625" name="l00625"></a><span class="lineno">  625</span>    <span class="keywordflow">return</span> <span class="keyword">false</span>;</div>
-<div class="line"><a id="l00626" name="l00626"></a><span class="lineno">  626</span>  }</div>
-<div class="line"><a id="l00627" name="l00627"></a><span class="lineno">  627</span> </div>
-<div class="line"><a id="l00628" name="l00628"></a><span class="lineno">  628</span>  <span class="comment">// The element buffer comes first: placing the over-aligned `data` ahead of `seq` keeps any</span></div>
-<div class="line"><a id="l00629" name="l00629"></a><span class="lineno">  629</span>  <span class="comment">// padding T&#39;s alignment requires from landing *between* the two members, which can otherwise</span></div>
-<div class="line"><a id="l00630" name="l00630"></a><span class="lineno">  630</span>  <span class="comment">// tip a slot that would have fit in one cache line over the boundary. The trailing</span></div>
-<div class="line"><a id="l00631" name="l00631"></a><span class="lineno">  631</span>  <span class="comment">// alignas(kCacheLineSize) still rounds the whole slot up to a cache-line multiple to prevent</span></div>
-<div class="line"><a id="l00632" name="l00632"></a><span class="lineno">  632</span>  <span class="comment">// false sharing between neighbors.</span></div>
-<div class="line"><a id="l00633" name="l00633"></a><span class="lineno">  633</span>  <span class="keyword">struct </span>alignas(kCacheLineSize) Slot {</div>
-<div class="line"><a id="l00634" name="l00634"></a><span class="lineno">  634</span>    <span class="keyword">alignas</span>(T) <span class="keywordtype">char</span> data[<span class="keyword">sizeof</span>(T)];</div>
-<div class="line"><a id="l00635" name="l00635"></a><span class="lineno">  635</span>    std::atomic&lt;size_t&gt; seq;</div>
-<div class="line"><a id="l00636" name="l00636"></a><span class="lineno">  636</span>  };</div>
-<div class="line"><a id="l00637" name="l00637"></a><span class="lineno">  637</span> </div>
-<div class="line"><a id="l00638" name="l00638"></a><span class="lineno">  638</span>  T* dataPtr(Slot&amp; slot) {</div>
-<div class="line"><a id="l00639" name="l00639"></a><span class="lineno">  639</span>    <span class="keywordflow">return</span> <span class="keyword">reinterpret_cast&lt;</span>T*<span class="keyword">&gt;</span>(slot.data);</div>
-<div class="line"><a id="l00640" name="l00640"></a><span class="lineno">  640</span>  }</div>
-<div class="line"><a id="l00641" name="l00641"></a><span class="lineno">  641</span> </div>
-<div class="line"><a id="l00642" name="l00642"></a><span class="lineno">  642</span>  <span class="keyword">const</span> T* dataPtr(<span class="keyword">const</span> Slot&amp; slot)<span class="keyword"> const </span>{</div>
-<div class="line"><a id="l00643" name="l00643"></a><span class="lineno">  643</span>    <span class="keywordflow">return</span> <span class="keyword">reinterpret_cast&lt;</span><span class="keyword">const </span>T*<span class="keyword">&gt;</span>(slot.data);</div>
-<div class="line"><a id="l00644" name="l00644"></a><span class="lineno">  644</span>  }</div>
-<div class="line"><a id="l00645" name="l00645"></a><span class="lineno">  645</span> </div>
-<div class="line"><a id="l00647" name="l00647"></a><span class="lineno">  647</span>  <span class="keyword">alignas</span>(<a class="code hl_variable" href="platform_8h.html#aa5eab74b2c430b4ed8c30dacf8738cef">kCacheLineSize</a>) std::atomic&lt;size_t&gt; head_{0};</div>
-<div class="line"><a id="l00648" name="l00648"></a><span class="lineno">  648</span> </div>
-<div class="line"><a id="l00650" name="l00650"></a><span class="lineno">  650</span>  <span class="keyword">alignas</span>(<a class="code hl_variable" href="platform_8h.html#aa5eab74b2c430b4ed8c30dacf8738cef">kCacheLineSize</a>) std::atomic&lt;size_t&gt; tail_{0};</div>
-<div class="line"><a id="l00651" name="l00651"></a><span class="lineno">  651</span> </div>
-<div class="line"><a id="l00653" name="l00653"></a><span class="lineno">  653</span>  Slot slots_[kBufferSize];</div>
-<div class="line"><a id="l00654" name="l00654"></a><span class="lineno">  654</span>};</div>
+<div class="line"><a id="l00600" name="l00600"></a><span class="lineno">  600</span>  <span class="comment">// Positions and sequence numbers are 64-bit on every target: with a 32-bit size_t they wrapped</span></div>
+<div class="line"><a id="l00601" name="l00601"></a><span class="lineno">  601</span>  <span class="comment">// after 2^32 operations, which a buffer whose size is not a power of two does not survive (the</span></div>
+<div class="line"><a id="l00602" name="l00602"></a><span class="lineno">  602</span>  <span class="comment">// position&#39;s slot jumps at the wrap and no longer matches the sequence numbers).</span></div>
+<div class="line"><a id="l00603" name="l00603"></a><span class="lineno">  603</span>  <span class="keyword">using </span>Counter = uint64_t;</div>
+<div class="line"><a id="l00604" name="l00604"></a><span class="lineno">  604</span> </div>
+<div class="line"><a id="l00605" name="l00605"></a><span class="lineno">  605</span>  <span class="keyword">static</span> <span class="keywordtype">size_t</span> wrapIndex(Counter i) {</div>
+<div class="line"><a id="l00606" name="l00606"></a><span class="lineno">  606</span>    <span class="keywordflow">return</span> <span class="keyword">static_cast&lt;</span><span class="keywordtype">size_t</span><span class="keyword">&gt;</span>(kIsPow2 ? (i &amp; kMask) : (i % kBufferSize));</div>
+<div class="line"><a id="l00607" name="l00607"></a><span class="lineno">  607</span>  }</div>
+<div class="line"><a id="l00608" name="l00608"></a><span class="lineno">  608</span> </div>
+<div class="line"><a id="l00609" name="l00609"></a><span class="lineno">  609</span>  <span class="comment">// Shared single-slot fast path for try_push() and try_emplace(): reserve one slot with a single</span></div>
+<div class="line"><a id="l00610" name="l00610"></a><span class="lineno">  610</span>  <span class="comment">// CAS on the tail, then construct T in place from the forwarded arguments. Intentionally</span></div>
+<div class="line"><a id="l00611" name="l00611"></a><span class="lineno">  611</span>  <span class="comment">// unconstrained -- the public overloads carry the nothrow-construction constraints; this just</span></div>
+<div class="line"><a id="l00612" name="l00612"></a><span class="lineno">  612</span>  <span class="comment">// centralizes the (otherwise identical) algorithm so it lives in one place. Fully inlined, so</span></div>
+<div class="line"><a id="l00613" name="l00613"></a><span class="lineno">  613</span>  <span class="comment">// the forwarding adds no runtime cost on the hot path.</span></div>
+<div class="line"><a id="l00614" name="l00614"></a><span class="lineno">  614</span>  <span class="keyword">template</span> &lt;<span class="keyword">typename</span>... Args&gt;</div>
+<div class="line"><a id="l00615" name="l00615"></a><span class="lineno">  615</span>  <span class="keywordtype">bool</span> emplaceImpl(Args&amp;&amp;... args) {</div>
+<div class="line"><a id="l00616" name="l00616"></a><span class="lineno">  616</span>    Counter tail = tail_.load(std::memory_order_relaxed);</div>
+<div class="line"><a id="l00617" name="l00617"></a><span class="lineno">  617</span>    Slot&amp; slot = slots_[wrapIndex(tail)];</div>
+<div class="line"><a id="l00618" name="l00618"></a><span class="lineno">  618</span>    Counter seq = slot.seq.load(std::memory_order_acquire);</div>
+<div class="line"><a id="l00619" name="l00619"></a><span class="lineno">  619</span>    int64_t diff = <span class="keyword">static_cast&lt;</span>int64_t<span class="keyword">&gt;</span>(seq - tail);</div>
+<div class="line"><a id="l00620" name="l00620"></a><span class="lineno">  620</span>    <span class="keywordflow">if</span> (diff == 0) {</div>
+<div class="line"><a id="l00621" name="l00621"></a><span class="lineno">  621</span>      <span class="comment">// ABA-free: tail_ is a monotonic 64-bit counter, so a successful CAS proves no other</span></div>
+<div class="line"><a id="l00622" name="l00622"></a><span class="lineno">  622</span>      <span class="comment">// producer claimed this position since the load (see &quot;Correctness &amp; ABA-freedom&quot; above).</span></div>
+<div class="line"><a id="l00623" name="l00623"></a><span class="lineno">  623</span>      <span class="comment">// Fail-fast: a single attempt, no retry loop -- contention returns false, not corruption.</span></div>
+<div class="line"><a id="l00624" name="l00624"></a><span class="lineno">  624</span>      <span class="keywordflow">if</span> (tail_.compare_exchange_strong(tail, tail + 1, std::memory_order_relaxed)) {</div>
+<div class="line"><a id="l00625" name="l00625"></a><span class="lineno">  625</span>        <span class="keyword">new</span> (dataPtr(slot)) T(std::forward&lt;Args&gt;(args)...);</div>
+<div class="line"><a id="l00626" name="l00626"></a><span class="lineno">  626</span>        slot.seq.store(tail + 1, std::memory_order_release);</div>
+<div class="line"><a id="l00627" name="l00627"></a><span class="lineno">  627</span>        <span class="keywordflow">return</span> <span class="keyword">true</span>;</div>
+<div class="line"><a id="l00628" name="l00628"></a><span class="lineno">  628</span>      }</div>
+<div class="line"><a id="l00629" name="l00629"></a><span class="lineno">  629</span>    }</div>
+<div class="line"><a id="l00630" name="l00630"></a><span class="lineno">  630</span>    <span class="keywordflow">return</span> <span class="keyword">false</span>;</div>
+<div class="line"><a id="l00631" name="l00631"></a><span class="lineno">  631</span>  }</div>
+<div class="line"><a id="l00632" name="l00632"></a><span class="lineno">  632</span> </div>
+<div class="line"><a id="l00633" name="l00633"></a><span class="lineno">  633</span>  <span class="comment">// The element buffer comes first: placing the over-aligned `data` ahead of `seq` keeps any</span></div>
+<div class="line"><a id="l00634" name="l00634"></a><span class="lineno">  634</span>  <span class="comment">// padding T&#39;s alignment requires from landing *between* the two members, which can otherwise</span></div>
+<div class="line"><a id="l00635" name="l00635"></a><span class="lineno">  635</span>  <span class="comment">// tip a slot that would have fit in one cache line over the boundary. The trailing</span></div>
+<div class="line"><a id="l00636" name="l00636"></a><span class="lineno">  636</span>  <span class="comment">// alignas(kCacheLineSize) still rounds the whole slot up to a cache-line multiple to prevent</span></div>
+<div class="line"><a id="l00637" name="l00637"></a><span class="lineno">  637</span>  <span class="comment">// false sharing between neighbors.</span></div>
+<div class="line"><a id="l00638" name="l00638"></a><span class="lineno">  638</span>  <span class="keyword">struct </span>DISPENSO_CACHELINE_ALIGNED Slot {</div>
+<div class="line"><a id="l00639" name="l00639"></a><span class="lineno">  639</span>    <span class="keyword">alignas</span>(T) <span class="keywordtype">char</span> data[<span class="keyword">sizeof</span>(T)];</div>
+<div class="line"><a id="l00640" name="l00640"></a><span class="lineno">  640</span>    std::atomic&lt;Counter&gt; seq;</div>
+<div class="line"><a id="l00641" name="l00641"></a><span class="lineno">  641</span>  };</div>
+<div class="line"><a id="l00642" name="l00642"></a><span class="lineno">  642</span> </div>
+<div class="line"><a id="l00643" name="l00643"></a><span class="lineno">  643</span>  T* dataPtr(Slot&amp; slot) {</div>
+<div class="line"><a id="l00644" name="l00644"></a><span class="lineno">  644</span>    <span class="keywordflow">return</span> <span class="keyword">reinterpret_cast&lt;</span>T*<span class="keyword">&gt;</span>(slot.data);</div>
+<div class="line"><a id="l00645" name="l00645"></a><span class="lineno">  645</span>  }</div>
+<div class="line"><a id="l00646" name="l00646"></a><span class="lineno">  646</span> </div>
+<div class="line"><a id="l00647" name="l00647"></a><span class="lineno">  647</span>  <span class="keyword">const</span> T* dataPtr(<span class="keyword">const</span> Slot&amp; slot)<span class="keyword"> const </span>{</div>
+<div class="line"><a id="l00648" name="l00648"></a><span class="lineno">  648</span>    <span class="keywordflow">return</span> <span class="keyword">reinterpret_cast&lt;</span><span class="keyword">const </span>T*<span class="keyword">&gt;</span>(slot.data);</div>
+<div class="line"><a id="l00649" name="l00649"></a><span class="lineno">  649</span>  }</div>
+<div class="line"><a id="l00650" name="l00650"></a><span class="lineno">  650</span> </div>
+<div class="line"><a id="l00652" name="l00652"></a><span class="lineno">  652</span>  <span class="keyword">alignas</span>(<a class="code hl_variable" href="platform_8h.html#aa5eab74b2c430b4ed8c30dacf8738cef">kCacheLineSize</a>) std::atomic&lt;Counter&gt; head_{0};</div>
+<div class="line"><a id="l00653" name="l00653"></a><span class="lineno">  653</span> </div>
+<div class="line"><a id="l00655" name="l00655"></a><span class="lineno">  655</span>  <span class="keyword">alignas</span>(<a class="code hl_variable" href="platform_8h.html#aa5eab74b2c430b4ed8c30dacf8738cef">kCacheLineSize</a>) std::atomic&lt;Counter&gt; tail_{0};</div>
+<div class="line"><a id="l00656" name="l00656"></a><span class="lineno">  656</span> </div>
+<div class="line"><a id="l00658" name="l00658"></a><span class="lineno">  658</span>  Slot slots_[kBufferSize];</div>
+<div class="line"><a id="l00659" name="l00659"></a><span class="lineno">  659</span>};</div>
 </div>
-<div class="line"><a id="l00655" name="l00655"></a><span class="lineno">  655</span> </div>
-<div class="line"><a id="l00656" name="l00656"></a><span class="lineno">  656</span>} <span class="comment">// namespace dispenso</span></div>
+<div class="line"><a id="l00660" name="l00660"></a><span class="lineno">  660</span> </div>
+<div class="line"><a id="l00661" name="l00661"></a><span class="lineno">  661</span>} <span class="comment">// namespace dispenso</span></div>
 <div class="ttc" id="aclassdispenso_1_1_mpmc_ring_buffer_html"><div class="ttname"><a href="classdispenso_1_1_mpmc_ring_buffer.html">dispenso::MpmcRingBuffer</a></div><div class="ttdoc">A lock-free multi-producer multi-consumer ring buffer with fixed capacity.</div><div class="ttdef"><b>Definition</b> <a href="#l00171">mpmc_ring_buffer.h:171</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_mpmc_ring_buffer_html_a103abec07b928014dd1c414b52c6a1d9"><div class="ttname"><a href="classdispenso_1_1_mpmc_ring_buffer.html#a103abec07b928014dd1c414b52c6a1d9">dispenso::MpmcRingBuffer::try_push_batch</a></div><div class="ttdeci">size_type try_push_batch(T *items, size_type count)</div><div class="ttdoc">Attempts to push multiple elements into the buffer.</div><div class="ttdef"><b>Definition</b> <a href="#l00496">mpmc_ring_buffer.h:496</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_mpmc_ring_buffer_html_a175b1bd11b6707ad5ff8fedb693b6192"><div class="ttname"><a href="classdispenso_1_1_mpmc_ring_buffer.html#a175b1bd11b6707ad5ff8fedb693b6192">dispenso::MpmcRingBuffer::try_emplace</a></div><div class="ttdeci">bool try_emplace(Args &amp;&amp;... args)</div><div class="ttdoc">Attempts to construct an element in-place in the buffer.</div><div class="ttdef"><b>Definition</b> <a href="#l00330">mpmc_ring_buffer.h:330</a></div></div>
@@ -450,7 +455,7 @@ $(function(){initNavTree('mpmc__ring__buffer_8h_source.html',''); initResizable(
 <div class="ttc" id="aclassdispenso_1_1_mpmc_ring_buffer_html_af67103dd31f4bc7d53e5948fd1051898"><div class="ttname"><a href="classdispenso_1_1_mpmc_ring_buffer.html#af67103dd31f4bc7d53e5948fd1051898">dispenso::MpmcRingBuffer::empty</a></div><div class="ttdeci">bool empty() const</div><div class="ttdoc">Checks if the buffer is empty.</div><div class="ttdef"><b>Definition</b> <a href="#l00541">mpmc_ring_buffer.h:541</a></div></div>
 <div class="ttc" id="aclassdispenso_1_1_mpmc_ring_buffer_html_afe719af080f7a965d4a0ac8c4d5bac29"><div class="ttname"><a href="classdispenso_1_1_mpmc_ring_buffer.html#afe719af080f7a965d4a0ac8c4d5bac29">dispenso::MpmcRingBuffer::try_push</a></div><div class="ttdeci">bool try_push(T &amp;&amp;item)</div><div class="ttdoc">Attempts to push an element into the buffer by moving.</div><div class="ttdef"><b>Definition</b> <a href="#l00272">mpmc_ring_buffer.h:272</a></div></div>
 <div class="ttc" id="aplatform_8h_html"><div class="ttname"><a href="platform_8h.html">platform.h</a></div></div>
-<div class="ttc" id="aplatform_8h_html_aa5eab74b2c430b4ed8c30dacf8738cef"><div class="ttname"><a href="platform_8h.html#aa5eab74b2c430b4ed8c30dacf8738cef">dispenso::kCacheLineSize</a></div><div class="ttdeci">constexpr size_t kCacheLineSize</div><div class="ttdoc">The cache line size: the unit to size and align data that should fit in one line.</div><div class="ttdef"><b>Definition</b> <a href="platform_8h_source.html#l00170">platform.h:170</a></div></div>
+<div class="ttc" id="aplatform_8h_html_aa5eab74b2c430b4ed8c30dacf8738cef"><div class="ttname"><a href="platform_8h.html#aa5eab74b2c430b4ed8c30dacf8738cef">dispenso::kCacheLineSize</a></div><div class="ttdeci">constexpr size_t kCacheLineSize</div><div class="ttdoc">The cache line size: the unit to size and align data that should fit in one line.</div><div class="ttdef"><b>Definition</b> <a href="platform_8h_source.html#l00181">platform.h:181</a></div></div>
 <div class="ttc" id="autil_8h_html"><div class="ttname"><a href="util_8h.html">util.h</a></div></div>
 </div><!-- fragment --></div><!-- contents -->
 </div><!-- doc-content -->

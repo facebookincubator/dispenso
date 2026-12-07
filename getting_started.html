@@ -126,7 +126,7 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line"> </div>
 <div class="line"><span class="comment">// Or create a custom pool with a specific number of threads</span></div>
 <div class="line"><a class="code hl_class" href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a> myPool(4);  <span class="comment">// 4 worker threads</span></div>
-<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00118">thread_pool.h:118</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00136">thread_pool.h:136</a></div></div>
 <div class="ttc" id="athread__pool_8h_html"><div class="ttname"><a href="thread__pool_8h.html">thread_pool.h</a></div></div>
 </div><!-- fragment --><blockquote class="doxtable">
 <p>&zwj;<b>Note:</b> <code>globalThreadPool()</code> defaults to <code><a class="el" href="classdispenso_1_1_cpu_set.html#a67bc7ccfb41f52b96d827c2011b875f3" title="Returns the number of hardware threads available to this process.">dispenso::CpuSet::availableCount()</a> - 1</code> worker threads: one per hardware thread the process may run on (respecting <code>taskset</code>, cpusets and Windows job objects), less one since the calling thread typically participates in computation. Use <code>dispenso::resizeGlobalThreadPool(n)</code> to change it. </p>
@@ -175,8 +175,8 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="fragment"><div class="line"><a class="code hl_struct" href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a> options;</div>
 <div class="line">options.<a class="code hl_variable" href="structdispenso_1_1_par_for_options.html#a2cfd7b948697c97874c727940529d1d8">defaultChunking</a> = dispenso::ParForChunking::kAdaptive;</div>
 <div class="line">dispenso::parallel_for(0, kArraySize, [&amp;](<span class="keywordtype">size_t</span> i) { expensiveVariableWork(i); }, options);</div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00095">parallel_for.h:95</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a2cfd7b948697c97874c727940529d1d8"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a2cfd7b948697c97874c727940529d1d8">dispenso::ParForOptions::defaultChunking</a></div><div class="ttdeci">ParForChunking defaultChunking</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00117">parallel_for.h:117</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00094">parallel_for.h:94</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a2cfd7b948697c97874c727940529d1d8"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a2cfd7b948697c97874c727940529d1d8">dispenso::ParForOptions::defaultChunking</a></div><div class="ttdeci">ParForChunking defaultChunking</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00116">parallel_for.h:116</a></div></div>
 </div><!-- fragment --><p>Complete program: <a href="https://github.com/facebookincubator/dispenso/blob/main/examples/parallel_for_example.cpp">examples/parallel_for_example.cpp</a>.</p>
 <p>Key points:</p><ul>
 <li>Use the simple form for independent per-element work</li>
@@ -258,8 +258,8 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line">});</div>
 <div class="line"> </div>
 <div class="line"><span class="keywordtype">int</span> result = future.<a class="code hl_function" href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">get</a>();  <span class="comment">// blocks until ready</span></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html"><div class="ttname"><a href="classdispenso_1_1_future.html">dispenso::Future</a></div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00071">future.h:71</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a6048c658bf896ca65535dd7ffa6623a5"><div class="ttname"><a href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">dispenso::Future::get</a></div><div class="ttdeci">const Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00222">future.h:222</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html"><div class="ttname"><a href="classdispenso_1_1_future.html">dispenso::Future</a></div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00072">future.h:72</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a6048c658bf896ca65535dd7ffa6623a5"><div class="ttname"><a href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">dispenso::Future::get</a></div><div class="ttdeci">const Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00223">future.h:223</a></div></div>
 <div class="ttc" id="afuture_8h_html"><div class="ttname"><a href="future_8h.html">future.h</a></div></div>
 </div><!-- fragment --><p><b>Chaining with then():</b></p>
 <div class="fragment"><div class="line"><a class="code hl_class" href="classdispenso_1_1_future.html">dispenso::Future&lt;double&gt;</a> chainedFuture = dispenso::async([]() {</div>
@@ -279,7 +279,7 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line"><span class="keyword">auto</span> allFutures = <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">dispenso::when_all</a>(std::move(f1), std::move(f2), std::move(f3));</div>
 <div class="line"><span class="keyword">auto</span> tuple = allFutures.get();</div>
 <div class="line"><span class="keywordtype">int</span> sum = std::get&lt;0&gt;(tuple).get() + std::get&lt;1&gt;(tuple).get() + std::get&lt;2&gt;(tuple).get();</div>
-<div class="ttc" id="afuture_8h_html_a1e26a81b8ac83022faf9be5fa9116944"><div class="ttname"><a href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">dispenso::async</a></div><div class="ttdeci">Future&lt; detail::ResultOf&lt; F, Args... &gt; &gt; async(std::launch policy, F &amp;&amp;f, Args &amp;&amp;... args)</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00457">future.h:457</a></div></div>
+<div class="ttc" id="afuture_8h_html_a1e26a81b8ac83022faf9be5fa9116944"><div class="ttname"><a href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">dispenso::async</a></div><div class="ttdeci">Future&lt; detail::ResultOf&lt; F, Args... &gt; &gt; async(std::launch policy, F &amp;&amp;f, Args &amp;&amp;... args)</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00458">future.h:458</a></div></div>
 <div class="ttc" id="afuture_8h_html_a7910e3bd46b9cf1c12fe246ef65053f1"><div class="ttname"><a href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">dispenso::when_all</a></div><div class="ttdeci">Future&lt; std::vector&lt; typename std::iterator_traits&lt; InputIt &gt;::value_type &gt; &gt; when_all(InputIt first, InputIt last)</div></div>
 </div><!-- fragment --><p><b>when_any for the first ready future:</b></p>
 <div class="fragment"><div class="line"><a class="code hl_class" href="classdispenso_1_1_future.html">dispenso::Future&lt;int&gt;</a> f1 = dispenso::async([]() { <span class="keywordflow">return</span> 10; });</div>
@@ -496,8 +496,8 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line">vec.<a class="code hl_function" href="classdispenso_1_1_small_vector.html#a1cb140530fc0fce66ffa49d866d096a3">push_back</a>(100);  <span class="comment">// Still inline</span></div>
 <div class="line">vec.<a class="code hl_function" href="classdispenso_1_1_small_vector.html#a1cb140530fc0fce66ffa49d866d096a3">push_back</a>(200);  <span class="comment">// Still inline (8 elements)</span></div>
 <div class="line">vec.<a class="code hl_function" href="classdispenso_1_1_small_vector.html#a1cb140530fc0fce66ffa49d866d096a3">push_back</a>(300);  <span class="comment">// Transitions to heap — transparent to the caller</span></div>
-<div class="ttc" id="aclassdispenso_1_1_small_vector_html"><div class="ttname"><a href="classdispenso_1_1_small_vector.html">dispenso::SmallVector</a></div><div class="ttdef"><b>Definition</b> <a href="small__vector_8h_source.html#l00051">small_vector.h:51</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_small_vector_html_a1cb140530fc0fce66ffa49d866d096a3"><div class="ttname"><a href="classdispenso_1_1_small_vector.html#a1cb140530fc0fce66ffa49d866d096a3">dispenso::SmallVector::push_back</a></div><div class="ttdeci">void push_back(const T &amp;value)</div><div class="ttdef"><b>Definition</b> <a href="small__vector_8h_source.html#l00281">small_vector.h:281</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_small_vector_html"><div class="ttname"><a href="classdispenso_1_1_small_vector.html">dispenso::SmallVector</a></div><div class="ttdef"><b>Definition</b> <a href="small__vector_8h_source.html#l00052">small_vector.h:52</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_small_vector_html_a1cb140530fc0fce66ffa49d866d096a3"><div class="ttname"><a href="classdispenso_1_1_small_vector.html#a1cb140530fc0fce66ffa49d866d096a3">dispenso::SmallVector::push_back</a></div><div class="ttdeci">void push_back(const T &amp;value)</div><div class="ttdef"><b>Definition</b> <a href="small__vector_8h_source.html#l00279">small_vector.h:279</a></div></div>
 <div class="ttc" id="asmall__vector_8h_html"><div class="ttname"><a href="small__vector_8h.html">small_vector.h</a></div></div>
 </div><!-- fragment --><p>Complete program: <a href="https://github.com/facebookincubator/dispenso/blob/main/examples/small_vector_example.cpp">examples/small_vector_example.cpp</a>.</p>
 <p>Key points:</p><ul>
@@ -640,7 +640,7 @@ $(function(){initNavTree('getting_started.html',''); initResizable(true); });
 <div class="line"> </div>
 <div class="line">  <span class="comment">// Resource automatically returned to pool when &#39;resource&#39; goes out of scope</span></div>
 <div class="line">});</div>
-<div class="ttc" id="aclassdispenso_1_1_resource_pool_html"><div class="ttname"><a href="classdispenso_1_1_resource_pool.html">dispenso::ResourcePool</a></div><div class="ttdef"><b>Definition</b> <a href="resource__pool_8h_source.html#l00077">resource_pool.h:77</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_resource_pool_html"><div class="ttname"><a href="classdispenso_1_1_resource_pool.html">dispenso::ResourcePool</a></div><div class="ttdef"><b>Definition</b> <a href="resource__pool_8h_source.html#l00080">resource_pool.h:80</a></div></div>
 <div class="ttc" id="aresource__pool_8h_html"><div class="ttname"><a href="resource__pool_8h.html">resource_pool.h</a></div></div>
 </div><!-- fragment --><p>Complete program: <a href="https://github.com/facebookincubator/dispenso/blob/main/examples/resource_pool_example.cpp">examples/resource_pool_example.cpp</a>.</p>
 <p>Key points:</p><ul>

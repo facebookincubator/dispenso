@@ -162,8 +162,8 @@ template&lt;bool kThreadSafe&gt; </div>
 <p>Construct a PoolAllocator.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">chunkSize</td><td>The chunk size for each pool allocation </td></tr>
-    <tr><td class="paramname">allocSize</td><td>The size of underlying slabs to be chunked </td></tr>
+    <tr><td class="paramname">chunkSize</td><td>The chunk size for each pool allocation (above 0) </td></tr>
+    <tr><td class="paramname">allocSize</td><td>The size of underlying slabs to be chunked; a size below chunkSize is raised to chunkSize, so each slab holds at least one chunk </td></tr>
     <tr><td class="paramname">allocFunc</td><td>The underlying allocation function for allocating slabs </td></tr>
     <tr><td class="paramname">deallocFunc</td><td>The underlying deallocation function. Currently only called on destruction. </td></tr>
   </table>
@@ -239,7 +239,7 @@ template&lt;bool kThreadSafe&gt; </div>
 </div><div class="memdoc">
 <p>Get the total capicity allocated in chunks (how many alloc() could be called without triggering allocFunc() if all chunks were available) </p>
 
-<p class="definition">Definition at line <a class="el" href="pool__allocator_8h_source.html#l00071">71</a> of file <a class="el" href="pool__allocator_8h_source.html">pool_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="pool__allocator_8h_source.html#l00072">72</a> of file <a class="el" href="pool__allocator_8h_source.html">pool_allocator.h</a>.</p>
 
 </div>
 </div>

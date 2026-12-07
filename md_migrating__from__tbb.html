@@ -337,7 +337,7 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line"><span class="comment">// Or use TaskSet with specific pool</span></div>
 <div class="line"><a class="code hl_class" href="classdispenso_1_1_task_set.html">dispenso::TaskSet</a> tasks(pool);</div>
 <div class="line">tasks.<a class="code hl_function" href="classdispenso_1_1_concurrent_task_set.html#a0fa9f5439135d62f4c2c4ef22555552a">schedule</a>(work);</div>
-<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00118">thread_pool.h:118</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00136">thread_pool.h:136</a></div></div>
 <div class="ttc" id="athread__pool_8h_html"><div class="ttname"><a href="thread__pool_8h.html">thread_pool.h</a></div></div>
 </div><!-- fragment --><p>Multiple pools can coexist for different workloads:</p>
 <div class="fragment"><div class="line"><a class="code hl_class" href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a> computePool(8);   <span class="comment">// For CPU-bound work</span></div>
@@ -421,10 +421,10 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line"><span class="keyword">auto</span> combined = <a class="code hl_function" href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">dispenso::when_all</a>(f1, f2).then([](<span class="keyword">auto</span>&amp;&amp; tuple) {</div>
 <div class="line">    <span class="keywordflow">return</span> std::get&lt;0&gt;(tuple).get() + std::get&lt;1&gt;(tuple).get();</div>
 <div class="line">});</div>
-<div class="ttc" id="aclassdispenso_1_1_future_html"><div class="ttname"><a href="classdispenso_1_1_future.html">dispenso::Future</a></div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00071">future.h:71</a></div></div>
-<div class="ttc" id="aclassdispenso_1_1_future_html_a6048c658bf896ca65535dd7ffa6623a5"><div class="ttname"><a href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">dispenso::Future::get</a></div><div class="ttdeci">const Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00222">future.h:222</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html"><div class="ttname"><a href="classdispenso_1_1_future.html">dispenso::Future</a></div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00072">future.h:72</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_future_html_a6048c658bf896ca65535dd7ffa6623a5"><div class="ttname"><a href="classdispenso_1_1_future.html#a6048c658bf896ca65535dd7ffa6623a5">dispenso::Future::get</a></div><div class="ttdeci">const Result &amp; get() const</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00223">future.h:223</a></div></div>
 <div class="ttc" id="afuture_8h_html"><div class="ttname"><a href="future_8h.html">future.h</a></div></div>
-<div class="ttc" id="afuture_8h_html_a1e26a81b8ac83022faf9be5fa9116944"><div class="ttname"><a href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">dispenso::async</a></div><div class="ttdeci">Future&lt; detail::ResultOf&lt; F, Args... &gt; &gt; async(std::launch policy, F &amp;&amp;f, Args &amp;&amp;... args)</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00457">future.h:457</a></div></div>
+<div class="ttc" id="afuture_8h_html_a1e26a81b8ac83022faf9be5fa9116944"><div class="ttname"><a href="future_8h.html#a1e26a81b8ac83022faf9be5fa9116944">dispenso::async</a></div><div class="ttdeci">Future&lt; detail::ResultOf&lt; F, Args... &gt; &gt; async(std::launch policy, F &amp;&amp;f, Args &amp;&amp;... args)</div><div class="ttdef"><b>Definition</b> <a href="future_8h_source.html#l00458">future.h:458</a></div></div>
 <div class="ttc" id="afuture_8h_html_a7910e3bd46b9cf1c12fe246ef65053f1"><div class="ttname"><a href="future_8h.html#a7910e3bd46b9cf1c12fe246ef65053f1">dispenso::when_all</a></div><div class="ttdeci">Future&lt; std::vector&lt; typename std::iterator_traits&lt; InputIt &gt;::value_type &gt; &gt; when_all(InputIt first, InputIt last)</div></div>
 </div><!-- fragment --><h1>Pipelines</h1>
 <h2>TBB</h2>
@@ -454,12 +454,15 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line">        <span class="keywordflow">return</span> readInput();</div>
 <div class="line">    }, 1),  <span class="comment">// 1 = serial</span></div>
 <div class="line">    <span class="comment">// Stage 2: parallel processing</span></div>
-<div class="line">    dispenso::stage([](Data d) { <span class="keywordflow">return</span> process(d); }, 0),  <span class="comment">// 0 = parallel</span></div>
+<div class="line">    dispenso::stage([](Data d) { <span class="keywordflow">return</span> process(d); }, <a class="code hl_variable" href="pipeline_8h.html#aa1d380eb639cdbd92330b96253a68e4a">dispenso::kStageNoLimit</a>),  <span class="comment">// parallel</span></div>
 <div class="line">    <span class="comment">// Stage 3: serial output</span></div>
 <div class="line">    dispenso::stage([](Data d) { writeOutput(d); }, 1)  <span class="comment">// 1 = serial</span></div>
 <div class="line">);</div>
 <div class="ttc" id="apipeline_8h_html"><div class="ttname"><a href="pipeline_8h.html">pipeline.h</a></div></div>
-</div><!-- fragment --><h1>Partitioners / Chunking</h1>
+<div class="ttc" id="apipeline_8h_html_aa1d380eb639cdbd92330b96253a68e4a"><div class="ttname"><a href="pipeline_8h.html#aa1d380eb639cdbd92330b96253a68e4a">dispenso::kStageNoLimit</a></div><div class="ttdeci">constexpr ssize_t kStageNoLimit</div><div class="ttdef"><b>Definition</b> <a href="pipeline_8h_source.html#l00037">pipeline.h:37</a></div></div>
+</div><!-- fragment --><p>A stage's limit is the most items it processes at once: 1 is serial, <code><a class="el" href="pipeline_8h.html#aa1d380eb639cdbd92330b96253a68e4a">dispenso::kStageNoLimit</a></code> (or any limit above the pool's thread count) is fully parallel, and a limit of 0 or less is treated as 1. A function passed without <code>stage()</code> is a serial stage.</p>
+<p><b>Ordering:</b> dispenso has no equivalent of <code>tbb::filter::serial_in_order</code>. A serial stage processes one item at a time, but not necessarily in the order the items entered the pipeline, so it corresponds to <code>tbb::filter::serial_out_of_order</code>. If the output order matters (writing records in input order, say), carry a sequence number with each item and reorder in the last stage, or collect the results and sort them afterwards.</p>
+<h1>Partitioners / Chunking</h1>
 <h2>TBB</h2>
 <div class="fragment"><div class="line"><span class="comment">// Auto partitioner (default)</span></div>
 <div class="line">tbb::parallel_for(range, body, tbb::auto_partitioner());</div>
@@ -527,8 +530,8 @@ $(function(){initNavTree('md_migrating__from__tbb.html',''); initResizable(true)
 <div class="line">dispenso::parallel_for(options,</div>
 <div class="line">    dispenso::makeChunkedRange(0, N, dispenso::ParForChunking::kStatic),</div>
 <div class="line">    body);</div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00095">parallel_for.h:95</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a293e1d655c40ee3b3aaf8138799771e3"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a293e1d655c40ee3b3aaf8138799771e3">dispenso::ParForOptions::minItemsPerChunk</a></div><div class="ttdeci">uint32_t minItemsPerChunk</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00132">parallel_for.h:132</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00094">parallel_for.h:94</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a293e1d655c40ee3b3aaf8138799771e3"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a293e1d655c40ee3b3aaf8138799771e3">dispenso::ParForOptions::minItemsPerChunk</a></div><div class="ttdeci">uint32_t minItemsPerChunk</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00131">parallel_for.h:131</a></div></div>
 </div><!-- fragment --><h2>Pattern 2: Replace task_group recursion with ConcurrentTaskSet</h2>
 <div class="fragment"><div class="line"><span class="comment">// TBB</span></div>
 <div class="line"><span class="keywordtype">void</span> recursive(tbb::task_group&amp; tg, <span class="keywordtype">int</span> depth) {</div>

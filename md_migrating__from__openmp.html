@@ -311,7 +311,7 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line">dispenso::parallel_for(pool, 0, N, [&amp;](<span class="keywordtype">size_t</span> i) {</div>
 <div class="line">    process(data[i]);</div>
 <div class="line">});</div>
-<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00118">thread_pool.h:118</a></div></div>
+<div class="ttc" id="aclassdispenso_1_1_thread_pool_html"><div class="ttname"><a href="classdispenso_1_1_thread_pool.html">dispenso::ThreadPool</a></div><div class="ttdef"><b>Definition</b> <a href="thread__pool_8h_source.html#l00136">thread_pool.h:136</a></div></div>
 <div class="ttc" id="athread__pool_8h_html"><div class="ttname"><a href="thread__pool_8h.html">thread_pool.h</a></div></div>
 </div><!-- fragment --><p>Or use <code>ParForOptions</code> to limit parallelism:</p>
 <div class="fragment"><div class="line"><a class="code hl_struct" href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a> options;</div>
@@ -320,8 +320,8 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line">dispenso::parallel_for(options, 0, N, [&amp;](<span class="keywordtype">size_t</span> i) {</div>
 <div class="line">    process(data[i]);</div>
 <div class="line">});</div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00095">parallel_for.h:95</a></div></div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html_ad5a5132b77e3715b07ed1424ec1013f6"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#ad5a5132b77e3715b07ed1424ec1013f6">dispenso::ParForOptions::maxThreads</a></div><div class="ttdeci">uint32_t maxThreads</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00101">parallel_for.h:101</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html">dispenso::ParForOptions</a></div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00094">parallel_for.h:94</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html_ad5a5132b77e3715b07ed1424ec1013f6"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#ad5a5132b77e3715b07ed1424ec1013f6">dispenso::ParForOptions::maxThreads</a></div><div class="ttdeci">uint32_t maxThreads</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00100">parallel_for.h:100</a></div></div>
 </div><!-- fragment --><h1>Conditional Parallelism</h1>
 <h2>OpenMP</h2>
 <div class="fragment"><div class="line"><span class="preprocessor">#pragma omp parallel for if(N &gt; 1000)</span></div>
@@ -345,7 +345,7 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line">dispenso::parallel_for(options, 0, N, [&amp;](<span class="keywordtype">size_t</span> i) {</div>
 <div class="line">    process(data[i]);</div>
 <div class="line">});</div>
-<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a293e1d655c40ee3b3aaf8138799771e3"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a293e1d655c40ee3b3aaf8138799771e3">dispenso::ParForOptions::minItemsPerChunk</a></div><div class="ttdeci">uint32_t minItemsPerChunk</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00132">parallel_for.h:132</a></div></div>
+<div class="ttc" id="astructdispenso_1_1_par_for_options_html_a293e1d655c40ee3b3aaf8138799771e3"><div class="ttname"><a href="structdispenso_1_1_par_for_options.html#a293e1d655c40ee3b3aaf8138799771e3">dispenso::ParForOptions::minItemsPerChunk</a></div><div class="ttdeci">uint32_t minItemsPerChunk</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00131">parallel_for.h:131</a></div></div>
 </div><!-- fragment --><h1>Static vs Dynamic Scheduling</h1>
 <h2>OpenMP</h2>
 <div class="fragment"><div class="line"><span class="comment">// Static scheduling</span></div>
@@ -375,7 +375,7 @@ $(function(){initNavTree('md_migrating__from__openmp.html',''); initResizable(tr
 <div class="line">            process(data[i]);</div>
 <div class="line">        }</div>
 <div class="line">    });</div>
-<div class="ttc" id="aparallel__for_8h_html_a8201f4fc565c557f5cbaf6b4403991b1"><div class="ttname"><a href="parallel__for_8h.html#a8201f4fc565c557f5cbaf6b4403991b1">dispenso::parallel_for</a></div><div class="ttdeci">void parallel_for(TaskSetT &amp;taskSet, StateContainer &amp;states, const StateGen &amp;defaultState, const ChunkedRange&lt; IntegerT &gt; &amp;range, F &amp;&amp;f, ParForOptions options={})</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00620">parallel_for.h:620</a></div></div>
+<div class="ttc" id="aparallel__for_8h_html_a8201f4fc565c557f5cbaf6b4403991b1"><div class="ttname"><a href="parallel__for_8h.html#a8201f4fc565c557f5cbaf6b4403991b1">dispenso::parallel_for</a></div><div class="ttdeci">void parallel_for(TaskSetT &amp;taskSet, StateContainer &amp;states, const StateGen &amp;defaultState, const ChunkedRange&lt; IntegerT &gt; &amp;range, F &amp;&amp;f, ParForOptions options={})</div><div class="ttdef"><b>Definition</b> <a href="parallel__for_8h_source.html#l00619">parallel_for.h:619</a></div></div>
 </div><!-- fragment --><h1>Thread-Local Storage</h1>
 <h2>OpenMP</h2>
 <div class="fragment"><div class="line"><span class="preprocessor">#pragma omp threadprivate(myThreadLocalVar)</span></div>
