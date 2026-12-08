@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">dispenso<span id="projectnumber">&#160;1.6.2</span>
+   <div id="projectname">dispenso<span id="projectnumber">&#160;1.7.0</span>
    </div>
    <div id="projectbrief">A library for task parallelism</div>
   </td>
@@ -169,10 +169,10 @@ template&lt;size_t kBlockSize&gt; </div>
   </table>
   </dd>
 </dl>
-<dl class="section return"><dt>Returns</dt><dd>The pointer to the allocated block of memory. </dd></dl>
+<dl class="section return"><dt>Returns</dt><dd>The pointer to the allocated block of memory, aligned to the block size (to 4 bytes for sizes up to 4), in every configuration. An object of type T therefore fits, suitably aligned, in a block of detail::nextPow2(sizeof(T)) bytes, whatever alignof(T): sizeof(T) is a multiple of alignof(T). </dd></dl>
 <dl class="section note"><dt>Note</dt><dd>: The returned buffer must be returned to the pool via deallocSmallBuffer templatized on the same block size. If kBlockSize &gt; kMaxSmallBufferSize, this function falls back on alignedMalloc. If DISPENSO_NO_SMALL_BUFFER_ALLOCATOR is defined, we will always fall back on alignedMalloc/alignedFree. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00145">145</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00148">148</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -200,7 +200,7 @@ template&lt;size_t kBlockSize&gt; </div>
   </dd>
 </dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00178">178</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00181">181</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
@@ -243,7 +243,7 @@ template&lt;size_t kBlockSize&gt; </div>
 </dl>
 <dl class="section note"><dt>Note</dt><dd>: If kBlockSize &gt; kMaxSmallBufferSize, this function falls back on alignedFree. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00162">162</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="small__buffer__allocator_8h_source.html#l00165">165</a> of file <a class="el" href="small__buffer__allocator_8h_source.html">small_buffer_allocator.h</a>.</p>
 
 </div>
 </div>
