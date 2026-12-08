@@ -14,8 +14,6 @@
 namespace dispenso {
 namespace detail {
 
-enum FunctionFlags : uint32_t { kFFlagsNone = 0, kFFlagsDetached = 1 };
-
 struct TimedTaskImpl;
 // The timed tasks whose callbacks the calling thread is inside, innermost first: a callback can run
 // another task's inline (say through an immediate invoker). Each entry lives on the stack of the
@@ -42,7 +40,6 @@ struct TimedTaskImpl {
 
   alignas(kCacheLineSize) std::atomic<size_t> count{0};
   std::atomic<size_t> timesToRun;
-  std::atomic<uint32_t> flags{kFFlagsNone};
   std::atomic<uint32_t> state{0};
   double nextAbsTime;
   double period;

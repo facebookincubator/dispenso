@@ -856,6 +856,38 @@ TEST(TimedTaskTest, MoveAssignCancelsTheReplacedTask) {
   EXPECT_FALSE(oldRan.load());
 }
 
+// Detaching belongs to the task: it carries over when the handle is moved, and the moved-into
+// handle's own (undetached) task is still cancelled when replaced.
+TEST(TimedTaskTest, DetachSurvivesMoves) {
+  dispenso::ThreadPool pool(1);
+  dispenso::TimedTaskScheduler scheduler;
+  dispenso::CompletionEvent ran;
+  std::atomic<bool> replacedRan(false);
+  {
+    auto a = scheduler.schedule(
+        pool,
+        [&ran]() {
+          ran.notify();
+          return false;
+        },
+        dispenso::getTime() + 0.1);
+    a.detach();
+    dispenso::TimedTask b(std::move(a));
+    auto c = scheduler.schedule(
+        pool,
+        [&replacedRan]() {
+          replacedRan.store(true);
+          return false;
+        },
+        dispenso::getTime() + 0.1);
+    c = std::move(b);
+  }
+  // c held the detached task when it was destroyed, so that task still runs.
+  EXPECT_TRUE(ran.waitFor(5s));
+  std::this_thread::sleep_for(200ms);
+  EXPECT_FALSE(replacedRan.load());
+}
+
 // A callback may replace its own handle (cancelling itself): the assignment must not wait for the
 // callback it is called from.
 TEST(TimedTaskTest, CallbackReplacesItsOwnHandle) {

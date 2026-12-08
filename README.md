@@ -69,7 +69,7 @@ To use dispenso in your project, install it from a package manager ([below](#ins
 Binary builds of Dispenso are available through several package managers:
 
 - **Conda**: `conda install -c conda-forge dispenso`
-- **Conan**: `conan install --requires=dispenso/1.6.2`
+- **Conan**: `conan install --requires=dispenso/1.7.0`
 - **vcpkg**: `vcpkg install dispenso`
 - **Homebrew**: `brew install dispenso`
 - **MacPorts**: `sudo port install dispenso`

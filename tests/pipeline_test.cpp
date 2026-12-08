@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <numeric>
+#include <stdexcept>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -745,4 +746,97 @@ TEST(Pipeline, OverAlignedItemsWithThrowingMoves) {
       });
   EXPECT_EQ(sum.load(), int64_t{kItems} * (kItems - 1));
   EXPECT_EQ(misaligned.load(), 0);
+}
+
+namespace {
+// An item whose move may throw: the Nth move made by any item throws (none when N is 0). Counts
+// live items, so a lost or doubly destroyed item shows.
+struct ThrowingMoveItem {
+  static std::atomic<int> moves;
+  static std::atomic<int> throwAt;
+  static std::atomic<int> live;
+  explicit ThrowingMoveItem(int v) : value(v) {
+    live.fetch_add(1);
+  }
+  ThrowingMoveItem(ThrowingMoveItem&& o) noexcept(false) : value(o.value) {
+    const int n = moves.fetch_add(1) + 1;
+    if (n == throwAt.load()) {
+      throw std::runtime_error("move");
+    }
+    live.fetch_add(1);
+  }
+  ThrowingMoveItem& operator=(ThrowingMoveItem&& o) noexcept(false) {
+    value = o.value;
+    return *this;
+  }
+  ~ThrowingMoveItem() {
+    live.fetch_sub(1);
+  }
+  int value;
+};
+std::atomic<int> ThrowingMoveItem::moves(0);
+std::atomic<int> ThrowingMoveItem::throwAt(0);
+std::atomic<int> ThrowingMoveItem::live(0);
+
+// A serial middle stage that takes a little time, so items queue in its lanes.
+void runThrowingMovePipeline(dispenso::ThreadPool& pool, int items, int64_t& sum) {
+  int produced = 0;
+  std::atomic<int64_t> total(0);
+  dispenso::pipeline(
+      pool,
+      [&produced, items]() -> dispenso::OpResult<ThrowingMoveItem> {
+        if (produced == items) {
+          return {};
+        }
+        return ThrowingMoveItem(produced++);
+      },
+      dispenso::stage(
+          [](ThrowingMoveItem&& item) {
+            auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(20);
+            while (std::chrono::steady_clock::now() < end) {
+            }
+            return ThrowingMoveItem(item.value + 1);
+          },
+          1),
+      dispenso::stage(
+          [](ThrowingMoveItem&& item) { return ThrowingMoveItem(item.value * 2); },
+          dispenso::kStageNoLimit),
+      [&total](ThrowingMoveItem&& item) { total.fetch_add(item.value); });
+  sum = total.load();
+}
+} // namespace
+
+// Items whose moves may throw are queued like any other; nothing throws here.
+TEST(Pipeline, ThrowingMoveItemsQueueAndRun) {
+  dispenso::ThreadPool pool(4);
+  ThrowingMoveItem::moves.store(0);
+  ThrowingMoveItem::throwAt.store(0);
+  constexpr int kItems = 500;
+  int64_t sum = 0;
+  runThrowingMovePipeline(pool, kItems, sum);
+  // sum of 2 * (i + 1) for i in [0, kItems)
+  EXPECT_EQ(sum, int64_t{kItems} * (kItems + 1));
+  EXPECT_EQ(ThrowingMoveItem::live.load(), 0);
+}
+
+// A move that throws anywhere (returned from the generator or a stage, into or out of a lane)
+// stops the run and is rethrown from pipeline(), with every item destroyed and no hang.
+TEST(Pipeline, ThrowingMoveStopsTheRun) {
+  dispenso::ThreadPool pool(4);
+  constexpr int kItems = 200;
+  int thrown = 0;
+  for (int at = 1; at <= 400; ++at) {
+    ThrowingMoveItem::moves.store(0);
+    ThrowingMoveItem::throwAt.store(at);
+    int64_t sum = 0;
+    try {
+      runThrowingMovePipeline(pool, kItems, sum);
+      EXPECT_EQ(sum, int64_t{kItems} * (kItems + 1)) << "throw at move " << at;
+    } catch (const std::runtime_error& e) {
+      EXPECT_STREQ(e.what(), "move");
+      ++thrown;
+    }
+    EXPECT_EQ(ThrowingMoveItem::live.load(), 0) << "throw at move " << at;
+  }
+  EXPECT_GT(thrown, 0);
 }

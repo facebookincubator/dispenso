@@ -135,7 +135,10 @@ inline std::enable_if_t<(kBlockSize > kMaxSmallBufferSize), void> deallocSmallOr
  *
  * @tparam kBlockSize The size of the block to allocate.  Must be a power of two (sizes up to 4 are
  * also accepted and use 4-byte blocks); checked at compile time.
- * @return The pointer to the allocated block of memory.
+ * @return The pointer to the allocated block of memory, aligned to the block size (to 4 bytes for
+ * sizes up to 4), in every configuration. An object of type T therefore fits, suitably aligned, in
+ *a block of detail::nextPow2(sizeof(T)) bytes, whatever alignof(T): sizeof(T) is a multiple of
+ * alignof(T).
  * @note: The returned buffer must be returned to the pool via deallocSmallBuffer templatized on the
  * same block size.  If kBlockSize > kMaxSmallBufferSize, this function falls back on alignedMalloc.
  * If DISPENSO_NO_SMALL_BUFFER_ALLOCATOR is defined, we will always fall back on

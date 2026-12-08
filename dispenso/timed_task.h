@@ -43,13 +43,14 @@ class TimedTask {
  public:
   TimedTask(const TimedTask&) = delete;
   /** Move constructor. */
-  TimedTask(TimedTask&& other) : impl_(std::move(other.impl_)) {}
+  TimedTask(TimedTask&& other) : impl_(std::move(other.impl_)), detached_(other.detached_) {}
 
   TimedTask& operator=(const TimedTask&) = delete;
   TimedTask& operator=(TimedTask&& other) {
     if (this != &other) {
       release();
       impl_ = std::move(other.impl_);
+      detached_ = other.detached_;
     }
     return *this;
   }
@@ -68,7 +69,7 @@ class TimedTask {
    * schedulable and any function resources are expected to outlive any other copy of the task.
    **/
   void detach() {
-    impl_->flags.fetch_or(detail::kFFlagsDetached, std::memory_order_release);
+    detached_ = true;
   }
 
   /**
@@ -96,7 +97,7 @@ class TimedTask {
   // destroys the callback, since it may refer to things that do not outlive this handle. An
   // invocation still queued is skipped when it runs.
   void release() {
-    if (!impl_ || impl_->flags.load(std::memory_order_acquire) & detail::kFFlagsDetached) {
+    if (!impl_ || detached_) {
       return;
     }
     impl_->cancelAndRelease();
@@ -120,6 +121,9 @@ class TimedTask {
                 type == TimedTaskType::kSteady)) {}
 
   std::shared_ptr<detail::TimedTaskImpl> impl_;
+  // Set by detach(). Only this handle reads it (the handle is move-only), so it lives here rather
+  // than in the shared state.
+  bool detached_ = false;
 
   friend class TimedTaskScheduler;
 }; // namespace dispenso

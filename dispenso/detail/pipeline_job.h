@@ -55,9 +55,7 @@
 #include <dispenso/detail/adapt_topology.h>
 #include <dispenso/detail/pipeline_impl.h>
 #include <dispenso/detail/timestamp.h>
-#include <dispenso/mpmc_ring_buffer.h>
 #include <dispenso/platform.h>
-#include <dispenso/small_buffer_allocator.h>
 #include <dispenso/task_set.h>
 
 namespace dispenso {
@@ -312,131 +310,131 @@ void deleteAligned(T* p) noexcept {
   }
 }
 
-// A queued item and its tag, as a ring slot holds it. The ring needs elements that move without
-// throwing: items that do are stored inline; others are boxed (the box moves without throwing).
-template <typename In, bool kInline = std::is_nothrow_move_constructible<In>::value>
-struct LaneItem;
-
+// A queued item and its tag, as a lane slot holds it. has is false in an empty slot, and in one
+// whose item threw while moving in or out.
 template <typename In>
-struct LaneItem<In, true> {
-  // Zeroed for trivially copyable items: the slot is read only once it holds one, which GCC
-  // cannot see through the ring, and it warns about a possibly uninitialized read in the stage.
+struct LaneItem {
+  static constexpr bool kNothrowMove = std::is_nothrow_move_constructible<In>::value;
+
+  // Zeroed: the slot is read only once it holds an item, which GCC cannot see through the ring,
+  // and it warns about a possibly uninitialized read in the stage (for a std::unique_ptr item too).
+  // The buffer is raw storage until emplace(), so zeroing it is valid for any item type.
   LaneItem() noexcept {
-    zeroIfTrivial(std::integral_constant<bool, std::is_trivially_copyable<In>::value>());
-  }
-  void zeroIfTrivial(std::true_type) noexcept {
     std::memset(buf, 0, sizeof(buf));
   }
-  void zeroIfTrivial(std::false_type) noexcept {}
-  LaneItem(In&& x, int32_t t) noexcept : tag(t), has(true) {
-    new (buf) In(std::move(x));
-  }
-  LaneItem(LaneItem&& o) noexcept : tag(o.tag), has(o.has) {
-    if (has) {
-      new (buf) In(std::move(o.value()));
-    }
-  }
-  LaneItem& operator=(LaneItem&& o) noexcept {
-    if (this != &o) {
-      reset();
-      tag = o.tag;
-      has = o.has;
-      if (has) {
-        new (buf) In(std::move(o.value()));
-      }
-    }
-    return *this;
-  }
+  LaneItem(const LaneItem&) = delete;
+  LaneItem& operator=(const LaneItem&) = delete;
   ~LaneItem() {
     reset();
+  }
+  // Moves x in (this must be empty). If the move throws, this stays empty.
+  void emplace(In&& x, int32_t t) noexcept(kNothrowMove) {
+    new (buf) In(std::move(x));
+    tag = t;
+    has = true;
+  }
+  // Moves o's item here; o keeps a moved-from item for its owner to reset. If the move throws,
+  // this is left empty.
+  void moveFrom(LaneItem& o) noexcept(kNothrowMove) {
+    reset();
+    if (o.has) {
+      new (buf) In(std::move(o.value()));
+      tag = o.tag;
+      has = true;
+    }
   }
   In& value() {
     return *reinterpret_cast<In*>(buf);
   }
-  void reset() {
+  void reset() noexcept {
     if (has) {
       value().~In();
       has = false;
     }
   }
+
   alignas(In) char buf[sizeof(In)];
   int32_t tag = -1;
   bool has = false;
 };
 
-// Boxes come from dispenso's small buffer allocator (per-thread caches; plain aligned allocation
-// above its largest block), since a box is made for every queued item of such a type.
-// The small buffer allocator's block classes are powers of two, chosen by floor(log2(size)): a
-// size must be rounded up first, as every caller does, or a 24-byte object gets a 16-byte block.
-template <typename In>
-constexpr size_t kLaneBoxSize = static_cast<size_t>(nextPow2(sizeof(In)));
-// Over-aligned items come from aligned allocation instead: small buffer blocks promise no more
-// than max_align_t.
-template <typename In>
-constexpr bool kLaneBoxAligned = alignof(In) > alignof(std::max_align_t);
+// One lane: a bounded MPMC ring (Vyukov's, the algorithm of MpmcRingBuffer), whose items may have
+// moves that throw. MpmcRingBuffer requires moves that do not: a throw after a slot is claimed
+// would leave the slot unpublished and the ring stuck. Here every slot always holds a LaneItem, and
+// a move that throws leaves its slot empty and published before the exception propagates, so the
+// ring keeps working. The item is lost, but the throw stops the run, and a stopped run drops its
+// queued items anyway. Items whose moves cannot throw pay nothing for this.
+template <typename In, size_t kCapacity>
+class LaneRing {
+  static_assert((kCapacity & (kCapacity - 1)) == 0, "lane capacity must be a power of two");
 
-template <typename In>
-char* allocLaneBox(std::false_type /*aligned*/) {
-  return allocSmallBuffer<kLaneBoxSize<In>>();
-}
-template <typename In>
-char* allocLaneBox(std::true_type /*aligned*/) {
-  return static_cast<char*>(alignedMallocOrThrow(sizeof(In), alignof(In)));
-}
-template <typename In>
-void freeLaneBox(void* p, std::false_type /*aligned*/) noexcept {
-  deallocSmallBuffer<kLaneBoxSize<In>>(p);
-}
-template <typename In>
-void freeLaneBox(void* p, std::true_type /*aligned*/) noexcept {
-  alignedFree(p);
-}
-
-template <typename In>
-struct LaneBoxDeleter {
-  void operator()(In* p) const noexcept {
-    p->~In();
-    freeLaneBox<In>(p, std::integral_constant<bool, kLaneBoxAligned<In>>());
+ public:
+  LaneRing() noexcept {
+    for (size_t i = 0; i < kCapacity; ++i) {
+      slots_[i].seq.store(i, std::memory_order_relaxed);
+    }
   }
-};
-template <typename In>
-using LaneBox = std::unique_ptr<In, LaneBoxDeleter<In>>;
-template <typename In>
-LaneBox<In> makeLaneBox(In&& x) {
-  using Aligned = std::integral_constant<bool, kLaneBoxAligned<In>>;
-  char* mem = allocLaneBox<In>(Aligned());
+
+  // Moves x in; false, with x untouched, if the ring is full or another pusher took the slot.
+  bool tryPush(In&& x, int32_t tag) {
+    uint64_t tail = tail_.load(std::memory_order_relaxed);
+    Slot& slot = slots_[tail & kMask];
+    if (slot.seq.load(std::memory_order_acquire) != tail ||
+        !tail_.compare_exchange_strong(tail, tail + 1, std::memory_order_relaxed)) {
+      return false;
+    }
 #if defined(__cpp_exceptions)
-  try {
-    return LaneBox<In>(new (mem) In(std::move(x)));
-  } catch (...) {
-    freeLaneBox<In>(mem, Aligned());
-    throw;
-  }
+    try {
+      slot.item.emplace(std::move(x), tag);
+    } catch (...) {
+      slot.seq.store(tail + 1, std::memory_order_release);
+      throw;
+    }
 #else
-  return LaneBox<In>(new (mem) In(std::move(x)));
+    slot.item.emplace(std::move(x), tag);
 #endif // __cpp_exceptions
-}
-
-template <typename In>
-struct LaneItem<In, false> {
-  LaneItem() noexcept = default;
-  LaneItem(LaneBox<In>&& b, int32_t t) noexcept : box(std::move(b)), tag(t) {}
-  In& value() {
-    return *box;
+    slot.seq.store(tail + 1, std::memory_order_release);
+    return true;
   }
-  LaneBox<In> box;
-  int32_t tag = -1;
-};
 
-// Pushes x onto ring, leaving x alone if the ring is full.
-template <typename In, typename Ring>
-bool laneTryPush(Ring& ring, OpResult<In>& x, int32_t tag, std::true_type /*inline*/) {
-  return ring.try_emplace(std::move(x.value()), tag);
-}
-template <typename In, typename Ring>
-bool laneTryPush(Ring& ring, LaneBox<In>& box, int32_t tag, std::false_type /*boxed*/) {
-  return ring.try_emplace(std::move(box), tag);
-}
+  // Moves the front item into out. True if a slot was taken; out.has is false if that slot was
+  // left empty by a push that threw.
+  bool tryPop(LaneItem<In>& out) {
+    uint64_t head = head_.load(std::memory_order_relaxed);
+    if (head == tail_.load(std::memory_order_relaxed)) {
+      return false;
+    }
+    Slot& slot = slots_[head & kMask];
+    if (slot.seq.load(std::memory_order_acquire) != head + 1 ||
+        !head_.compare_exchange_strong(head, head + 1, std::memory_order_relaxed)) {
+      return false;
+    }
+#if defined(__cpp_exceptions)
+    try {
+      out.moveFrom(slot.item);
+    } catch (...) {
+      slot.item.reset();
+      slot.seq.store(head + kCapacity, std::memory_order_release);
+      throw;
+    }
+#else
+    out.moveFrom(slot.item);
+#endif // __cpp_exceptions
+    slot.item.reset();
+    slot.seq.store(head + kCapacity, std::memory_order_release);
+    return true;
+  }
+
+ private:
+  static constexpr uint64_t kMask = kCapacity - 1;
+  struct DISPENSO_CACHELINE_ALIGNED Slot {
+    LaneItem<In> item;
+    std::atomic<uint64_t> seq;
+  };
+  alignas(kCacheLineSize) std::atomic<uint64_t> head_{0};
+  alignas(kCacheLineSize) std::atomic<uint64_t> tail_{0};
+  Slot slots_[kCapacity];
+};
 
 constexpr uint32_t kUnmeasured = ~uint32_t{0};
 
@@ -456,9 +454,9 @@ constexpr uint32_t kCheapDownstreamNs = 2000;
 //   from a lane (tryPop moves it out), until it calls the stage with it (the call consumes it) or
 //   a lane takes it.
 // - tryEnqueue either takes the item and returns true, or returns false and leaves it with the
-//   caller unchanged (every lane it tried was full). An item whose move constructor may throw goes
-//   into a lane in a heap box, so lanes only move pointers; a box that finds no room is moved back
-//   into the caller's item.
+//   caller unchanged (every lane it tried was full). An item is moved only into a slot already
+//   claimed, so a full lane never touches it. If the move into or out of a lane throws, the item
+//   is lost and the exception stops the run like a stage's (see LaneRing).
 // - A permit is held by the participant that took it (tryAcquire; an unlimited stage has no
 //   permits) and is never passed to another. Its holder runs the stage, takes waiting items under
 //   the same permit, and looks once more after release(), so an item queued by a pusher that just
@@ -477,7 +475,7 @@ struct StageGate {
   // elsewhere until a permit or a slot frees (back-pressure on the generator; see push). So no
   // queue is unbounded, and a stage's backlog is capped by its lanes.
   static constexpr size_t kLaneCapacity = 128;
-  using Ring = MpmcRingBuffer<Tagged, kLaneCapacity>;
+  using Ring = LaneRing<In, kLaneCapacity>;
   // A lane's ring is made on its first item: most lanes of a pipeline never see one (a gate has a
   // lane per leaf, and carried items skip the queues).
   struct DISPENSO_INTERFERENCE_ALIGNED Lane {
@@ -549,54 +547,60 @@ struct StageGate {
   // chain has new locality from there on). Leaves x alone and returns false if every lane tried is
   // full.
   bool tryEnqueue(OpResult<In>& x, int32_t tag) {
-    return tryEnqueueImpl(
-        x, tag, std::integral_constant<bool, std::is_nothrow_move_constructible<In>::value>());
-  }
-  bool tryEnqueueImpl(OpResult<In>& x, int32_t tag, std::true_type k) {
-    return tryEnqueueOn(x, tag, k);
-  }
-  bool tryEnqueueImpl(OpResult<In>& x, int32_t tag, std::false_type k) {
-    auto box = makeLaneBox<In>(std::move(x.value()));
-    if (tryEnqueueOn(box, tag, k)) {
-      return true;
+    static constexpr int32_t kMaxTries = 8;
+    const int32_t home = laneOf(tag);
+    const auto& o = map.order[static_cast<size_t>(home)];
+    const int32_t tries = std::min<int32_t>(kMaxTries, static_cast<int32_t>(o.size()));
+    for (int32_t k = -1; k < tries; ++k) {
+      if (pushLane(k < 0 ? home : o[static_cast<size_t>(k)], x.value(), tag)) {
+        return true;
+      }
     }
-    x = OpResult<In>(std::move(*box));
     return false;
   }
   // One lane. A full lane is skipped on its count alone: a pusher waiting on full lanes (back-
   // pressure) must not write shared lines on every attempt. The node count rises after the push
   // and before the lane's count (a popper needs the lane's count first), so it is never zero over
   // an item a popper could take.
-  template <typename X, typename K>
-  bool pushLane(int32_t li, X& x, int32_t tag, K kind) {
+  bool pushLane(int32_t li, In& x, int32_t tag) {
     Lane& l = lanes[static_cast<size_t>(li)];
     if (l.queued.load(std::memory_order_relaxed) >= static_cast<ssize_t>(kLaneCapacity)) {
       return false;
     }
-    if (!laneTryPush<In>(l.get(), x, tag, kind)) {
+    Ring& ring = l.get();
+#if defined(__cpp_exceptions)
+    bool pushed;
+    try {
+      pushed = ring.tryPush(std::move(x), tag);
+    } catch (...) {
+      // The slot is published empty; count it, since its popper uncounts it.
+      noteQueued(li);
+      throw;
+    }
+#else
+    const bool pushed = ring.tryPush(std::move(x), tag);
+#endif // __cpp_exceptions
+    if (!pushed) {
       return false;
     }
+    noteQueued(li);
+    return true;
+  }
+  void noteQueued(int32_t li) {
     if (map.numNodes > 1) {
       nodes[static_cast<size_t>(map.laneNode[static_cast<size_t>(li)])].queued.fetch_add(
           1, std::memory_order_relaxed);
     }
-    l.queued.fetch_add(1, std::memory_order_release);
-    return true;
+    lanes[static_cast<size_t>(li)].queued.fetch_add(1, std::memory_order_release);
+  }
+  void noteUnqueued(int32_t li) {
+    lanes[static_cast<size_t>(li)].queued.fetch_sub(1, std::memory_order_relaxed);
+    if (map.numNodes > 1) {
+      nodes[static_cast<size_t>(map.laneNode[static_cast<size_t>(li)])].queued.fetch_sub(
+          1, std::memory_order_relaxed);
+    }
   }
 
-  template <typename X, typename K>
-  bool tryEnqueueOn(X& x, int32_t tag, K kind) {
-    static constexpr int32_t kMaxTries = 8;
-    const int32_t home = laneOf(tag);
-    const auto& o = map.order[static_cast<size_t>(home)];
-    const int32_t tries = std::min<int32_t>(kMaxTries, static_cast<int32_t>(o.size()));
-    for (int32_t k = -1; k < tries; ++k) {
-      if (pushLane(k < 0 ? home : o[static_cast<size_t>(k)], x, tag, kind)) {
-        return true;
-      }
-    }
-    return false;
-  }
   bool tryPopLane(int32_t i, Tagged& out) {
     Lane& l = lanes[static_cast<size_t>(i)];
     if (l.queued.load(std::memory_order_acquire) <= 0) {
@@ -606,15 +610,23 @@ struct StageGate {
     if (!q) {
       return false;
     }
-    if (q->try_pop(out)) {
-      l.queued.fetch_sub(1, std::memory_order_relaxed);
-      if (map.numNodes > 1) {
-        nodes[static_cast<size_t>(map.laneNode[static_cast<size_t>(i)])].queued.fetch_sub(
-            1, std::memory_order_relaxed);
-      }
-      return true;
+#if defined(__cpp_exceptions)
+    bool popped;
+    try {
+      popped = q->tryPop(out);
+    } catch (...) {
+      noteUnqueued(i);
+      throw;
     }
-    return false;
+#else
+    const bool popped = q->tryPop(out);
+#endif // __cpp_exceptions
+    if (!popped) {
+      return false;
+    }
+    noteUnqueued(i);
+    // An empty slot (its push threw): nothing to run.
+    return out.has;
   }
   // Own lane first, then others nearest first up to the steal level (everywhere for the permit
   // holder of a limited stage, which must drain every lane: nobody else can run them).

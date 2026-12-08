@@ -7,6 +7,7 @@
 
 #include <dispenso/small_buffer_allocator.h>
 
+#include <cstdint>
 #include <thread>
 #include <vector>
 
@@ -175,4 +176,36 @@ TEST(SmallBufferAllocator, ThreadedAllocDealloc) {
   for (auto& t : threads) {
     t.join();
   }
+}
+
+// Blocks are aligned to their block size (4 bytes for sizes up to 4), from the per-thread caches,
+// from fresh slabs, and above kMaxSmallBufferSize; callers such as the pipeline rely on it for
+// over-aligned types.
+template <size_t kSize>
+void checkBlockAlignment() {
+  constexpr size_t kAlign = kSize < 4 ? 4 : kSize;
+  // Enough blocks to empty the thread's cache and carve new slabs.
+  std::vector<char*> bufs;
+  for (int i = 0; i < 1000; ++i) {
+    char* b = dispenso::allocSmallBuffer<kSize>();
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(b) % kAlign, 0u) << "block size " << kSize;
+    bufs.push_back(b);
+  }
+  for (char* b : bufs) {
+    dispenso::deallocSmallBuffer<kSize>(b);
+  }
+}
+
+TEST(SmallBufferAllocator, BlocksAlignedToTheirSize) {
+  checkBlockAlignment<1>();
+  checkBlockAlignment<3>();
+  checkBlockAlignment<4>();
+  checkBlockAlignment<8>();
+  checkBlockAlignment<16>();
+  checkBlockAlignment<32>();
+  checkBlockAlignment<64>();
+  checkBlockAlignment<128>();
+  checkBlockAlignment<256>();
+  checkBlockAlignment<512>();
+  checkBlockAlignment<4096>();
 }
