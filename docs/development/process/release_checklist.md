@@ -34,18 +34,6 @@ patch version rather than repointing the old one.
    specific day, because a placeholder month reads like a real heading and
    survives review.
 
-   **`METADATA.bzl` is the seventh place, and nothing checks it.** It exists
-   only in the copy synced into Meta's monorepo, not in this repository, so
-   `release.py` cannot see it and the check was removed from it deliberately.
-   The maintainer who syncs that copy bumps it by hand and confirms both
-   strings, because the `package_url` purl carries the version too and does not
-   look like a version field:
-   ```bash
-   grep -n 1\.6\. METADATA.bzl
-   ```
-   This is the one reference with no safety net, which makes it the one most
-   likely to repeat 1.5.0.
-
    The tag is signed and annotated by default, and is *not* pushed. Review it
    with `git show vX.Y.Z` first.
 4. `git push origin vX.Y.Z`. The `Release` workflow then re-runs the same checks
