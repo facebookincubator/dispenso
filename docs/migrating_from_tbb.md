@@ -542,7 +542,7 @@ auto result = future.get();
 
 ## Further Reading
 
-- [Dispenso Documentation](https://facebookincubator.github.io/dispenso)
+- [Dispenso Documentation](https://dispenso-cpp.github.io/dispenso)
 - [Getting Started Guide](getting_started.md)
 - [Migrating from OpenMP](migrating_from_openmp.md)
-- [API Reference](https://facebookincubator.github.io/dispenso/topics.html)
+- [API Reference](https://dispenso-cpp.github.io/dispenso/topics.html)
