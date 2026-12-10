@@ -3,9 +3,9 @@
 dispenso is a small project and this document is short by design. It describes
 how decisions are actually made, not an aspirational process.
 
-> The project is mid-transfer from `facebookincubator` to a neutral
-> organisation. This document applies now and continues to apply afterwards; the
-> move changes where the repository lives, not how it is run.
+> The project moved from `facebookincubator` to the neutral `dispenso-cpp`
+> organisation in December 2026. The move changed where the repository lives,
+> not how it is run.
 
 ## Roles
 
@@ -27,10 +27,9 @@ how decisions are actually made, not an aspirational process.
 The roster records decisions made under this document rather than forming part
 of it, so updating it is not an amendment. Affiliations are self-reported.
 
-Administrative access — organisation ownership, and Meta infrastructure accounts
-while the project remains under `facebookincubator` — is custodial: no
-decision-making authority, exercised per maintainer decisions, except where
-security or account recovery leaves no time to ask.
+Administrative access — ownership of the `dispenso-cpp` organisation — is
+custodial: no decision-making authority, exercised per maintainer decisions,
+except where security or account recovery leaves no time to ask.
 
 ## Merging changes
 
@@ -46,6 +45,8 @@ objected, and the wait below has elapsed.
 | Alters unreleased stable surface | — | 24h | Yes |
 | Alters the stable surface of the latest tagged release | Yes | 72h | Yes |
 | Undisclosed security fix | Yes | none | With the release |
+| Documentation only, or trivial | — | none | — |
+| Fix for a critical bug | Yes | none | Yes |
 
 A stack of pull requests, each based on the branch of the one below, may be
 landed together by the Land stack workflow. It holds each pull request to these
@@ -61,6 +62,21 @@ An addition that could reasonably be expected to break existing documented use
 counts as an alteration. The test is reasonable expectation, not bare
 possibility; when genuinely unsure, treat it as an alteration and let review
 decide.
+
+**Documentation only** means documentation, comments or links, leaving the
+stable surface and the project's policies as they were: it may correct what the
+documentation says, not change what is promised. GOVERNANCE.md, CONTRIBUTING.md,
+the licence and the code of conduct are policy, and take the 24-hour wait.
+**Trivial** means a change that cannot alter what the library does or how it is
+built for users, such as a typo or formatting, or a revert of a change that
+broke the default branch's build or required checks. A **critical bug** makes
+released or default-branch code crash, hang, corrupt data or fail to build,
+where waiting would leave users exposed; its fix is confined to that bug and
+says why it is critical. When unsure whether a change qualifies, it does not.
+
+A change merged without a wait can still be objected to afterwards, and the
+objection is handled as for any other change; if it is not resolved, the change
+is reverted.
 
 Released promises get 72 hours because downstream builds against them. The
 notice route itself accommodates uneven review capacity, keeping the chance to
