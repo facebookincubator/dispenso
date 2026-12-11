@@ -58,7 +58,7 @@ TBB tends to be faster for:
 - Large non-uniform workloads at very high thread counts (more mature work-stealing heuristics)
 - First-class parallel reductions
 
-See the [Interactive Benchmark Dashboard](https://facebookincubator.github.io/dispenso/benchmarks/)
+See the [Interactive Benchmark Dashboard](https://dispenso-cpp.github.io/dispenso/benchmarks/)
 for detailed cross-platform comparisons, or the
 [TBB Migration Guide](migrating_from_tbb.md) for API mappings.
 
@@ -86,7 +86,7 @@ Yes:
 include(FetchContent)
 FetchContent_Declare(
   dispenso
-  GIT_REPOSITORY https://github.com/facebookincubator/dispenso.git
+  GIT_REPOSITORY https://github.com/dispenso-cpp/dispenso.git
   GIT_TAG        v1.7.0  # or main for latest
 )
 FetchContent_MakeAvailable(dispenso)

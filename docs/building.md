@@ -265,7 +265,7 @@ bin\Release\once_function_benchmark.exe  # example benchmark
 ```
 
 OpenMP comes with MSVC; TBB is easiest to get from vcpkg (see the `vcpkg` preset above).
-[`scripts/BENCHMARKING.md`](https://github.com/facebookincubator/dispenso/blob/main/scripts/BENCHMARKING.md)
+[`scripts/BENCHMARKING.md`](https://github.com/dispenso-cpp/dispenso/blob/main/scripts/BENCHMARKING.md)
 covers running the full suite and recording results on each platform, Windows included.
 
 ## Building the Documentation

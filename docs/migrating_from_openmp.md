@@ -434,6 +434,6 @@ int result = future.get();  // Get the result
 
 ## Further Reading
 
-- [Dispenso Documentation](https://facebookincubator.github.io/dispenso)
+- [Dispenso Documentation](https://dispenso-cpp.github.io/dispenso)
 - [Getting Started Guide](getting_started.md)
-- [parallel_for API Reference](https://facebookincubator.github.io/dispenso/group__parallel.html)
+- [parallel_for API Reference](https://dispenso-cpp.github.io/dispenso/group__group__parallel.html)
