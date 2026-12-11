@@ -84,6 +84,57 @@ endif()
 
 find_package(folly)
 
+# libcoro is opt-in: it may be cloned from GitHub, and its MSVC support is not
+# something we rely on, so it must not add a network dependency (or a possible
+# build failure) to an ordinary benchmark build.
+option(BENCHMARK_WITH_LIBCORO
+       "Build the libcoro comparison benchmarks (fetches libcoro if not found locally)" OFF)
+# The old negative spelling can still force libcoro off, but never turns it on.
+if(BENCHMARK_WITHOUT_LIBCORO)
+  set(BENCHMARK_WITH_LIBCORO OFF)
+endif()
+if(BENCHMARK_WITH_LIBCORO)
+  find_package(libcoro CONFIG QUIET)
+  if(NOT libcoro_FOUND)
+    if(DEFINED DISPENSO_DEPS_DIR)
+      file(GLOB _libcoro_dep_candidates "${DISPENSO_DEPS_DIR}/libcoro*")
+      list(APPEND _libcoro_search_dirs ${_libcoro_dep_candidates})
+    endif()
+    file(GLOB _libcoro_home_candidates "$ENV{HOME}/dispenso_deps/libcoro*")
+    list(APPEND _libcoro_search_dirs ${_libcoro_home_candidates})
+
+    set(_libcoro_local_dir "")
+    foreach(_dir ${_libcoro_search_dirs})
+      if(EXISTS "${_dir}/CMakeLists.txt")
+        set(_libcoro_local_dir "${_dir}")
+        break()
+      endif()
+    endforeach()
+
+    set(LIBCORO_BUILD_TESTS OFF CACHE BOOL "Disable libcoro tests" FORCE)
+    set(LIBCORO_BUILD_EXAMPLES OFF CACHE BOOL "Disable libcoro examples" FORCE)
+    set(LIBCORO_FEATURE_NETWORKING OFF CACHE BOOL "Disable libcoro networking" FORCE)
+    set(LIBCORO_FEATURE_TLS OFF CACHE BOOL "Disable libcoro TLS" FORCE)
+
+    if(_libcoro_local_dir)
+      message(STATUS "Found local libcoro at ${_libcoro_local_dir}")
+      add_subdirectory("${_libcoro_local_dir}" "${CMAKE_BINARY_DIR}/_deps/libcoro-build" EXCLUDE_FROM_ALL)
+    else()
+      message(STATUS "libcoro not found locally, fetching from GitHub...")
+      include(FetchContent)
+      FetchContent_Declare(
+        libcoro
+        GIT_REPOSITORY https://github.com/jbaldwin/libcoro.git
+        GIT_TAG        v0.17.0
+        GIT_SHALLOW    TRUE
+      )
+      FetchContent_MakeAvailable(libcoro)
+    endif()
+  else()
+    message(STATUS "Found system libcoro")
+  endif()
+endif()
+
 # Threads::Threads is -pthread where the platform needs it and nothing where libc has threads
 # (Android has no libpthread to link).
 find_package(Threads REQUIRED)
@@ -112,6 +163,16 @@ if (FOLLY_LIBRARIES AND NOT ${BENCHMARK_WITHOUT_FOLLY})
 else (FOLLY_LIBRARIES AND NOT ${BENCHMARK_WITHOUT_FOLLY})
   add_compile_definitions(BENCHMARK_WITHOUT_FOLLY)
 endif (FOLLY_LIBRARIES AND NOT ${BENCHMARK_WITHOUT_FOLLY})
+
+if (BENCHMARK_WITH_LIBCORO AND TARGET libcoro)
+  if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    # AppleClang's libc++ gates std::stop_token (used by libcoro) behind -fexperimental-library.
+    target_compile_options(libcoro PUBLIC -fexperimental-library)
+  endif()
+  set (OPTIONAL_LIBS ${OPTIONAL_LIBS} libcoro)
+else ()
+  add_compile_definitions(BENCHMARK_WITHOUT_LIBCORO)
+endif ()
 
 # Record the comparison libraries that were actually found, so published
 # benchmark results say what they were measured against. `run_benchmarks.py`

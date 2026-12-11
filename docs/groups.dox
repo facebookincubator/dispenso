@@ -94,6 +94,25 @@
  */
 
 /**
+ * @defgroup group_coroutine Coroutines
+ * @brief C++20 lazy tasks and scheduling helpers
+ *
+ * Coroutine primitives for composing asynchronous work with dispenso thread pools.
+ *
+ * ### Example: Running a Task
+ * @code
+ * #include <dispenso/coroutine.h>
+ *
+ * dispenso::Task<int> doubleAsync(int value) {
+ *   co_await dispenso::schedule_on(dispenso::globalThreadPool());
+ *   co_return value * 2;
+ * }
+ *
+ * int result = dispenso::sync_wait(doubleAsync(21));
+ * @endcode
+ */
+
+/**
  * @defgroup group_graph Graphs & Pipelines
  * @brief Task graph execution and pipeline processing
  *
