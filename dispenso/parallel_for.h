@@ -20,6 +20,8 @@
 #include <dispenso/small_buffer_allocator.h>
 #include <dispenso/task_set.h>
 #include "detail/can_invoke.h"
+#include "detail/job_scratch.h"
+#include "detail/par_for_adapt.h"
 #include "detail/par_for_stripe.h"
 #include "detail/per_thread_info.h"
 
@@ -69,7 +71,7 @@ concept ParallelForStateIndexFunc = std::invocable<F, StateRef, IntegerT>;
  * conjunction with other parallel_for calls or with other task submissions to a TaskSet, some
  * dynamic load balancing is automatically introduced, and selecting kStatic load balancing here can
  * be better.  If the workload per iteration deviates a lot from constant, and some ranges may be
- * much cheaper than others, select kAdaptive (or its alias kAuto).
+ * much cheaper than others, select kAdaptive.
  *
  * kAdaptive partitions the iteration space into P contiguous stripes (one per worker), each
  * consumed front-to-back by its owner via fetch_add on a per-stripe atomic cursor. When a worker's
@@ -77,14 +79,13 @@ concept ParallelForStateIndexFunc = std::invocable<F, StateRef, IntegerT>;
  * cache-group victims first to keep stolen data warm in the shared L3 (CCD on AMD, tile/SNC on
  * Intel). Chunk size is fixed per call (auto-derived from range size / worker count).
  *
- * kAuto is kept as a compatibility alias for kAdaptive. New code should prefer kAdaptive; kAuto
- * will be deprecated in a future release and removed in 2.0.
+ * kAuto is a deprecated alias for kAdaptive, to be removed in 2.0; use kAdaptive.
  **/
 enum class ParForChunking {
   kStatic,
   kAdaptive,
-  kAuto DISPENSO_DEPRECATED("Use ParForChunking::kAdaptive (kAuto will be removed in 2.0).") =
-      kAdaptive,
+  kAuto DISPENSO_DEPRECATED_ENUMERATOR(
+      "Use ParForChunking::kAdaptive (kAuto will be removed in 2.0).") = kAdaptive,
 };
 
 /**
@@ -101,9 +102,10 @@ struct ParForOptions {
    * Specify whether the return of the parallel_for signifies the work is complete.  If the
    * parallel_for is initiated without providing a TaskSet, the parallel_for will always wait.
    *
-   * @note If wait is true, the calling thread will always participate in computation.  If this is
-   * not desired, pass wait as false, and wait manually outside of the parallel_for on the passed
-   * TaskSet.
+   * @note If wait is true, the calling thread takes part in the computation: it runs a share of the
+   * loop (unless pool threads have already taken that share by the time it gets to it) and helps
+   * until the loop is done.  If this is not desired, pass wait as false, and wait manually outside
+   * of the parallel_for on the passed TaskSet.
    **/
   bool wait = true;
 
@@ -153,6 +155,24 @@ struct ParForOptions {
    * create new state if we require more than is already available in the container).
    **/
   bool reuseExistingState = false;
+
+  /**
+   * Whether this loop fans out across the pool when it is started inside another parallel_for on
+   * the same pool (a nested loop). By default a nested loop runs inline, on the calling thread: the
+   * outer loop has usually spread the work across the pool already, and fanning out again would
+   * only add overhead. Set this on a nested loop that should fan out instead, typically when the
+   * outer loop is narrow or uneven (a few items with large inner loops), so that running inline
+   * would leave most of the pool idle. It only affects the loop it is passed to: loops
+   * nested inside that one still run inline unless their own options set it too. Has no effect on
+   * a loop that is not nested.
+   **/
+  bool nestedFanOut = false;
+
+  /**
+   * The minimum number of items a nested loop needs to fan out when <code>nestedFanOut</code> is
+   * set; smaller nested loops still run inline.
+   **/
+  uint32_t nestedFanOutMinItems = 1024;
 };
 
 /**
@@ -285,6 +305,30 @@ makeChunkedRange(IntegerA start, IntegerB end, IntegerC chunkSize) {
 }
 
 namespace detail {
+
+// Schedules a parallel_for's worker tasks. A loop that gets here while nested in another
+// parallel_for on the same pool is fanning out (ParForOptions::nestedFanOut); every other nested
+// loop runs inline. For it, the pool-recursion load check is skipped: that check counts the
+// enclosing loops' tasks, and would run this loop's workers inline one after another. A single
+// call keeps one copy of the bulk scheduler in each parallel_for instantiation (two copies
+// measurably hurt inlining of the loop body into its caller).
+template <typename TaskSetT, typename Generator>
+void scheduleLoopTasks(TaskSetT& taskSet, size_t count, Generator&& gen) {
+  ForkJoinAccess::scheduleBulkLoop(
+      taskSet,
+      count,
+      std::forward<Generator>(gen),
+      PerPoolPerThreadInfo::isParForRecursive(&taskSet.pool())
+          ? detail::kNestedPoolRecursiveLoadFactor
+          : kDefaultPoolRecursiveLoadFactor);
+}
+
+// For a loop nested in another parallel_for on the same pool: whether it runs inline rather than
+// fanning out (see ParForOptions::nestedFanOut). Out of line, so the common, non-nested path
+// through parallel_for stays small.
+DISPENSO_NOINLINE inline bool nestedLoopRunsInline(bool fanOut, uint32_t minItems, uint64_t size) {
+  return !fanOut || size < minItems;
+}
 
 struct NoOpIter {
   using difference_type = std::ptrdiff_t;
@@ -423,7 +467,9 @@ ChunkSizingResult<IntegerT> adjustChunkSizing(
     bool wait) {
   using size_type = typename ChunkedRange<IntegerT>::size_type;
 
-  maxThreads = std::min<size_type>(maxThreads, poolThreads + 1);
+  // A loop of n items cannot keep more than n threads busy, so a loop that small runs inline
+  // (the caller's maxThreads < 2 path) without the static path's chunk arithmetic.
+  maxThreads = std::min<size_type>(std::min<size_type>(maxThreads, poolThreads + 1), range.size());
 
   if (minItemsPerChunk > 1) {
     size_type maxWorkers = range.size() / minItemsPerChunk;
@@ -489,6 +535,23 @@ void parallel_for_adaptiveWaitDispatch(
       parRange.calcChunkSize(numToLaunch, true, minItemsPerChunk, granularity, /*maxDynFactor=*/64);
   auto adaptiveChunkSize = std::get<0>(adaptiveChunkInfo);
 
+#if DISPENSO_PAR_FOR_ADAPT
+  // Fork-join job path (see par_for_adapt.h). Falls back to per-worker stripe tasks when the
+  // loop does not fit the job's 32-bit stripes or the pool's job entry is busy.
+  if (detail::parallel_for_adaptForkJoin(
+          taskSet,
+          states,
+          parRange.start,
+          parRange.end,
+          f,
+          static_cast<uint32_t>(numStripeWorkers),
+          static_cast<size_t>(adaptiveChunkSize),
+          minItemsPerChunk,
+          granularity)) {
+    return;
+  }
+#endif // DISPENSO_PAR_FOR_ADAPT
+
   detail::StripeState<IntegerT> stripeState;
   detail::initStripeState(
       stripeState,
@@ -503,7 +566,7 @@ void parallel_for_adaptiveWaitDispatch(
     detail::runStripeWorker(stripeState, myIdx, userState, f);
   };
   if (numToLaunch > 0) {
-    taskSet.scheduleBulk(numToLaunch, [stateBegin, worker](size_t idx) {
+    detail::scheduleLoopTasks(taskSet, numToLaunch, [stateBegin, worker](size_t idx) {
       auto stateIt = stateBegin;
       std::advance(stateIt, static_cast<ptrdiff_t>(idx));
       uint32_t myIdx = static_cast<uint32_t>(idx);
@@ -530,7 +593,8 @@ namespace dispenso {
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param states A container of <code>State</code> (actual type of State TBD by user).  The
  * container will be resized to hold a <code>State</code> object per executing thread.  Container
  * must provide emplace_back() and must be forward-iterable.  Examples include std::vector,
@@ -588,10 +652,15 @@ void parallel_for(
 
   const size_type N = taskSet.numPoolThreads();
 
-  // If the parallel portion is empty (entire range is a sub-granularity tail),
-  // or there's no pool / recursion, run everything inline.
+  // If the parallel portion is empty (entire range is a sub-granularity tail), or there's no
+  // pool, or this loop is nested in another on the same pool (unless its options let it fan out),
+  // run everything inline.
   if (parRange.empty() || N == 0 ||
-      detail::PerPoolPerThreadInfo::isParForRecursive(&taskSet.pool())) {
+      (detail::PerPoolPerThreadInfo::isParForRecursive(&taskSet.pool()) &&
+       detail::nestedLoopRunsInline(
+           options.nestedFanOut,
+           options.nestedFanOutMinItems,
+           static_cast<uint64_t>(parRange.size())))) {
     detail::initStates(states, defaultState, 1, options.reuseExistingState);
     f(*states.begin(), range.start, range.end);
     if (options.wait) {
@@ -656,15 +725,26 @@ void parallel_for(
     return;
   }
 
+  // A worker without a chunk to claim would only wake, find nothing and exit, and a waiting
+  // caller would wait for it to do so; launch no more workers than there are chunks.
+  const size_type numDynLaunch = std::min<size_type>(
+      numToLaunch, numChunks > size_type{options.wait} ? numChunks - options.wait : 0);
+
   if (options.wait) {
-    alignas(kCacheLineSize) std::atomic<decltype(numChunks)> index(0);
+    // Every participant writes the index on every claim, so it gets a destructive-interference
+    // span of its own: with only a cache line (64 bytes on x86), a hot neighbour in the other half
+    // of the prefetcher's 128-byte pair made claims several times slower in some builds.
+    struct DISPENSO_INTERFERENCE_ALIGNED ChunkIndex {
+      std::atomic<decltype(numChunks)> value{0};
+    } chunkIndex;
+    auto& index = chunkIndex.value;
     detail::parallel_for_dynamicImpl(
         taskSet,
         states,
         parRange.start,
         parRange.end,
         std::forward<F>(f),
-        static_cast<size_t>(numToLaunch),
+        static_cast<size_t>(numDynLaunch),
         chunkSize,
         numChunks,
         index,
@@ -677,7 +757,7 @@ void parallel_for(
         states,
         parRange,
         std::forward<F>(f),
-        static_cast<size_t>(numToLaunch),
+        static_cast<size_t>(numDynLaunch),
         chunkSize,
         numChunks,
         range.end,
@@ -688,7 +768,8 @@ void parallel_for(
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param range The range defining the loop extents as well as chunking strategy.
  * @param f The functor to execute in parallel.  Must have a signature like
  * <code>void(size_t begin, size_t end)</code>.
@@ -760,7 +841,8 @@ void parallel_for(
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param start The start of the loop extents.
  * @param end The end of the loop extents.
  * @param f The functor to execute in parallel.  Must have a signature like
@@ -853,7 +935,8 @@ void parallel_for(IntegerA start, IntegerB end, F&& f, ParForOptions options = {
 /**
  * Execute loop over the range in parallel.
  *
- * @param taskSet The task set to schedule the loop on.
+ * @param taskSet The task set to schedule the loop on: a <code>TaskSet</code> or
+ * <code>ConcurrentTaskSet</code> (other types, such as wrappers around them, are not supported).
  * @param states A container of <code>State</code> (actual type of State TBD by user).  The
  * container will be resized to hold a <code>State</code> object per executing thread.  Container
  * must provide emplace_back() and must be forward-iterable.  Examples include std::vector,

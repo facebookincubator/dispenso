@@ -72,6 +72,7 @@
 #include <utility>
 #include <vector>
 
+#include <dispenso/detail/buffer_cache.h>
 #include <dispenso/detail/math.h>
 #include <dispenso/platform.h>
 #include <dispenso/tsan_annotations.h>
@@ -789,9 +790,13 @@ class ConcurrentVector {
    * still the users responsibility to avoid racing on the element itself.
    **/
   const T& operator[](size_type index) const {
+#if DISPENSO_HAS_CACHED_PTRS
+    return *reinterpret_cast<T*>(biasedPtrs_[bucketOf(index)] + index * sizeof(T));
+#else
     auto binfo = bucketAndSubIndexForIndex(index);
     T* buf = cachedBuffer(binfo.bucket);
     return buf[binfo.bucketIndex];
+#endif
   }
 
   /**
@@ -803,9 +808,13 @@ class ConcurrentVector {
    * still the users responsibility to avoid racing on the element itself.
    **/
   T& operator[](size_type index) {
+#if DISPENSO_HAS_CACHED_PTRS
+    return *reinterpret_cast<T*>(biasedPtrs_[bucketOf(index)] + index * sizeof(T));
+#else
     auto binfo = bucketAndSubIndexForIndex(index);
     T* buf = cachedBuffer(binfo.bucket);
     return buf[binfo.bucketIndex];
+#endif
   }
 
   /**
@@ -1133,6 +1142,17 @@ class ConcurrentVector {
 #endif // _MSC_VER || __aarch64__ || _M_ARM64
   }
 
+  // The bucket holding index, without branches or selects: every index below firstBucketLen_ maps
+  // to log2(firstBucketLen_ - 1) + 1 - firstBucketShift_ = 0 (firstBucketLen_ is a power of two of
+  // at least 2), and index in [firstBucketLen_ << (b - 1), firstBucketLen_ << b) maps to b.
+  DISPENSO_INLINE size_t bucketOf(size_t index) const {
+    return detail::log2(index | (firstBucketLen_ - 1)) + 1 - firstBucketShift_;
+  }
+  // The index of bucket's first element.
+  DISPENSO_INLINE size_t bucketStart(size_t bucket) const {
+    return bucket == 0 ? 0 : firstBucketLen_ << (bucket - 1);
+  }
+
   DISPENSO_INLINE cv::BucketInfo bucketAndSubIndex(size_t index) const {
     size_t l2idx = detail::log2(index | 1);
     size_t bucket = (l2idx + 1) - firstBucketShift_;
@@ -1326,6 +1346,10 @@ class ConcurrentVector {
   // All concurrent writes to a given slot store the same value.
   // Disabled on ARM where cache-line invalidation pressure exceeds the read-path benefit.
   alignas(kCacheLineSize) mutable T* cachedPtrs_[kMaxBuffers];
+  // cachedPtrs_[b] as an address, less bucketStart(b) elements, so element i of bucket b is at
+  // biasedPtrs_[b] + i * sizeof(T) (kept as integers: the offset address may lie outside any
+  // allocation). Written with cachedPtrs_.
+  mutable uintptr_t biasedPtrs_[kMaxBuffers];
 #endif
 
   size_t firstBucketShift_;
@@ -1353,7 +1377,7 @@ class ConcurrentVector {
 
   DISPENSO_INLINE void allocateBuffer(const cv::BucketInfo& binfo) {
 #if DISPENSO_HAS_CACHED_PTRS
-    buffers_.allocAsNecessary(binfo, cachedPtrs_);
+    buffers_.allocAsNecessaryWith(binfo, [this](size_t b, T* p) { setCachedPtr(b, p); });
 #else
     buffers_.allocAsNecessary(binfo);
 #endif
@@ -1362,7 +1386,8 @@ class ConcurrentVector {
   DISPENSO_INLINE void
   allocateBufferRange(const cv::BucketInfo& binfo, ssize_t rangeLen, const cv::BucketInfo& bend) {
 #if DISPENSO_HAS_CACHED_PTRS
-    buffers_.allocAsNecessary(binfo, rangeLen, bend, cachedPtrs_);
+    buffers_.allocAsNecessaryWith(
+        binfo, rangeLen, bend, [this](size_t b, T* p) { setCachedPtr(b, p); });
 #else
     buffers_.allocAsNecessary(binfo, rangeLen, bend);
 #endif
@@ -1372,6 +1397,7 @@ class ConcurrentVector {
 #if DISPENSO_HAS_CACHED_PTRS
     for (size_t i = 0; i < kMaxBuffers; ++i) {
       cachedPtrs_[i] = nullptr;
+      biasedPtrs_[i] = 0;
     }
 #endif
   }
@@ -1379,6 +1405,7 @@ class ConcurrentVector {
   DISPENSO_INLINE void setCachedPtr(size_t bucket, T* ptr) {
 #if DISPENSO_HAS_CACHED_PTRS
     cachedPtrs_[bucket] = ptr;
+    biasedPtrs_[bucket] = reinterpret_cast<uintptr_t>(ptr) - bucketStart(bucket) * sizeof(T);
 #else
     (void)bucket;
     (void)ptr;
@@ -1388,6 +1415,7 @@ class ConcurrentVector {
   DISPENSO_INLINE void clearCachedPtr(size_t bucket) {
 #if DISPENSO_HAS_CACHED_PTRS
     cachedPtrs_[bucket] = nullptr;
+    biasedPtrs_[bucket] = 0;
 #else
     (void)bucket;
 #endif
@@ -1398,6 +1426,8 @@ class ConcurrentVector {
     for (size_t i = 0; i < kMaxBuffers; ++i) {
       cachedPtrs_[i] = other.cachedPtrs_[i];
       other.cachedPtrs_[i] = nullptr;
+      biasedPtrs_[i] = other.biasedPtrs_[i];
+      other.biasedPtrs_[i] = 0;
     }
 #else
     (void)other;
@@ -1410,6 +1440,9 @@ class ConcurrentVector {
       T* cur = cachedPtrs_[i];
       cachedPtrs_[i] = other.cachedPtrs_[i];
       other.cachedPtrs_[i] = cur;
+      uintptr_t b = biasedPtrs_[i];
+      biasedPtrs_[i] = other.biasedPtrs_[i];
+      other.biasedPtrs_[i] = b;
     }
 #else
     (void)other;

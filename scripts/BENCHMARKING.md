@@ -3,6 +3,9 @@
 This guide covers building dispenso benchmarks and generating an interactive
 performance dashboard across Linux, Mac, and Windows.
 
+The scripts used here are maintainer tooling and change between releases; see
+[README.md](README.md).
+
 ## Prerequisites
 
 None beyond a C++ toolchain, CMake, and Python 3. The dashboard generator
@@ -133,6 +136,12 @@ the command line. Since result files are published, the tree's location is
 not recorded and paths on the command line are reduced to file names. Commit
 before publishing measurements so the revision identifies what was measured.
 
+A published file may also carry `machine_info.run_notes`, a sentence or two the
+dashboard shows as a "Run Setup" card. Add it by hand whenever the published
+numbers depend on something a plain run would not reproduce: a non-default
+kernel or firmware setting, or results assembled from several runs (a suite
+rerun merged in, or a statistic over rounds), and say why.
+
 ### Run Options
 
 - `-B <regex>` — filter which benchmark executables to run
@@ -178,6 +187,78 @@ windows_x64, macos_arm64, android_arm64 -- not `docs/benchmark_results/*.json`,
 whose alphabetical order differs. Regenerating with an unchanged generator and
 unchanged results should leave `git diff docs/benchmarks/index.html` empty.
 
+## Comparing two revisions
+
+`scripts/compare_refs.py` measures a change rather than publishing a platform:
+it builds a baseline revision (default `main`) and a candidate (default
+`HEAD`) side by side, runs both in interleaved rounds (alternating which goes
+first), and writes `summary.md` and a `.zip` bundle of the raw results to bring
+back for analysis. Rerunning the same command resumes where it stopped.
+
+```bash
+python3 scripts/compare_refs.py                          # main vs HEAD, 3 rounds
+python3 scripts/compare_refs.py -B "simple_for|nested_pool" --rounds 5
+```
+
+Both revisions come from `--repo`: this checkout by default, or a path, URL or
+git bundle, so an unpushed branch can be compared on another machine:
+
+```bash
+git bundle create dispenso.bundle main my-branch          # on the dev machine
+python3 compare_refs.py --repo dispenso.bundle --candidate my-branch   # elsewhere
+```
+
+(`compare_refs.py` and `run_benchmarks.py` must sit in the same directory; take
+them from the candidate's `scripts/`.) Only dispenso's own rows run by default,
+since the competitor libraries are the same on both sides; `--all-cases` runs
+every row. The power setup is checked and recorded, never changed: the cpufreq
+governor and per-package thermal throttle counters on Linux, Low Power Mode and
+battery on macOS, the active power plan on Windows. `--summarize WORK_DIR`
+prints the table for an existing work directory.
+
+### One command per platform
+
+Three wrappers run `compare_refs.py` with every row (`--all-cases`), check the
+tools it needs and fetch Taskflow when it is missing. Each compares `main` with
+`HEAD` unless told otherwise (a bundle has no `HEAD`: name the branch with
+`--candidate`) and leaves one `.zip` to bring back; rerun with the same
+work directory to resume. folly rows are left out (`-DBENCHMARK_WITHOUT_FOLLY=ON`),
+since folly is rarely installed off Linux.
+
+| Platform | Command | Notes |
+|---|---|---|
+| macOS, Linux | `scripts/compare_main_tip.sh --repo dispenso.bundle --candidate my-branch` | TBB from `brew install tbb` / `apt install libtbb-dev` |
+| Windows | `powershell -ExecutionPolicy Bypass -File scripts\compare_main_tip.ps1 -Repo dispenso.bundle -Candidate my-branch` | Visual Studio 2022 C++ workload; TBB from vcpkg (`vcpkg install tbb:x64-windows`, `VCPKG_ROOT` set) |
+| Ubuntu cloud VM | `sudo scripts/cloud_compare.sh dispenso.bundle --candidate my-branch` | installs packages, runs as a systemd service that resumes after a reboot or a spot eviction (keep the disk: Azure's Deallocate policy); `--upload CMD` runs `CMD <zip>` when done |
+
+Pass `--baseline` (PowerShell: `-Baseline`) for another baseline and `-B REGEX`
+to run fewer benchmarks.
+
+### On Google Cloud spot VMs
+
+`scripts/gcp_compare.py` runs the same comparison unattended on a spot VM
+(Ubuntu x86-64 or Arm, Windows Server, FreeBSD) and brings the zip back through
+a Cloud Storage bucket. It takes no keys: it uses your `gcloud auth login` here,
+and the VM a service account that may write only to that bucket. Once per
+project:
+
+    scripts/gcp_compare.py setup  --project P --region us-central1 --bucket B
+    scripts/gcp_compare.py verify --project P --bucket B
+
+Then per run (`--smoke` runs every step in a few minutes, on a small VM first):
+
+    scripts/gcp_compare.py launch --project P --zone us-central1-a --bucket B \
+        --machine-type c4d-standard-384 --os ubuntu --bundle dispenso.bundle \
+        -- --candidate my-branch
+    scripts/gcp_compare.py status --project P --zone us-central1-a --bucket B --run RUN
+    scripts/gcp_compare.py finish --project P --zone us-central1-a --bucket B --run RUN
+
+The VM runs the tests, then the comparison, uploading progress as it goes, and
+powers itself off when it ends, on success or failure; `--max-hours` (default
+6) stops a hung run. A spot eviction stops it with its disk kept, and `resume`
+continues the run. A stopped VM still pays for its disk, so `finish` fetches
+the results and deletes the VM; `list` shows any dispenso VMs left.
+
 ## Which dispenso benchmarks to publish
 
 The published dashboard is read by people deciding whether to use dispenso,
@@ -213,5 +294,10 @@ or an alternative under evaluation -- ends its function name in `_reference`
 - The benchmark runner automatically collects machine info (CPU, cores, memory)
   and includes it in the JSON output
 - Platform identifiers are auto-detected from machine info when not specified
+- `run_benchmarks.py` and `compare_refs.py` build with `-falign-loops=64` (GCC
+  and Clang, when the compiler accepts it), recorded with the CMake arguments.
+  Without it, tight-loop timings move by up to 50% with code placement alone, so
+  an unrelated change can look like a speedup or a regression. Pass
+  `--no-align-loops` to build without it.
 - The dashboard embeds the result data directly; Plotly.js itself is loaded
   from a CDN, so viewing the HTML requires internet access

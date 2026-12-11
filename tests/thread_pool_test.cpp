@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <dispenso/parallel_for.h>
 #include <dispenso/task_set.h>
 #include <dispenso/thread_pool.h>
 
@@ -14,8 +15,13 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <sched.h>
+#endif // __linux__
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -739,7 +745,7 @@ TEST(ThreadPool, ResizeGrowConcurrentBulk) {
           std::this_thread::yield();
         }
         // wait() must return — the shrink path drains rings of stopped threads
-        // back to the central queue, so outstandingTaskCount_ reaches zero even
+        // back to the central queue, so the task set's tasks all finish even
         // if shrink races with scheduleBulkToRings.
         taskSet.wait();
       });
@@ -762,4 +768,564 @@ TEST(ThreadPool, ResizeGrowConcurrentBulk) {
     EXPECT_GT(scheduled.load(), 0);
     EXPECT_EQ(count.load(), scheduled.load());
   }
+}
+
+namespace {
+using dispenso::detail::ForkJoinAccess;
+
+struct ForkJoinCount {
+  std::vector<std::atomic<int>> runs;
+  std::atomic<int> outsiders{0};
+  dispenso::ThreadPool* pool = nullptr;
+  size_t numOwners = 0;
+  explicit ForkJoinCount(size_t n) : runs(n) {}
+};
+
+void countSlot(void* ctx, size_t slot) {
+  auto& c = *static_cast<ForkJoinCount*>(ctx);
+  c.runs[slot].fetch_add(1, std::memory_order_relaxed);
+  int32_t ring = dispenso::detail::PerPoolPerThreadInfo::ringIndex(c.pool);
+  if (ring >= 0 && static_cast<size_t>(ring) >= c.numOwners) {
+    c.outsiders.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+} // namespace
+
+TEST(ThreadPool, ForkJoinRunsEverySlotOnce) {
+  for (size_t poolSize : {1, 3, 16}) {
+    dispenso::ThreadPool pool(poolSize);
+    for (size_t numSlots : {2, 5, 16, 17, 64, 65, 200, 257, 512, 4097, 70000}) {
+      for (size_t numOwners : {size_t{1}, size_t{2}, poolSize + 1, numSlots}) {
+        if (numOwners > numSlots) {
+          continue;
+        }
+        for (int rep = 0; rep < (numSlots > 1000 ? 3 : 20); ++rep) {
+          ForkJoinCount c(numSlots);
+          c.pool = &pool;
+          c.numOwners = numOwners;
+          ASSERT_TRUE(
+              ForkJoinAccess::tryForkJoin(pool, numSlots, numOwners, numOwners - 1, countSlot, &c));
+          for (size_t i = 0; i < numSlots; ++i) {
+            ASSERT_EQ(c.runs[i].load(), 1) << "slot " << i << " of " << numSlots;
+          }
+          // Pool threads outside the owner set never take part.
+          EXPECT_EQ(c.outsiders.load(), 0);
+        }
+      }
+    }
+  }
+}
+
+TEST(ThreadPool, ForkJoinRejectsUnsupportedJobs) {
+  dispenso::ThreadPool pool(4);
+  ForkJoinCount c(1024);
+  c.pool = &pool;
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, 1, 1, 0, countSlot, &c));
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, size_t{1} << 24, 4, 0, countSlot, &c));
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, 8, 0, 0, countSlot, &c));
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, 8, 9, 0, countSlot, &c));
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, 8, 4, 4, countSlot, &c));
+  for (auto& r : c.runs) {
+    EXPECT_EQ(r.load(), 0);
+  }
+}
+
+// A job opened from inside another job runs in another job entry while one is free; every
+// accepted nested job runs each of its slots exactly once.
+TEST(ThreadPool, ForkJoinNestedJobsRunInOtherSlots) {
+  dispenso::ThreadPool pool(4);
+  struct Ctx {
+    dispenso::ThreadPool* pool;
+    std::atomic<int> nestedAccepted{0};
+    std::atomic<int> nestedSlotsRun{0};
+    std::atomic<int> ran{0};
+  } ctx{&pool};
+  auto run = [](void* p, size_t) {
+    auto& c = *static_cast<Ctx*>(p);
+    c.ran.fetch_add(1, std::memory_order_relaxed);
+    auto count = [](void* q, size_t) {
+      static_cast<Ctx*>(q)->nestedSlotsRun.fetch_add(1, std::memory_order_relaxed);
+    };
+    if (ForkJoinAccess::tryForkJoin(*c.pool, 3, 3, 0, count, &c)) {
+      c.nestedAccepted.fetch_add(1, std::memory_order_relaxed);
+    }
+  };
+  for (int rep = 0; rep < 50; ++rep) {
+    ctx.ran.store(0);
+    ctx.nestedAccepted.store(0);
+    ctx.nestedSlotsRun.store(0);
+    ASSERT_TRUE(ForkJoinAccess::tryForkJoin(pool, 5, 5, 4, run, &ctx));
+    EXPECT_EQ(ctx.ran.load(), 5);
+    EXPECT_GE(ctx.nestedAccepted.load(), 1);
+    EXPECT_EQ(ctx.nestedSlotsRun.load(), 3 * ctx.nestedAccepted.load());
+  }
+}
+
+namespace {
+struct CountingJob : dispenso::detail::JobDescriptor {
+  explicit CountingJob(size_t n) : JobDescriptor{&runSlot}, runs(n) {}
+  std::vector<std::atomic<int>> runs;
+  std::atomic<size_t> badCount{0};
+
+  static void runSlot(JobDescriptor& d, size_t slot, size_t numSlots) {
+    auto& j = static_cast<CountingJob&>(d);
+    if (numSlots != j.runs.size()) {
+      j.badCount.fetch_add(1, std::memory_order_relaxed);
+    }
+    j.runs[slot].fetch_add(1, std::memory_order_relaxed);
+  }
+};
+} // namespace
+
+TEST(ThreadPool, ForkJoinTypedDescriptorRunsEverySlotOnce) {
+  using dispenso::detail::JobOwnership;
+  for (size_t poolSize : {1, 3, 16}) {
+    dispenso::ThreadPool pool(poolSize);
+    for (JobOwnership ownership : {JobOwnership::kOwned, JobOwnership::kShared}) {
+      for (size_t numSlots : {2, 17, 64, 257, 4097}) {
+        size_t numOwners = std::min(numSlots, poolSize + 1);
+        for (int rep = 0; rep < 10; ++rep) {
+          CountingJob job(numSlots);
+          ASSERT_TRUE(
+              ForkJoinAccess::runJob(pool, job, numSlots, numOwners, numOwners - 1, ownership));
+          EXPECT_EQ(job.badCount.load(), 0u);
+          for (size_t i = 0; i < numSlots; ++i) {
+            ASSERT_EQ(job.runs[i].load(), 1) << "slot " << i << " of " << numSlots;
+          }
+        }
+      }
+    }
+  }
+}
+
+// With every job entry held, another job is refused (the caller dispatches another way); once a
+// slot frees, it is accepted again.
+TEST(ThreadPool, ForkJoinAllSlotsBusyIsRejected) {
+  dispenso::ThreadPool pool(8);
+  struct Hold {
+    std::atomic<int> started{0};
+    std::atomic<bool> release{false};
+  } hold;
+  auto block = [](void* p, size_t slot) {
+    auto& h = *static_cast<Hold*>(p);
+    if (slot == 0) {
+      h.started.fetch_add(1, std::memory_order_acq_rel);
+      while (!h.release.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+    }
+  };
+  // Outside threads each hold a job entry with a job whose caller slot blocks.
+  constexpr int kSlots = static_cast<int>(ForkJoinAccess::kJobEntries);
+  std::vector<std::thread> holders;
+  for (int i = 0; i < kSlots; ++i) {
+    holders.emplace_back([&]() { ForkJoinAccess::tryForkJoin(pool, 2, 1, 0, block, &hold); });
+  }
+  while (hold.started.load(std::memory_order_acquire) < kSlots) {
+    std::this_thread::yield();
+  }
+  std::atomic<int> ran{0};
+  auto count = [](void* p, size_t) {
+    static_cast<std::atomic<int>*>(p)->fetch_add(1, std::memory_order_relaxed);
+  };
+  EXPECT_FALSE(ForkJoinAccess::tryForkJoin(pool, 4, 4, 3, count, &ran));
+  EXPECT_EQ(ran.load(), 0);
+  hold.release.store(true, std::memory_order_release);
+  for (auto& t : holders) {
+    t.join();
+  }
+  EXPECT_TRUE(ForkJoinAccess::tryForkJoin(pool, 4, 4, 3, count, &ran));
+  EXPECT_EQ(ran.load(), 4);
+}
+
+#if defined(__cpp_exceptions)
+TEST(ThreadPool, ForkJoinRethrowsAfterAllSlotsRun) {
+  dispenso::ThreadPool pool(4);
+  struct Ctx {
+    std::atomic<int> ran{0};
+  } ctx;
+  auto run = [](void* p, size_t slot) {
+    static_cast<Ctx*>(p)->ran.fetch_add(1, std::memory_order_relaxed);
+    if (slot % 3 == 0) {
+      throw std::runtime_error("slot failed");
+    }
+  };
+  EXPECT_THROW(ForkJoinAccess::tryForkJoin(pool, 30, 5, 4, run, &ctx), std::runtime_error);
+  EXPECT_EQ(ctx.ran.load(), 30);
+  // The pool accepts another job after a failed one.
+  ctx.ran.store(0);
+  auto ok = [](void* p, size_t) { static_cast<Ctx*>(p)->ran.fetch_add(1); };
+  EXPECT_TRUE(ForkJoinAccess::tryForkJoin(pool, 30, 5, 4, ok, &ctx));
+  EXPECT_EQ(ctx.ran.load(), 30);
+}
+#endif // __cpp_exceptions
+
+// A slot that blocks (without stealing) on another pool task finishes once a free pool thread runs
+// that task. The job has two slots and the pool two threads, so whichever thread blocks in slot 0,
+// a pool thread is left to run the task. (With no free thread this would deadlock: a waiting
+// caller runs only its own job, see docs/blocking_and_deadlock.md.)
+TEST(ThreadPool, ForkJoinSlotBlockedOnPoolTaskRunsOnAFreeThread) {
+  dispenso::ThreadPool pool(2);
+  struct Ctx {
+    dispenso::ThreadPool* pool;
+    std::atomic<bool> released{false};
+    std::atomic<bool> timedOut{false};
+  };
+  for (int rep = 0; rep < 200; ++rep) {
+    Ctx ctx{&pool};
+    auto run = [](void* p, size_t slot) {
+      auto& c = *static_cast<Ctx*>(p);
+      if (slot != 0) {
+        return;
+      }
+      auto* released = &c.released;
+      c.pool->schedule(
+          [released]() { released->store(true, std::memory_order_release); },
+          dispenso::ForceQueuingTag());
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (!c.released.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() > deadline) {
+          c.timedOut.store(true);
+          return;
+        }
+      }
+    };
+    ASSERT_TRUE(ForkJoinAccess::tryForkJoin(pool, 2, 2, 1, run, &ctx));
+    // The releasing task may still be queued if the slot timed out; let it run before ctx goes.
+    while (!ctx.released.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    ASSERT_FALSE(ctx.timedOut.load()) << "blocked slot was never released, rep " << rep;
+  }
+}
+
+// Bursts of tasks scheduled from outside the pool onto mostly idle threads, waited for without
+// helping, so only the pool's threads can run them. However the threads go to sleep around the
+// bursts, a queued task must not sit until a sleeping thread's wait times out: either the producer
+// wakes someone, or a thread on its way to sleep sees the task. The test sets the backstop to 2 s,
+// so a stranded task waits at least that long, and allows 500 ms, which covers the scheduling
+// delays of a small loaded VM (CI macOS runners reached 74-116 ms against the default 100 ms).
+TEST(ThreadPool, BurstsFromOutsideNeverWaitForASleepTimeout) {
+  constexpr int kThreads = 7;
+  constexpr int kBurst = 14;
+  constexpr int kFrames = 1500;
+  const auto kWork = std::chrono::microseconds(100);
+  const auto kBound = std::chrono::milliseconds(500);
+  dispenso::ThreadPool pool(kThreads);
+  pool.setSignalingWake(true, std::chrono::seconds(2));
+  std::chrono::steady_clock::duration worst{0};
+  for (int f = 0; f < kFrames; ++f) {
+    std::atomic<int> done(0);
+    std::atomic<int64_t> latestNs(0);
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+      dispenso::ConcurrentTaskSet tasks(pool);
+      for (int i = 0; i < kBurst; ++i) {
+        tasks.schedule([&]() {
+          const auto start = std::chrono::steady_clock::now();
+          const int64_t d =
+              std::chrono::duration_cast<std::chrono::nanoseconds>(start - t0).count();
+          int64_t m = latestNs.load(std::memory_order_relaxed);
+          while (d > m && !latestNs.compare_exchange_weak(m, d, std::memory_order_relaxed)) {
+          }
+          while (std::chrono::steady_clock::now() - start < kWork) {
+          }
+          done.fetch_add(1, std::memory_order_release);
+        });
+      }
+      // Wait without running anything ourselves.
+      while (done.load(std::memory_order_acquire) < kBurst) {
+        std::this_thread::yield();
+      }
+      tasks.wait();
+    }
+    worst = std::max<std::chrono::steady_clock::duration>(
+        worst, std::chrono::nanoseconds(latestNs.load(std::memory_order_relaxed)));
+    if (worst > kBound) {
+      break;
+    }
+    // A short gap, as between frames.
+    const auto gapEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+    while (std::chrono::steady_clock::now() < gapEnd) {
+    }
+  }
+  EXPECT_LT(worst, kBound) << "a task waited "
+                           << std::chrono::duration_cast<std::chrono::microseconds>(worst).count()
+                           << " us to start";
+}
+
+#if defined(__linux__)
+// Pool threads run only on CPUs the process may use, so taskset and cgroup limits hold (the pool
+// places its threads itself on machines with several NUMA nodes). Restricts this process to half
+// of its CPUs, taken from both ends so the set spans NUMA nodes where there are several.
+TEST(ThreadPool, ThreadsStayWithinTheProcessAffinity) {
+  cpu_set_t original;
+  CPU_ZERO(&original);
+  ASSERT_EQ(sched_getaffinity(0, sizeof(original), &original), 0);
+  std::vector<int> cpus;
+  for (int c = 0; c < CPU_SETSIZE; ++c) {
+    if (CPU_ISSET(c, &original)) {
+      cpus.push_back(c);
+    }
+  }
+  if (cpus.size() < 4) {
+    GTEST_SKIP() << "needs at least 4 CPUs";
+  }
+  cpu_set_t restricted;
+  CPU_ZERO(&restricted);
+  for (size_t i = 0; i < cpus.size() / 4; ++i) {
+    CPU_SET(cpus[i], &restricted);
+    CPU_SET(cpus[cpus.size() - 1 - i], &restricted);
+  }
+  ASSERT_EQ(sched_setaffinity(0, sizeof(restricted), &restricted), 0);
+  std::atomic<int> outside(0);
+  {
+    dispenso::ThreadPool pool(cpus.size());
+    dispenso::TaskSet tasks(pool);
+    for (int i = 0; i < 20000; ++i) {
+      tasks.schedule([&outside, &restricted]() {
+        if (!CPU_ISSET(sched_getcpu(), &restricted)) {
+          outside.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+    }
+    tasks.wait();
+  }
+  sched_setaffinity(0, sizeof(original), &original);
+  EXPECT_EQ(outside.load(), 0);
+}
+#endif // __linux__
+
+#if defined(__cpp_exceptions)
+// A generator that throws in the middle of a chunk of the pool's queue (chunks of 24 on 16
+// threads): the tasks made before the throw run, none leaks, and the pool keeps working.
+TEST(ThreadPool, BulkGeneratorThrowsMidChunk) {
+  auto alive = std::make_shared<int>(0);
+  std::atomic<size_t> made(0);
+  std::atomic<size_t> ran(0);
+  {
+    dispenso::ThreadPool pool(16);
+    for (size_t throwAt = 1; throwAt < 24; ++throwAt) {
+      EXPECT_THROW(
+          pool.scheduleBulk(
+              24,
+              [&](size_t i) {
+                if (i == throwAt) {
+                  throw std::runtime_error("generator");
+                }
+                made.fetch_add(1);
+                return [&ran, alive]() { ran.fetch_add(1); };
+              }),
+          std::runtime_error);
+      std::atomic<size_t> after(0);
+      pool.scheduleBulk(50, [&](size_t) { return [&after]() { after.fetch_add(1); }; });
+      while (after.load() < 50) {
+        std::this_thread::yield();
+      }
+    }
+  }
+  EXPECT_EQ(ran.load(), made.load());
+  EXPECT_EQ(alive.use_count(), 1);
+}
+#endif // __cpp_exceptions
+
+// A bulk schedule to the central queue wakes threads that are asleep, wherever they are. With the
+// first half of a 16-thread pool busy and the second half asleep, a bulk of more tasks than the
+// direct-wake threshold used to target the busy, low-index threads and leave the sleepers asleep
+// until the wait's backstop (here 10 s) timed out.
+TEST(ThreadPool, BulkWakeReachesSleepersBehindBusyThreads) {
+  using namespace std::chrono_literals;
+  // The flags outlive the pool: its destructor waits for the tasks still reading them.
+  std::atomic<int> started(0);
+  std::atomic<int> exited(0);
+  std::atomic<bool> releaseSecond(false);
+  std::atomic<bool> releaseAll(false);
+  dispenso::ThreadPool pool(16);
+  pool.setSignalingWake(true, 10s);
+  // Occupy every thread once, then let the second half go idle and fall asleep.
+  pool.scheduleBulk(16, [&](size_t) {
+    return [&]() {
+      const int32_t ring = dispenso::detail::PerPoolPerThreadInfo::ringIndex(&pool);
+      started.fetch_add(1);
+      while (!(ring >= 8 ? releaseSecond.load() : releaseAll.load())) {
+        std::this_thread::sleep_for(1ms);
+      }
+      exited.fetch_add(1);
+    };
+  });
+  const auto warm = std::chrono::steady_clock::now() + 5s;
+  while (started.load() != 16 && std::chrono::steady_clock::now() < warm) {
+    std::this_thread::sleep_for(1ms);
+  }
+  if (started.load() != 16) {
+    releaseSecond = releaseAll = true;
+    GTEST_SKIP() << "the warm-up did not reach every thread";
+  }
+  releaseSecond = true;
+  while (exited.load() != 8) {
+    std::this_thread::sleep_for(1ms);
+  }
+  std::this_thread::sleep_for(150ms); // long enough for the idle threads to park
+  for (int batch : {5, 8}) {
+    std::atomic<int> ran(0);
+    const auto start = std::chrono::steady_clock::now();
+    pool.scheduleBulk(
+        static_cast<size_t>(batch), [&](size_t) { return [&ran]() { ran.fetch_add(1); }; });
+    while (ran.load() != batch && std::chrono::steady_clock::now() - start < 9s) {
+      std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(ran.load(), batch);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 5s) << "batch " << batch;
+    std::this_thread::sleep_for(150ms);
+  }
+  releaseAll = true;
+}
+
+namespace {
+// Holds a thread at block() until go is set.
+struct ResizeGate {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> go{false};
+  void block() {
+    entered.store(true);
+    while (!go.load()) {
+      std::this_thread::yield();
+    }
+  }
+  void waitEntered() {
+    while (!entered.load()) {
+      std::this_thread::yield();
+    }
+  }
+};
+
+// A task whose first move waits at the gate: its schedule is past the pool's size check and has not
+// queued it yet.
+struct GatedMoveTask {
+  GatedMoveTask(ResizeGate& g, std::atomic<int>& r) : gate(&g), ran(&r) {}
+  GatedMoveTask(GatedMoveTask&& o) : gate(nullptr), ran(o.ran) {
+    if (o.gate != nullptr) {
+      o.gate->block();
+    }
+  }
+  void operator()() const {
+    ran->fetch_add(1);
+  }
+  ResizeGate* gate;
+  std::atomic<int>* ran;
+};
+
+bool eventually(const std::atomic<int>& v, int want) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (v.load() != want && std::chrono::steady_clock::now() < until) {
+    std::this_thread::yield();
+  }
+  return v.load() == want;
+}
+} // namespace
+
+// A task scheduled while the pool is resized to zero threads still runs, without another resize.
+TEST(ThreadPool, ScheduleRacingResizeToZeroRuns) {
+  dispenso::ThreadPool pool(4);
+  ResizeGate gate;
+  std::atomic<int> ran(0);
+  std::thread submitter(
+      [&]() { pool.schedule(GatedMoveTask(gate, ran), dispenso::ForceQueuingTag()); });
+  gate.waitEntered();
+  pool.resize(0);
+  gate.go.store(true);
+  submitter.join();
+  EXPECT_TRUE(eventually(ran, 1));
+}
+
+// Tasks bulk-scheduled while the pool shrinks all run, and the set's wait finds them.
+TEST(ThreadPool, BulkScheduleRacingShrinkRuns) {
+  dispenso::ThreadPool pool(4);
+  ResizeGate gate;
+  std::atomic<int> ran(0);
+  dispenso::TaskSet tasks(pool);
+  std::thread submitter([&]() {
+    tasks.scheduleBulk(4, [&](size_t i) {
+      if (i == 3) {
+        gate.block();
+      }
+      return [&ran]() { ran.fetch_add(1); };
+    });
+  });
+  gate.waitEntered();
+  pool.resize(1);
+  gate.go.store(true);
+  submitter.join();
+  tasks.wait();
+  EXPECT_EQ(ran.load(), 4);
+}
+
+// Bulk schedules racing resizes between 4 threads and 1 all run.
+TEST(ThreadPool, BulkSchedulesRacingResizesAllRun) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<bool> stop(false);
+  std::atomic<int64_t> ran(0);
+  int64_t scheduled = 0;
+  std::thread submitter([&]() {
+    dispenso::TaskSet tasks(pool);
+    while (!stop.load()) {
+      tasks.scheduleBulk(4, [&ran](size_t) { return [&ran]() { ran.fetch_add(1); }; });
+      scheduled += 4;
+    }
+    tasks.wait();
+  });
+  for (int i = 0; i < 200; ++i) {
+    pool.resize(i % 2 ? 4 : 1);
+  }
+  stop.store(true);
+  submitter.join();
+  EXPECT_EQ(ran.load(), scheduled);
+}
+
+// Fork-join loops keep running while the pool is resized under them: a job that opened with more
+// owners than the pool now has threads, or fewer, still runs every index exactly once (owners
+// that are gone have their slots taken over; new threads past the job's owners stay out of it).
+TEST(ThreadPool, ForkJoinLoopsAcrossResizes) {
+  constexpr size_t kN = 4096;
+  constexpr int kCallers = 3;
+  dispenso::ThreadPool pool(8);
+  std::atomic<bool> stop(false);
+  std::atomic<int> wrong(0);
+  std::atomic<int> loops(0);
+  std::vector<std::thread> callers;
+  for (int c = 0; c < kCallers; ++c) {
+    callers.emplace_back([&, c]() {
+      std::vector<std::atomic<int>> runs(kN);
+      dispenso::ParForOptions options;
+      options.defaultChunking =
+          c % 2 == 0 ? dispenso::ParForChunking::kStatic : dispenso::ParForChunking::kAdaptive;
+      while (!stop.load(std::memory_order_acquire)) {
+        for (auto& r : runs) {
+          r.store(0, std::memory_order_relaxed);
+        }
+        dispenso::TaskSet tasks(pool);
+        dispenso::parallel_for(
+            tasks, size_t{0}, kN, [&runs](size_t i) { runs[i].fetch_add(1); }, options);
+        for (auto& r : runs) {
+          if (r.load(std::memory_order_relaxed) != 1) {
+            wrong.fetch_add(1);
+            break;
+          }
+        }
+        loops.fetch_add(1);
+      }
+    });
+  }
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  size_t sizes[] = {2, 16, 1, 12, 4, 32, 8};
+  for (size_t i = 0; std::chrono::steady_clock::now() < until; ++i) {
+    pool.resize(static_cast<dispenso::ssize_t>(sizes[i % (sizeof(sizes) / sizeof(sizes[0]))]));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  stop.store(true, std::memory_order_release);
+  for (auto& t : callers) {
+    t.join();
+  }
+  EXPECT_EQ(wrong.load(), 0);
+  EXPECT_GT(loops.load(), kCallers);
 }

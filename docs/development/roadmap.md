@@ -26,15 +26,14 @@ mean something; a long one is a backlog again.
 
 | # | Item | Area | Why now |
 |---|------|------|---------|
-| 1 | Task chains on a mostly idle pool | [Core scheduling](roadmap/core_scheduling.md) | dispenso's weakest published comparison: behind TBB on every platform from 4-8 threads up, by 40-280x at high thread counts |
-| 2 | Responsiveness versus idle CPU as a pool setting | [Core scheduling](roadmap/core_scheduling.md) | On Linux dispenso idles 25-67x cheaper than TBB; let users with battery or thermal limits keep that, and others trade some of it for latency |
-| 3 | Scheduling many tiny tasks from one thread | [Core scheduling](roadmap/core_scheduling.md) | simple_pool: `scheduleBulk` slows by over 100x from 32 threads up |
-| 4 | Graph execution for compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | Never optimized for; 2.5x behind Taskflow on Windows |
-| 5 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` trails folly on time to first result everywhere |
-| 6 | `ConcurrentVector` serial `push_back` | [Containers](roadmap/containers.md) | Several times slower than `std::vector` and `std::deque`, and 1.2x behind TBB on Linux |
-| 7 | Fork-join with heavy per-task work, and `parallel_invoke` parity | [Core scheduling](roadmap/core_scheduling.md) | `parallel_invoke` should be the fastest way to build a tree |
-| 8 | `for_each_n` on small inputs | [Parallel algorithms](roadmap/parallel_algorithms.md) | Gets slower as threads are added at 1K elements |
-| 9 | `parallel_for` locality on small inputs | [Core scheduling](roadmap/core_scheduling.md) | locality 100K: slower from 4 threads up while OpenMP keeps scaling |
+| 1 | Job regions on short frames; `ConcurrentTaskSet` follow-ups | [Core scheduling](roadmap/core_scheduling.md), [proposal](proposals/work_stealing_jobs.md) | Regions now leave and rejoin (unbalanced scene graph 2.3x faster) but `mixed_workload`'s parts on the region still trail the task path (trees about 15%, 2x the CPU); the leave policy cannot yet tell a busy frame from a long heavy build (heavy-work tree 5% slower). The task-set job is about 2x behind TBB on the large light tree |
+| 3 | Compositing-style graphs | [Core scheduling](roadmap/core_scheduling.md) | 2.5x behind Taskflow on Windows; on the 112-thread Xeon `JobRegionExecutor` is ahead of Taskflow in steady state (300 vs 368 us) but its end waits for every participant, which costs 3-6 ms in about one region in five early in a process |
+| 4 | `parallel_for` nested in tasks (cascaded) | [Parallel algorithms](roadmap/parallel_algorithms.md) | Ahead of TBB's `task_group` at 112 threads now; at 32 threads 4-5% behind, and 32% behind in the `task_group` shape (tasks each running a blocking loop) |
+| 5 | Speculative `Future` latency | [Core scheduling](roadmap/core_scheduling.md) | `when_any` used to wait for its first input; fixed (about 50 us against 130-147 us; one serial candidate takes 121 us). Re-measure against folly, which needs folly built here |
+| 6 | Idle CPU after the wake fix | [Core scheduling](roadmap/core_scheduling.md) | Woken helpers now stay to take work, so task chains use more CPU (the wake chain cut burst CPU back by 30-50%); measure against TBB before deciding whether anything is needed |
+
+Numbers in this queue come from a two-socket 112-thread Xeon unless they say otherwise; re-measure on the
+published platforms before treating an item as done.
 
 ## In Progress
 
@@ -55,7 +54,17 @@ not dangle once done.
 | `util.h` public utilities | 1.5.0 | Exposes internal utilities |
 | OpenMP migration guide | 1.4.x | docs/migrating_from_openmp.md |
 | TBB migration guide | 1.4.x | docs/migrating_from_tbb.md |
+| Waiting `parallel_invoke` on the job region | next | `parallel_invoke(f...)`: light tree 2.5 ms against TBB's 3.7 ms and the task-set form's 24 ms on the 112-thread Xeon; 4-ary and 8-ary trees at TBB; short bursts wait on "Job regions for short bursts" |
+| Graphs on the job region | next | `JobRegionExecutor`: `execute_big_tree` 0.64 ms against 44 ms with the task-set executor; graphs whose nodes run loops wait on "Job regions for short bursts" |
+| Region participants help other fork-join jobs; 8 job entries | next | Loops started from tasks, graph nodes and region tasks get fork-join job entries and participants: `nested_for_benchmark`'s fan-out cases 1.5-2x faster at 112 threads (`narrow_nested/8` 1.03 to 0.49 ms; TBB 0.43 ms), the unbalanced scene graph on `JobRegionExecutor` 82 to 62 ms |
+| Job region participants leave and rejoin | next | Idle participants return to the pool after a learned wait and come back through rejoin tokens: unbalanced scene graph on `JobRegionExecutor` 62 to 27 ms, scene graph 15% and compositing 30% faster, tree builds level |
+| `ConcurrentTaskSet` work-stealing job | next | Recursive spawns from pool threads go to per-thread Chase-Lev deques with steal tokens and per-thread counts: light task-set trees 2-3x faster (large 18 to 6-9 ms; TBB 3.2 ms), idle-pool task chains 2.5-5x faster. See [the proposal](proposals/work_stealing_jobs.md) |
+| A central cache of job descriptor blocks | next | Job regions and kAdaptive take one block from a lock-free cache (a line of eight tagged words per kind) instead of a page per participant thread: a 113-slot region is about 90 KB instead of 450 KB; times level. `ConcurrentTaskSet` counts moved to a page of their own (task-set trees 11-20% faster) |
+| Task chains on a mostly idle pool | next | At 112 threads 4.6x faster than TBB (10K-link chain: 8.3 ms vs 38 ms); at 32 threads still 2x behind (8.9 ms vs 4.4 ms), the cost of not running a pool thread's own task next. See [the investigation](investigations/idle_pool_wake_latency.md) |
 | Fork-join scheduling and thread groups | 1.6.0 | Locality rings, steal rings, wake cascade, CpuSet topology. See [three_tier_scheduling.md](architecture/three_tier_scheduling.md), and `dispenso/detail/thread_pool_wake.h` for the wake cascade |
+| `for_each_n` and `parallel_for` locality on small inputs | Unreleased | Re-measured on a 112-thread Xeon: `for_each_n` now costs the same as `parallel_for` on small inputs, and `parallel_for` at 100K elements is fastest at 16 threads (0.055 ms, against OpenMP's 0.091 ms) and ahead of OpenMP and TBB from 16 threads up. The remaining question, fewer threads for tiny loops, is in [parallel algorithms](roadmap/parallel_algorithms.md) |
+| Pipelines on the job region | Unreleased | Pipelines now run as one job with locality-aware hand-offs instead (`detail/pipeline_job.h`): `mixed_workload`'s pipeline frame 550 us against 814 us before and TBB's 2116 us on a 112-thread Xeon. Open items in [core scheduling](roadmap/core_scheduling.md) |
+| `ConcurrentVector` `push_back` behind TBB | Unreleased | Large buckets come from a per-NUMA-node cache; ahead of TBB on serial and concurrent `push_back` and indexing on a 112-thread Xeon. See [containers](roadmap/containers.md) |
 
 ## Investigation Items
 

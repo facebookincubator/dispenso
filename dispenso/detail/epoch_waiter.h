@@ -46,7 +46,78 @@ constexpr int kWakeAllThreshold = 3;
 constexpr int kWakeAllThreshold = std::numeric_limits<int>::max();
 #endif
 
-#if defined(__linux__) || defined(__FreeBSD__)
+// Portable C++11 implementation, used where none of the above applies (and compiled everywhere,
+// so tests can run it). The epoch changes under the mutex, and a waiter checks it under
+// the mutex before it waits, so a bump cannot land between that check and the wait (the wake
+// would find nobody waiting and the waiter would sleep until the next one).
+class PortableEpochWaiter {
+ public:
+  PortableEpochWaiter() : epoch_(0) {}
+
+  void bumpAndWake() {
+    bump();
+    cv_.notify_one();
+  }
+
+  void bump() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    epoch_.fetch_add(1, std::memory_order_acq_rel);
+  }
+
+  void bumpAndWakeAll() {
+    bump();
+    cv_.notify_all();
+  }
+
+  void bumpAndWakeN(int n, int totalWaiters) {
+    bump();
+    if (n >= totalWaiters) {
+      cv_.notify_all();
+    } else {
+      for (int i = 0; i < n; ++i) {
+        cv_.notify_one();
+      }
+    }
+  }
+
+  // Allows spurious wakes, as the futex versions do.
+  uint32_t wait(uint32_t expectedEpoch) const {
+    uint32_t current = epoch_.load(std::memory_order_acquire);
+    if (current != expectedEpoch) {
+      return current;
+    }
+    std::unique_lock<std::mutex> lk(mtx_);
+    if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
+      cv_.wait(lk);
+      current = epoch_.load(std::memory_order_acquire);
+    }
+    return current;
+  }
+
+  uint32_t current() const {
+    return epoch_.load(std::memory_order_acquire);
+  }
+
+  uint32_t waitFor(uint32_t expectedEpoch, uint64_t relTimeUs) const {
+    uint32_t current = epoch_.load(std::memory_order_acquire);
+    if (current != expectedEpoch) {
+      return current;
+    }
+    std::unique_lock<std::mutex> lk(mtx_);
+    if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
+      cv_.wait_for(lk, std::chrono::microseconds(static_cast<int64_t>(relTimeUs)));
+      current = epoch_.load(std::memory_order_acquire);
+    }
+    return current;
+  }
+
+ private:
+  mutable std::mutex mtx_;
+  mutable std::condition_variable cv_;
+  std::atomic<uint32_t> epoch_;
+};
+
+#if !defined(DISPENSO_PORTABLE_NOTIFIERS) && (defined(__linux__) || defined(__FreeBSD__))
 
 class EpochWaiter {
  public:
@@ -119,7 +190,7 @@ class EpochWaiter {
   };
 };
 
-#elif defined(__APPLE__) && defined(DISPENSO_HAS_MAC_FUTEX)
+#elif !defined(DISPENSO_PORTABLE_NOTIFIERS) && defined(__APPLE__) && defined(DISPENSO_HAS_MAC_FUTEX)
 
 class EpochWaiter {
  public:
@@ -185,7 +256,13 @@ class EpochWaiter {
   mutable std::atomic<uint32_t> epoch_;
 };
 
-#elif defined(_WIN32)
+#elif !defined(DISPENSO_PORTABLE_NOTIFIERS) && defined(_WIN32)
+
+// Up to this many sleepers, a multi-thread wake issues one WakeByAddressSingle per sleeper;
+// beyond it, one WakeByAddressAll. Waking a whole group for one claimed wake (as before) costs no
+// more in the kernel, but every thread it wakes without work spins, contending with the threads
+// that have work, before it parks again.
+constexpr int kWinSingleWakeLimit = 4;
 
 class EpochWaiter {
  public:
@@ -193,11 +270,7 @@ class EpochWaiter {
 
   void bumpAndWake() {
     epoch_.fetch_add(1, std::memory_order_acq_rel);
-    // Always WakeAll on Windows. WakeByAddressSingle and WakeByAddressAll
-    // have comparable per-call kernel cost, but WakeAll keeps more threads
-    // in their spin phase (kBackoffYield iterations) where they can pick up
-    // subsequent work without another kernel wake transition.
-    WakeByAddressAll(&epoch_);
+    wakeByAddressSingleWin(&epoch_);
   }
 
   // See Linux variant for semantics — bump epoch only, no kernel call.
@@ -207,19 +280,17 @@ class EpochWaiter {
 
   void bumpAndWakeAll() {
     epoch_.fetch_add(1, std::memory_order_acq_rel);
-    WakeByAddressAll(&epoch_);
+    wakeByAddressAllWin(&epoch_);
   }
 
-  void bumpAndWakeN(int /*n*/, int totalWaiters) {
+  void bumpAndWakeN(int n, int /*totalWaiters*/) {
     epoch_.fetch_add(1, std::memory_order_acq_rel);
-    // Only use WakeByAddressSingle when there is exactly one waiter —
-    // it avoids waking threads that aren't waiting. Otherwise, WakeAll
-    // is preferred: same single kernel transition, and keeps threads
-    // spinning where they can absorb follow-up work without re-waking.
-    if (totalWaiters <= 1) {
-      WakeByAddressSingle(&epoch_);
+    if (n <= kWinSingleWakeLimit) {
+      for (int i = 0; i < n; ++i) {
+        wakeByAddressSingleWin(&epoch_);
+      }
     } else {
-      WakeByAddressAll(&epoch_);
+      wakeByAddressAllWin(&epoch_);
     }
   }
 
@@ -227,7 +298,7 @@ class EpochWaiter {
     uint32_t current;
     // Allow spurious wake
     if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
-      WaitOnAddress(&epoch_, &current, sizeof(uint32_t), kInfiniteWin);
+      waitOnAddressWin(&epoch_, &current, sizeof(uint32_t), kInfiniteWin);
     } else {
       return current;
     }
@@ -252,7 +323,7 @@ class EpochWaiter {
                                                  : static_cast<unsigned long>(msVal);
     // Allow spurious wake
     if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
-      WaitOnAddress(&epoch_, &current, sizeof(uint32_t), msWait);
+      waitOnAddressWin(&epoch_, &current, sizeof(uint32_t), msWait);
     } else {
       return current;
     }
@@ -265,73 +336,7 @@ class EpochWaiter {
 
 #else
 
-// Fallback C++11 implementation.
-class EpochWaiter {
- public:
-  EpochWaiter() : epoch_(0) {}
-
-  void bumpAndWake() {
-    epoch_.fetch_add(1, std::memory_order_acq_rel);
-    cv_.notify_one();
-  }
-
-  void bump() {
-    epoch_.fetch_add(1, std::memory_order_acq_rel);
-  }
-
-  void bumpAndWakeAll() {
-    epoch_.fetch_add(1, std::memory_order_acq_rel);
-    cv_.notify_all();
-  }
-
-  void bumpAndWakeN(int n, int totalWaiters) {
-    epoch_.fetch_add(1, std::memory_order_acq_rel);
-    if (n >= totalWaiters) {
-      cv_.notify_all();
-    } else {
-      for (int i = 0; i < n; ++i) {
-        cv_.notify_one();
-      }
-    }
-  }
-
-  uint32_t wait(uint32_t expectedEpoch) const {
-    uint32_t current;
-    // Allow spurious wake
-    if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
-      std::unique_lock<std::mutex> lk(mtx_);
-      cv_.wait(lk);
-    } else {
-      return current;
-    }
-    return epoch_.load(std::memory_order_acquire);
-  }
-
-  uint32_t current() const {
-    return epoch_.load(std::memory_order_acquire);
-  }
-
-  uint32_t waitFor(uint32_t expectedEpoch, uint64_t relTimeUs) const {
-    uint32_t current;
-    if ((current = epoch_.load(std::memory_order_acquire)) != expectedEpoch) {
-      return current;
-    }
-
-    // Allow spurious wake
-    if ((current = epoch_.load(std::memory_order_acquire)) == expectedEpoch) {
-      std::unique_lock<std::mutex> lk(mtx_);
-      cv_.wait_for(lk, std::chrono::microseconds(static_cast<int64_t>(relTimeUs)));
-    } else {
-      return current;
-    }
-    return epoch_.load(std::memory_order_acquire);
-  }
-
- private:
-  mutable std::mutex mtx_;
-  mutable std::condition_variable cv_;
-  std::atomic<uint32_t> epoch_;
-};
+using EpochWaiter = PortableEpochWaiter;
 
 #endif // platform
 

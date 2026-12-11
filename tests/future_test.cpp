@@ -7,7 +7,9 @@
 
 #include <dispenso/future.h>
 
+#include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -1103,6 +1105,138 @@ TEST(Future, WhenAnyTwoElementIteratorRangeUsesIteratorOverload) {
   EXPECT_TRUE(futures[idx].is_ready());
 }
 
+// when_any's result is ready once any input is ready, so get() must not wait for an input that is
+// still running. Input 0 is running and blocked until get() returns; input 1 finishes at once.
+template <typename MakeWinner>
+void whenAnyDoesNotWaitForRunningInput(MakeWinner makeWinner) {
+  dispenso::ThreadPool pool(4);
+  std::atomic<bool> started(false);
+  std::atomic<bool> release(false);
+  dispenso::Future<int> blocked(
+      [&]() {
+        started.store(true, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        return 0;
+      },
+      pool);
+  while (!started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  dispenso::Future<int> quick([]() { return 1; }, pool);
+  EXPECT_EQ(makeWinner(blocked, quick).get(), 1u);
+  release.store(true, std::memory_order_release);
+  blocked.wait();
+}
+
+TEST(Future, WhenAnyDoesNotWaitForRunningInputIters) {
+  whenAnyDoesNotWaitForRunningInput([](dispenso::Future<int>& a, dispenso::Future<int>& b) {
+    std::vector<dispenso::Future<int>> v{a, b};
+    return dispenso::when_any(v.begin(), v.end());
+  });
+}
+
+TEST(Future, WhenAnyDoesNotWaitForRunningInputTuple) {
+  whenAnyDoesNotWaitForRunningInput(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
+}
+
+// An input running on the waiting thread itself cannot finish while it waits: inside future a, on
+// a pool with one thread, wait for when_any(a, b) where b is queued behind a. b alone satisfies
+// the wait, so the waiting thread must get to it.
+template <typename MakeWinner>
+void whenAnyRunsQueuedInputWhileRunningOneWaits(MakeWinner makeWinner) {
+  dispenso::ThreadPool pool(1);
+  std::atomic<bool> published(false);
+  std::atomic<bool> running(false);
+  dispenso::Future<int> a;
+  a = dispenso::Future<int>(
+      [&]() {
+        while (!published.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        running.store(true, std::memory_order_release);
+        dispenso::Future<int> b([]() { return 17; }, pool);
+        return static_cast<int>(makeWinner(a, b).get());
+      },
+      pool);
+  published.store(true, std::memory_order_release);
+  // a runs on the pool's thread, not inline in get() below.
+  while (!running.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(a.get(), 1);
+}
+
+TEST(Future, WhenAnyRunsQueuedInputWhileRunningOneWaitsIters) {
+  whenAnyRunsQueuedInputWhileRunningOneWaits(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) {
+        std::vector<dispenso::Future<int>> v{a, b};
+        return dispenso::when_any(v.begin(), v.end());
+      });
+}
+
+TEST(Future, WhenAnyRunsQueuedInputWhileRunningOneWaitsTuple) {
+  whenAnyRunsQueuedInputWhileRunningOneWaits(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
+}
+
+// A plain task on a pool with one thread waits for when_any(a, b): a runs on another pool and
+// finishes only after the wait returns; b is queued behind the waiting task. b alone satisfies the
+// wait, so the waiting thread must get to it.
+template <typename MakeWinner>
+void whenAnyRunsQueuedInputFromPlainTask(MakeWinner makeWinner) {
+  dispenso::ThreadPool occupied(1);
+  dispenso::ThreadPool independent(1);
+  std::atomic<bool> aStarted(false);
+  std::atomic<bool> release(false);
+  dispenso::Future<int> a(
+      [&]() {
+        aStarted.store(true, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        return 1;
+      },
+      independent,
+      std::launch::async);
+  while (!aStarted.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> bPublished(false);
+  std::atomic<size_t> winner(SIZE_MAX);
+  dispenso::Future<int> b;
+  dispenso::TaskSet tasks(occupied);
+  tasks.schedule(
+      [&]() {
+        while (!bPublished.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        winner.store(makeWinner(a, b).get());
+        release.store(true, std::memory_order_release);
+      },
+      dispenso::ForceQueuingTag());
+  b = dispenso::Future<int>([]() { return 2; }, occupied, std::launch::async);
+  bPublished.store(true, std::memory_order_release);
+  tasks.wait();
+  EXPECT_EQ(winner.load(), 1u);
+  a.wait();
+  b.wait();
+}
+
+TEST(Future, WhenAnyRunsQueuedInputFromPlainTaskIters) {
+  whenAnyRunsQueuedInputFromPlainTask([](dispenso::Future<int>& a, dispenso::Future<int>& b) {
+    std::vector<dispenso::Future<int>> v{a, b};
+    return dispenso::when_any(v.begin(), v.end());
+  });
+}
+
+TEST(Future, WhenAnyRunsQueuedInputFromPlainTaskTuple) {
+  whenAnyRunsQueuedInputFromPlainTask(
+      [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
+}
+
 TEST(Future, WhenAllTreeBuildIters) {
   std::atomic<uint32_t> val(0);
   auto result = makeTreeIters(6, val);
@@ -1429,3 +1563,108 @@ TEST(Future, MoveThenRefCountThreadPool) {
   }
   EXPECT_EQ(sp.use_count(), 1);
 }
+
+// A set's wait stops helping once its own work is done. On a one-thread pool, future a waits for a
+// nested set whose last task queues an unrelated task b that waits for a. The dependency is
+// one-way (b needs a, a needs only its set), but a waiter that went on running queued work after
+// its set finished would run b on a's stack, and b would wait for a forever.
+template <typename SetT>
+void setWaitStopsOnceDone() {
+  dispenso::ThreadPool pool(1);
+  std::atomic<bool> published(false);
+  std::atomic<bool> running(false);
+  std::atomic<bool> bDone(false);
+  dispenso::Future<int> a;
+  a = dispenso::Future<int>(
+      [&]() {
+        while (!published.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        running.store(true, std::memory_order_release);
+        SetT nested(pool);
+        nested.schedule(
+            [&]() {
+              pool.schedule(
+                  [&]() {
+                    a.wait();
+                    bDone.store(true, std::memory_order_release);
+                  },
+                  dispenso::ForceQueuingTag());
+            },
+            dispenso::ForceQueuingTag());
+        nested.wait();
+        return 17;
+      },
+      pool);
+  published.store(true, std::memory_order_release);
+  while (!running.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(a.get(), 17);
+  // b uses a: let it finish before a goes away.
+  while (!bDone.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+TEST(Future, ConcurrentTaskSetWaitStopsOnceDone) {
+  setWaitStopsOnceDone<dispenso::ConcurrentTaskSet>();
+}
+
+TEST(Future, TaskSetWaitStopsOnceDone) {
+  setWaitStopsOnceDone<dispenso::TaskSet>();
+}
+
+#if defined(__cpp_exceptions)
+namespace {
+// A continuation whose throwAt'th move throws (0: none).
+struct MoveThrowsContinuation {
+  MoveThrowsContinuation(std::atomic<int>& m, int at) : moves(&m), throwAt(at) {}
+  MoveThrowsContinuation(MoveThrowsContinuation&& o) : moves(o.moves), throwAt(o.throwAt) {
+    if (moves->fetch_add(1) + 1 == throwAt) {
+      throw std::runtime_error("move");
+    }
+  }
+  int operator()(dispenso::Future<int>&& in) {
+    return in.get() + 1;
+  }
+  std::atomic<int>* moves;
+  int throwAt;
+};
+
+// then() whose continuation throws while it is moved into place: the exception reaches the
+// caller, and the task set's wait returns.
+template <typename SetT>
+void thenMoveThrows() {
+  dispenso::ThreadPool pool(1);
+  std::atomic<int> moves(0);
+  {
+    SetT tasks(pool);
+    auto next = dispenso::make_ready_future(1).then(MoveThrowsContinuation(moves, 0), tasks);
+    EXPECT_EQ(next.get(), 2);
+    tasks.wait();
+  }
+  const int total = moves.load();
+  for (int throwAt = 1; throwAt <= total; ++throwAt) {
+    SetT tasks(pool);
+    moves.store(0);
+    bool caught = false;
+    try {
+      auto next =
+          dispenso::make_ready_future(1).then(MoveThrowsContinuation(moves, throwAt), tasks);
+    } catch (const std::runtime_error&) {
+      caught = true;
+    }
+    EXPECT_TRUE(caught);
+    tasks.wait();
+  }
+}
+} // namespace
+
+TEST(Future, ThenMoveThrowsTaskSet) {
+  thenMoveThrows<dispenso::TaskSet>();
+}
+TEST(Future, ThenMoveThrowsConcurrentTaskSet) {
+  thenMoveThrows<dispenso::ConcurrentTaskSet>();
+}
+#endif // __cpp_exceptions

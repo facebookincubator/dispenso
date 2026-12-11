@@ -30,7 +30,7 @@ namespace dispenso {
  * however those may slow things down in the fast case.  If some/all of that functionality is
  * needed, use std::shared_mutex, or develop a new type.
  **/
-class alignas(kCacheLineSize) RWLock : public detail::RWLockImpl {
+class DISPENSO_CACHELINE_ALIGNED RWLock : public detail::RWLockImpl {
  public:
   /**
    * Locks for write access

@@ -35,7 +35,10 @@ constexpr size_t kLargeSize = 19;
 //
 // dispenso is measured with the same programming models on every tree workload, so the published
 // results compare models rather than per-workload tricks:
-//   - parallel_invoke, which is built for fork-join tree recursion;
+//   - waiting parallel_invoke(f...), which returns once its functors finish, as
+//     tbb::parallel_invoke does (BM_*dispenso_invoke*);
+//   - parallel_invoke(ConcurrentTaskSet&, f...), which schedules into a task set waited on once
+//     at the top;
 //   - TaskSet::schedule of one child plus inline recursion into the other, the more flexible
 //     model that also suits graphs and irregular recursion;
 //   - parallel_for over a serially built frontier (plain and work trees only), restructuring the
@@ -72,21 +75,51 @@ struct Node {
   }
 };
 
+// Hands out tree nodes from one array. Threads claim kAllocChunk nodes at a time from the shared
+// counter and hand them out locally: one shared fetch_add per node made every library's results
+// measure contention on that counter rather than scheduling.
+constexpr size_t kAllocChunk = 64;
+
 class Allocator {
  public:
   void reset(size_t depth) {
-    nodes_.resize(static_cast<size_t>(std::pow(2, depth)) - 1);
+    // Slack for the partly used chunks of up to 1024 threads.
+    nodes_.resize(static_cast<size_t>(std::pow(2, depth)) - 1 + 1024 * kAllocChunk);
     next_.store(0, std::memory_order_release);
+    // Unique across Allocators, not just within one: a thread's chunk is keyed by owner and epoch,
+    // and each benchmark constructs its Allocator at the same stack address, so a per-object count
+    // let a long-lived thread (the main thread, a pool's) match an earlier benchmark's owner and
+    // epoch and allocate from its stale chunk: nodes another thread also had, or past the end of a
+    // smaller tree's array (BM_folly_tree<13> runs right after BM_serial_tree<19>).
+    static std::atomic<uint64_t> lastEpoch{0};
+    epoch_.store(lastEpoch.fetch_add(1, std::memory_order_relaxed) + 1, std::memory_order_release);
   }
 
   Node* alloc() {
-    size_t cur = next_.fetch_add(1, std::memory_order_relaxed);
-    return &nodes_[cur];
+    struct Local {
+      const Allocator* owner = nullptr;
+      uint64_t epoch = 0;
+      size_t next = 0;
+      size_t end = 0;
+    };
+    static thread_local Local local;
+    const uint64_t e = epoch_.load(std::memory_order_acquire);
+    if (local.owner != this || local.epoch != e || local.next == local.end) {
+      local.owner = this;
+      local.epoch = e;
+      local.next = next_.fetch_add(kAllocChunk, std::memory_order_relaxed);
+      local.end = local.next + kAllocChunk;
+    }
+    return &nodes_[local.next++];
   }
 
  private:
   std::vector<Node> nodes_;
-  std::atomic<size_t> next_{0};
+  std::atomic<uint64_t> epoch_{0};
+  // Claimed by every thread, so kept off the lines every alloc reads (128 bytes: lines are
+  // prefetched in pairs). As the last member, alignas also pads the class to 128 bytes, so
+  // nothing after an Allocator shares the pair either.
+  alignas(128) std::atomic<size_t> next_{0};
 };
 
 const std::vector<uint32_t>& getModulos() {
@@ -246,7 +279,7 @@ folly::SemiFuture<folly::Unit> follyTree(
 
 template <size_t depth>
 void BM_folly_tree(benchmark::State& state) {
-  folly::CPUThreadPoolExecutor follyExec{std::thread::hardware_concurrency()};
+  folly::CPUThreadPoolExecutor follyExec{static_cast<size_t>(benchmarkMaxThreads())};
   Allocator alloc;
   alloc.reset(depth);
 
@@ -1226,5 +1259,232 @@ BENCHMARK(BM_4ary_tbb)->UseRealTime();
 BENCHMARK(BM_4ary_dispenso_parallel_invoke)->UseRealTime();
 BENCHMARK(BM_4ary_dispenso_manual_inline)->UseRealTime();
 BENCHMARK(BM_4ary_dispenso_bulk_reference)->UseRealTime();
+
+// ============================================================================
+// 8-ary tree: the 4-ary workload with eight children per node, to check that results on wide
+// fan-out generalize beyond four. Depth 5: 37449 nodes, each running fourAryKernel.
+// ============================================================================
+constexpr uint32_t k8AryDepth = 5;
+
+#if !defined(BENCHMARK_WITHOUT_TBB)
+uint32_t tbbEightAry(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  if (depth == 0) {
+    return v;
+  }
+  --depth;
+  uint32_t s[8] = {};
+  tbb::parallel_invoke(
+      [&] { s[0] = tbbEightAry(depth, (bitset << 3) | 0, workIters); },
+      [&] { s[1] = tbbEightAry(depth, (bitset << 3) | 1, workIters); },
+      [&] { s[2] = tbbEightAry(depth, (bitset << 3) | 2, workIters); },
+      [&] { s[3] = tbbEightAry(depth, (bitset << 3) | 3, workIters); },
+      [&] { s[4] = tbbEightAry(depth, (bitset << 3) | 4, workIters); },
+      [&] { s[5] = tbbEightAry(depth, (bitset << 3) | 5, workIters); },
+      [&] { s[6] = tbbEightAry(depth, (bitset << 3) | 6, workIters); },
+      [&] { s[7] = tbbEightAry(depth, (bitset << 3) | 7, workIters); });
+  return v + s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7];
+}
+
+void BM_8ary_tbb(benchmark::State& state) {
+  uint32_t result = 0;
+  for (auto UNUSED_VAR : state) {
+    result = tbbEightAry(k8AryDepth, 1, kHeavyWork);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_8ary_tbb)->UseRealTime();
+#endif
+
+void dispensoEightAryParInvoke(
+    dispenso::ConcurrentTaskSet& tasks,
+    uint32_t depth,
+    uint32_t bitset,
+    size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  benchmark::DoNotOptimize(v);
+  if (depth == 0) {
+    return;
+  }
+  --depth;
+  auto child = [&tasks, depth, bitset, workIters](uint32_t i) {
+    return [&tasks, depth, bitset, workIters, i]() {
+      dispensoEightAryParInvoke(tasks, depth, (bitset << 3) | i, workIters);
+    };
+  };
+  dispenso::parallel_invoke(
+      tasks, child(0), child(1), child(2), child(3), child(4), child(5), child(6), child(7));
+}
+
+void BM_8ary_dispenso_parallel_invoke(benchmark::State& state) {
+  dispenso::ConcurrentTaskSet tasks(
+      dispenso::globalThreadPool(),
+      dispenso::ParentCascadeCancel::kOff,
+      2,
+      taskCostFor(kHeavyWork));
+  for (auto UNUSED_VAR : state) {
+    dispensoEightAryParInvoke(tasks, k8AryDepth, 1, kHeavyWork);
+    tasks.wait();
+  }
+}
+BENCHMARK(BM_8ary_dispenso_parallel_invoke)->UseRealTime();
+
+// ============================================================================
+// Waiting parallel_invoke (parallel_invoke(f...)): each call returns once its functors finish,
+// the same shape as the TBB builders. Runs on the job region; nested calls are scopes.
+// ============================================================================
+Node* dispensoInvokeTree(Allocator& allocator, uint32_t depth, uint32_t bitset, uint32_t modulo) {
+  --depth;
+  Node* node = allocator.alloc();
+  node->setValue(bitset, modulo);
+  if (!depth) {
+    node->left = nullptr;
+    node->right = nullptr;
+    return node;
+  }
+  dispenso::parallel_invoke(
+      [&]() { node->left = dispensoInvokeTree(allocator, depth, (bitset << 1), modulo); },
+      [&]() { node->right = dispensoInvokeTree(allocator, depth, (bitset << 1) | 1, modulo); });
+  return node;
+}
+
+template <size_t depth>
+void BM_dispenso_invoke_tree(benchmark::State& state) {
+  Allocator alloc;
+  alloc.reset(depth);
+  getModulos();
+  uint32_t modulo = 0;
+  Node* root = nullptr;
+  size_t m = 0;
+  for (auto UNUSED_VAR : state) {
+    alloc.reset(depth);
+    modulo = getModulos()[m];
+    root = dispensoInvokeTree(alloc, depth, 1, modulo);
+    m = (m + 1 == getModulos().size()) ? 0 : m + 1;
+  }
+  checkTree(root, depth, modulo);
+}
+
+Node* dispensoInvokeTreeWork(
+    Allocator& allocator,
+    uint32_t depth,
+    uint32_t bitset,
+    uint32_t modulo,
+    size_t workIters) {
+  --depth;
+  Node* node = allocator.alloc();
+  node->setValueWithWork(bitset, modulo, workIters);
+  if (!depth) {
+    node->left = nullptr;
+    node->right = nullptr;
+    return node;
+  }
+  dispenso::parallel_invoke(
+      [&]() {
+        node->left = dispensoInvokeTreeWork(allocator, depth, (bitset << 1), modulo, workIters);
+      },
+      [&]() {
+        node->right =
+            dispensoInvokeTreeWork(allocator, depth, (bitset << 1) | 1, modulo, workIters);
+      });
+  return node;
+}
+
+template <size_t depth, size_t workIters>
+void BM_dispenso_invoke_tree_work(benchmark::State& state) {
+  Allocator alloc;
+  alloc.reset(depth);
+  getModulos();
+  uint32_t modulo = 0;
+  Node* root = nullptr;
+  size_t m = 0;
+  for (auto UNUSED_VAR : state) {
+    alloc.reset(depth);
+    modulo = getModulos()[m];
+    root = dispensoInvokeTreeWork(alloc, depth, 1, modulo, workIters);
+    benchmark::DoNotOptimize(root->workResult);
+    m = (m + 1 == getModulos().size()) ? 0 : m + 1;
+  }
+  checkTree(root, depth, modulo);
+}
+
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree, kSmallSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree, kLargeSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree_work, kMediumSize, kLightWork)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_invoke_tree_work, kMediumSize, kHeavyWork)->UseRealTime();
+
+void kdInvoke(KdPoint* begin, KdPoint* end, int depth) {
+  size_t n = static_cast<size_t>(end - begin);
+  if (n <= kKdMinChunk) {
+    return;
+  }
+  KdPoint* mid = begin + n / 2;
+  kdNodePartition(begin, mid, end, depth % 3);
+  dispenso::parallel_invoke(
+      [=] { kdInvoke(begin, mid, depth + 1); }, [=] { kdInvoke(mid + 1, end, depth + 1); });
+}
+
+void BM_kdtree_dispenso_invoke(benchmark::State& state) {
+  const auto& master = kdMaster();
+  std::vector<KdPoint> work(master.size());
+  for (auto UNUSED_VAR : state) {
+    std::copy(master.begin(), master.end(), work.begin());
+    kdInvoke(work.data(), work.data() + work.size(), 0);
+    benchmark::DoNotOptimize(work.data());
+  }
+}
+BENCHMARK(BM_kdtree_dispenso_invoke)->UseRealTime();
+
+uint32_t dispensoFourAryInvoke(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  if (depth == 0) {
+    return v;
+  }
+  --depth;
+  uint32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  dispenso::parallel_invoke(
+      [&] { s0 = dispensoFourAryInvoke(depth, (bitset << 2) | 0, workIters); },
+      [&] { s1 = dispensoFourAryInvoke(depth, (bitset << 2) | 1, workIters); },
+      [&] { s2 = dispensoFourAryInvoke(depth, (bitset << 2) | 2, workIters); },
+      [&] { s3 = dispensoFourAryInvoke(depth, (bitset << 2) | 3, workIters); });
+  return v + s0 + s1 + s2 + s3;
+}
+
+void BM_4ary_dispenso_invoke(benchmark::State& state) {
+  uint32_t result = 0;
+  for (auto UNUSED_VAR : state) {
+    result = dispensoFourAryInvoke(k4AryDepth, 1, kHeavyWork);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_4ary_dispenso_invoke)->UseRealTime();
+
+uint32_t dispensoEightAryInvoke(uint32_t depth, uint32_t bitset, size_t workIters) {
+  uint32_t v = fourAryKernel(bitset, workIters);
+  if (depth == 0) {
+    return v;
+  }
+  --depth;
+  uint32_t s[8] = {};
+  dispenso::parallel_invoke(
+      [&] { s[0] = dispensoEightAryInvoke(depth, (bitset << 3) | 0, workIters); },
+      [&] { s[1] = dispensoEightAryInvoke(depth, (bitset << 3) | 1, workIters); },
+      [&] { s[2] = dispensoEightAryInvoke(depth, (bitset << 3) | 2, workIters); },
+      [&] { s[3] = dispensoEightAryInvoke(depth, (bitset << 3) | 3, workIters); },
+      [&] { s[4] = dispensoEightAryInvoke(depth, (bitset << 3) | 4, workIters); },
+      [&] { s[5] = dispensoEightAryInvoke(depth, (bitset << 3) | 5, workIters); },
+      [&] { s[6] = dispensoEightAryInvoke(depth, (bitset << 3) | 6, workIters); },
+      [&] { s[7] = dispensoEightAryInvoke(depth, (bitset << 3) | 7, workIters); });
+  return v + s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7];
+}
+
+void BM_8ary_dispenso_invoke(benchmark::State& state) {
+  uint32_t result = 0;
+  for (auto UNUSED_VAR : state) {
+    result = dispensoEightAryInvoke(k8AryDepth, 1, kHeavyWork);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_8ary_dispenso_invoke)->UseRealTime();
 
 BENCHMARK_MAIN();

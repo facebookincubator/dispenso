@@ -143,13 +143,31 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     return status_.intrusiveStatus().load(std::memory_order_acquire) == kReady;
   }
 
+  // True until some thread has begun running the functor.
+  bool notStarted() {
+    return status_.intrusiveStatus().load(std::memory_order_acquire) == kNotStarted;
+  }
+
+  // Runs the functor on this thread if nobody has started it. Returns true if the future is now
+  // ready, false if another thread is running it.
+  bool tryRunInline() {
+    return waitCommon(true);
+  }
+
   void run() {
     (void)run(kNotStarted);
     decRefCountMaybeDestroy();
   }
 
+  // Runs the functor here if nobody has started it. If another thread is running it, spins briefly
+  // (short computes finish within a futex wake's latency) and then sleeps. It deliberately does not
+  // run other pool work meanwhile: a task run on top of this frame could wait on something that
+  // needs this frame to continue, and deadlock.
   void wait() {
     if (waitCommon(true)) {
+      return;
+    }
+    if (spinUntilReady()) {
       return;
     }
     status_.wait(kReady);
@@ -178,6 +196,9 @@ class FutureImplBase : private FutureImplResultMember<Result> {
   void decRefCountMaybeDestroy() {
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&refCount_);
     if (refCount_.fetch_sub(1, std::memory_order_release) == 1) {
+      // Every other owner's writes (each released its reference above) must be visible before the
+      // state is destroyed: the release decrements pair with this fence, as in shared_ptr.
+      std::atomic_thread_fence(std::memory_order_acquire);
       DISPENSO_TSAN_ANNOTATE_HAPPENS_AFTER(&refCount_);
       dealloc();
     }
@@ -192,7 +213,7 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     allowInline_ = allow;
   }
 
-  void setTaskSetCounter(std::atomic<ssize_t>* tsc) {
+  void setTaskSetCounter(std::atomic<TaskCount>* tsc) {
     taskSetCounter_ = tsc;
   }
 
@@ -215,12 +236,24 @@ class FutureImplBase : private FutureImplResultMember<Result> {
   bool run(int s) {
     while (s == kNotStarted) {
       if (status_.intrusiveStatus().compare_exchange_weak(s, kRunning, std::memory_order_acq_rel)) {
-        runFunc();
+        {
+          // Counts this future as running on this thread while its function runs.
+          struct Running {
+            int32_t& n;
+            explicit Running(int32_t& c) : n(c) {
+              ++n;
+            }
+            ~Running() {
+              --n;
+            }
+          } running(PerPoolPerThreadInfo::current().runningFutures);
+          runFunc();
+        }
         status_.notify(kReady);
         if (taskSetCounter_) {
           //  If we want TaskSet::wait to imply Future::is_ready(),
           //  we need to signal that *after* setting the Future status to ready.
-          taskSetCounter_->fetch_sub(1, std::memory_order_release);
+          taskSetCounter_->fetch_add(1, std::memory_order_release);
         }
         tryExecuteThenChain();
         return true;
@@ -239,7 +272,7 @@ class FutureImplBase : private FutureImplResultMember<Result> {
 
     ThenChain* scheduleDestroyAndGetNext() {
       invoke(impl, schedulable);
-      constexpr size_t kImplSize = static_cast<size_t>(nextPow2(sizeof(this)));
+      constexpr size_t kImplSize = static_cast<size_t>(nextPow2(sizeof(ThenChain)));
       auto* ret = this->next;
       deallocSmallBuffer<kImplSize>(this);
       return ret;
@@ -313,6 +346,17 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     }
   }
 
+  bool spinUntilReady() {
+    constexpr int kSpins = 1 << 12;
+    for (int i = 0; i < kSpins; ++i) {
+      if (ready()) {
+        return true;
+      }
+      cpuRelax();
+    }
+    return false;
+  }
+
   inline bool waitCommon(bool allowInline) {
     int s = status_.intrusiveStatus().load(std::memory_order_acquire);
     return s == kReady || (allowInline && run(s));
@@ -328,7 +372,7 @@ class FutureImplBase : private FutureImplResultMember<Result> {
 
   CompletionEventImpl status_{kNotStarted};
   std::atomic<uint32_t> refCount_{2};
-  std::atomic<ssize_t>* taskSetCounter_{nullptr};
+  std::atomic<TaskCount>* taskSetCounter_{nullptr};
 
   std::atomic<ThenChain*> thenChain_{nullptr};
 
@@ -403,13 +447,24 @@ class FutureImplAlloc : public FutureImplBase<Result> {
 
 template <typename Result, typename F>
 inline FutureImplBase<Result>*
-createFutureImpl(F&& f, bool allowInline, std::atomic<ssize_t>* taskSetCounter) {
+createFutureImpl(F&& f, bool allowInline, std::atomic<TaskCount>* taskSetCounter) {
   using FNoRef = typename std::remove_reference<F>::type;
   constexpr size_t kImplSize =
       static_cast<size_t>(nextPow2(sizeof(FutureImplSmall<16, FNoRef, Result>)));
   using SmallT = FutureImplSmall<kImplSize, FNoRef, Result>;
 
-  FutureImplBase<Result>* ret = new (allocSmallBuffer<kImplSize>()) SmallT(std::forward<F>(f));
+  char* mem = allocSmallBuffer<kImplSize>();
+#if defined(__cpp_exceptions)
+  FutureImplBase<Result>* ret;
+  try {
+    ret = new (mem) SmallT(std::forward<F>(f));
+  } catch (...) {
+    deallocSmallBuffer<kImplSize>(mem);
+    throw;
+  }
+#else
+  FutureImplBase<Result>* ret = new (mem) SmallT(std::forward<F>(f));
+#endif // __cpp_exceptions
 
   ret->setAllowInline(allowInline);
   ret->setTaskSetCounter(taskSetCounter);
@@ -462,6 +517,14 @@ struct TaskSetInterceptionInvoker {
   OnceFunction savedOffFn;
 };
 
+// Lets detail code (when_any) reach a Future's shared state.
+struct FutureAccess {
+  template <typename FutureT>
+  static auto* impl(const FutureT& f) {
+    return f.impl_;
+  }
+};
+
 template <typename Result>
 class FutureBase {
  protected:
@@ -489,11 +552,9 @@ class FutureBase {
     }
   }
 
-  // ThreadPool-specific overload: route through schedulePlaced (locality-
-  // aware path) by default.  Most Future workloads are non-trivial computes
-  // where the placed path's per-call overhead is amortized by the work
-  // itself, and where steal-ring distribution avoids central-queue
-  // contention when many futures are being launched concurrently.
+  // ThreadPool-specific overload: route through schedulePlaced by default.
+  // Most Future workloads are non-trivial computes, where the placed path's
+  // proactive wake costs little next to the work and gets it started sooner.
   template <typename F>
   FutureBase(F&& f, ThreadPool& pool, std::launch asyncPolicy, std::launch deferredPolicy)
       : impl_(
@@ -510,12 +571,11 @@ class FutureBase {
 
   template <typename F>
   FutureBase(F&& f, TaskSet& taskSet, std::launch asyncPolicy, std::launch deferredPolicy)
-      : impl_(
-            createFutureImpl<Result>(
-                std::forward<F>(f),
-                (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-                &taskSet.outstandingTaskCount_)) {
-    taskSet.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+      : impl_(createFutureImpl<Result>(
+            std::forward<F>(f),
+            (deferredPolicy & std::launch::deferred) == std::launch::deferred,
+            &taskSet.completionCounter())) {
+    taskSet.template notePushed<true>(1);
     if ((asyncPolicy & std::launch::async) == std::launch::async) {
       taskSet.pool().schedulePlaced(impl_->makeOnceFunction(), ForceQueuingTag());
     } else {
@@ -525,12 +585,11 @@ class FutureBase {
 
   template <typename F>
   FutureBase(F&& f, ConcurrentTaskSet& taskSet, std::launch asyncPolicy, std::launch deferredPolicy)
-      : impl_(
-            createFutureImpl<Result>(
-                std::forward<F>(f),
-                (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-                &taskSet.outstandingTaskCount_)) {
-    taskSet.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+      : impl_(createFutureImpl<Result>(
+            std::forward<F>(f),
+            (deferredPolicy & std::launch::deferred) == std::launch::deferred,
+            &taskSet.completionCounter())) {
+    taskSet.template notePushed<false>(1);
     if ((asyncPolicy & std::launch::async) == std::launch::async) {
       taskSet.pool().schedulePlaced(impl_->makeOnceFunction(), ForceQueuingTag());
     } else {
@@ -544,12 +603,11 @@ class FutureBase {
       TaskSetInterceptionInvoker<TaskSetType>& invoker,
       std::launch asyncPolicy,
       std::launch deferredPolicy)
-      : impl_(
-            createFutureImpl<Result>(
-                std::forward<F>(f),
-                (deferredPolicy & std::launch::deferred) == std::launch::deferred,
-                &invoker.taskSet.outstandingTaskCount_)) {
-    invoker.taskSet.outstandingTaskCount_.fetch_add(1, std::memory_order_acquire);
+      : impl_(createFutureImpl<Result>(
+            std::forward<F>(f),
+            (deferredPolicy & std::launch::deferred) == std::launch::deferred,
+            &invoker.taskSet.completionCounter())) {
+    invoker.taskSet.template notePushed<std::is_same<TaskSetType, TaskSet>::value>(1);
     if ((asyncPolicy & std::launch::async) == std::launch::async) {
       invoker.schedule(impl_->makeOnceFunction(), ForceQueuingTag());
     } else {

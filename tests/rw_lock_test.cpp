@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <thread>
 
@@ -154,4 +155,22 @@ TEST(RWLock, TestAlignment) {
   static_assert(
       alignof(dispenso::UnalignedRWLock) < dispenso::kCacheLineSize,
       "UnalignedRWLock is overaligned");
+}
+
+// A writer may destroy the lock as soon as it has it, while the last reader's unlock_shared may
+// still be running: that call must not touch the lock afterwards (sanitizers report it if it does).
+TEST(RWLock, DestroyedRightAfterWriterAcquires) {
+  for (int i = 0; i < 2000; ++i) {
+    // Over-aligned: plain new does not honour that before C++17.
+    void* mem =
+        dispenso::detail::alignedMalloc(sizeof(dispenso::RWLock), alignof(dispenso::RWLock));
+    auto* lock = new (mem) dispenso::RWLock();
+    lock->lock_shared();
+    std::thread reader([lock]() { lock->unlock_shared(); });
+    lock->lock();
+    lock->unlock();
+    lock->~RWLock();
+    dispenso::detail::alignedFree(mem);
+    reader.join();
+  }
 }

@@ -54,6 +54,10 @@ jobs:
             cc: clang
             cxx: clang++
             cmake_args: -DCMAKE_CXX_STANDARD=20
+          # Linux - the portable (mutex-based) notifiers, which no other platform here uses
+          - name: Linux GCC portable notifiers
+            os: ubuntu-latest
+            cmake_args: -DCMAKE_CXX_STANDARD=17 -DDISPENSO_PORTABLE_NOTIFIERS=ON
           # macOS - C++20 with static library
           - name: macOS C++20 static
             os: macos-latest
@@ -186,6 +190,29 @@ jobs:
           mkdir build && cd build
           cmake .. -DDISPENSO_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_STANDARD=14
+      - name: Build
+        working-directory: ./build
+        run: cmake --build . --parallel 4
+      - name: Test
+        working-directory: ./build
+        run: ctest --timeout 300 --parallel 4 -LE flaky
+
+  # Intel Macs are still supported. GitHub's only Intel macOS runner is macos-15-intel, available
+  # until the macOS 15 image retires (fall 2027). Apple Clang covers the x86_64 Apple paths (the
+  # Apple Silicon topology code is arm64-only). A GCC job with a macOS 10.15 deployment target
+  # also ran here until Homebrew stopped building GCC for Intel Macs (installing it now compiles
+  # GCC from source, past the job's timeout); GCC's run-time check for pthread_cpu_number_np on
+  # targets before macOS 11 is no longer built in CI.
+  build-macos-intel:
+    name: macOS Intel Apple Clang C++17
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure
+        run: |
+          mkdir build && cd build
+          cmake .. -DDISPENSO_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17
       - name: Build
         working-directory: ./build
         run: cmake --build . --parallel 4
@@ -352,8 +379,9 @@ jobs:
     timeout-minutes: 45
     env:
       ANDROID_TESTS: >-
-        cpu_set_test small_buffer_allocator_test once_function_test thread_pool_test
-        task_set_test chunked_for_test future_test
+        cpu_set_test small_buffer_allocator_test once_function_test thread_pool_test nested_help_test
+        task_set_test chunked_for_test chunked_for_small_range_test chunked_for_granularity_test
+        chunked_for_nested_test future_test
     steps:
       - uses: actions/checkout@v5
       - name: Enable KVM
@@ -719,8 +747,8 @@ jobs:
       - name: Generate coverage report
         run: |
           lcov --capture --directory build --output-file coverage.info --ignore-errors mismatch,inconsistent,gcov,negative
-          lcov --remove coverage.info '/usr/*' '*/build/_deps/*' '*/tests/*' '*/third-party/*' '*/benchmarks/*' '*/examples/*' '*/bits/*' '*/ext/*' --output-file coverage.info --ignore-errors unused
-          lcov --list coverage.info
+          lcov --remove coverage.info '/usr/*' '*/build/_deps/*' '*/tests/*' '*/third-party/*' '*/benchmarks/*' '*/examples/*' '*/bits/*' '*/ext/*' --output-file coverage.info --ignore-errors unused,inconsistent
+          lcov --list coverage.info --ignore-errors inconsistent
       - name: Upload to Codecov
         uses: codecov/codecov-action@v5
         with:

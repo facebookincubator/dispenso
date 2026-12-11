@@ -1,6 +1,6 @@
-[![Build and test](https://github.com/facebookincubator/dispenso/actions/workflows/build.yml/badge.svg)](https://github.com/facebookincubator/dispenso/actions/workflows/build.yml)
-[![Documentation](https://img.shields.io/badge/docs-online-blue)](https://facebookincubator.github.io/dispenso)
-[![codecov](https://codecov.io/gh/facebookincubator/dispenso/branch/main/graph/badge.svg)](https://codecov.io/gh/facebookincubator/dispenso)
+[![Build and test](https://github.com/dispenso-cpp/dispenso/actions/workflows/build.yml/badge.svg)](https://github.com/dispenso-cpp/dispenso/actions/workflows/build.yml)
+[![Documentation](https://img.shields.io/badge/docs-online-blue)](https://dispenso-cpp.github.io/dispenso)
+[![codecov](https://codecov.io/gh/dispenso-cpp/dispenso/branch/main/graph/badge.svg)](https://codecov.io/gh/dispenso-cpp/dispenso)
 [![Conan Center](https://img.shields.io/conan/v/dispenso)](https://conan.io/center/recipes/dispenso)
 [![vcpkg](https://img.shields.io/vcpkg/v/dispenso)](https://vcpkg.io/en/package/dispenso)
 [![Homebrew](https://img.shields.io/homebrew/v/dispenso)](https://formulae.brew.sh/formula/dispenso)
@@ -69,7 +69,7 @@ To use dispenso in your project, install it from a package manager ([below](#ins
 Binary builds of Dispenso are available through several package managers:
 
 - **Conda**: `conda install -c conda-forge dispenso`
-- **Conan**: `conan install --requires=dispenso/1.6.2`
+- **Conan**: `conan install --requires=dispenso/1.7.0`
 - **vcpkg**: `vcpkg install dispenso`
 - **Homebrew**: `brew install dispenso`
 - **MacPorts**: `sudo port install dispenso`
@@ -119,8 +119,8 @@ list below covers the full set, including concurrent containers and allocators.
 Dispenso provides a comprehensive set of parallel programming primitives:
 
 **Core runtime:**
-* **[`ThreadPool`](https://facebookincubator.github.io/dispenso/classdispenso_1_1_thread_pool.html)** — work-stealing thread pool backing all dispenso parallelism
-* **[`TaskSet`](https://facebookincubator.github.io/dispenso/classdispenso_1_1_task_set.html) / [`ConcurrentTaskSet`](https://facebookincubator.github.io/dispenso/classdispenso_1_1_concurrent_task_set.html)** — task grouping with wait, cancellation, and recursive scheduling
+* **[`ThreadPool`](https://dispenso-cpp.github.io/dispenso/classdispenso_1_1_thread_pool.html)** — work-stealing thread pool backing all dispenso parallelism
+* **[`TaskSet`](https://dispenso-cpp.github.io/dispenso/classdispenso_1_1_task_set.html) / [`ConcurrentTaskSet`](https://dispenso-cpp.github.io/dispenso/classdispenso_1_1_concurrent_task_set.html)** — task grouping with wait, cancellation, and recursive scheduling
 
 **Parallel algorithms:**
 * **[`parallel_for`](docs/getting_started.md#your-first-parallel-loop)** — parallel loops over indices, blocking or non-blocking (cascaded), with static or adaptive (work-stealing) chunking; cascading `parallel_for` enables overlapping independent loops without oversubscription
@@ -133,10 +133,10 @@ Dispenso provides a comprehensive set of parallel programming primitives:
 **Concurrent containers and synchronization:**
 * **[`ConcurrentVector`](docs/getting_started.md#concurrentvector)** — concurrent growable vector, superset of TBB `concurrent_vector` API
 * **[`ChaseLevDeque`](docs/getting_started.md#chaselevdeque)** — lock-free SPMC work-stealing deque
-* **[`MpmcRingBuffer`](https://facebookincubator.github.io/dispenso/classdispenso_1_1_mpmc_ring_buffer.html)** — bounded multi-producer multi-consumer ring buffer
+* **[`MpmcRingBuffer`](https://dispenso-cpp.github.io/dispenso/classdispenso_1_1_mpmc_ring_buffer.html)** — bounded multi-producer multi-consumer ring buffer
 * **`SPSCRingBuffer`** — lock-free single-producer single-consumer ring buffer
 * **[`Latch`](docs/getting_started.md#latch)** — one-shot barrier for thread synchronization
-* **[`RWLock`](https://facebookincubator.github.io/dispenso/classdispenso_1_1_r_w_lock.html)** — reader-writer spin lock, outperforms `std::shared_mutex` under low write contention
+* **[`RWLock`](https://dispenso-cpp.github.io/dispenso/classdispenso_1_1_r_w_lock.html)** — reader-writer spin lock, outperforms `std::shared_mutex` under low write contention
 
 **General-purpose utilities:**
 * **[`CpuSet`](docs/getting_started.md#cpu-affinity-and-topology)** — portable CPU affinity, NUMA topology, and cache-aware thread group building
@@ -154,7 +154,7 @@ Dispenso provides a comprehensive set of parallel programming primitives:
 ## Documentation and Examples
 
 - **[Getting Started](docs/getting_started.md)** — tutorials for parallel_for, tasks, futures, graphs, pipelines, containers, and more
-- **[API Reference](https://facebookincubator.github.io/dispenso)** — full Doxygen documentation
+- **[API Reference](https://dispenso-cpp.github.io/dispenso)** — full Doxygen documentation
 - **[Examples](examples/)** — complete, compilable programs for each major feature
 - **[FAQ](docs/faq.md)** — common questions about performance, exception behavior, and when to use dispenso vs alternatives
 
@@ -211,14 +211,15 @@ Dispenso is benchmarked across Linux (x64), macOS (ARM64), Windows (x64), and An
 comparing against OpenMP, TBB, TaskFlow, folly, and `std::async` across thread pools, parallel
 loops, futures, graphs, concurrent containers, and more.
 
-**[Interactive Benchmark Dashboard](https://facebookincubator.github.io/dispenso/benchmarks/)** — explore all results
+**[Interactive Benchmark Dashboard](https://dispenso-cpp.github.io/dispenso/benchmarks/)** — explore all results
 with platform switching, dark/light theme, and detailed per-benchmark charts. Each platform's CPU,
 compiler, and comparison-library versions are listed on the dashboard.
 
 **Methodology:** the benchmark sources are in [`benchmarks/`](benchmarks/), and
 [scripts/BENCHMARKING.md](scripts/BENCHMARKING.md) describes how results are collected with
 `scripts/run_benchmarks.py` and turned into the dashboard, so you can reproduce them on your own
-hardware. See also [Benchmarking](docs/building.md#benchmarking) for build options.
+hardware. See also [Benchmarking](docs/building.md#benchmarking) for build options. The scripts are
+maintainer tooling, not part of dispenso's API, and change between releases ([scripts/README.md](scripts/README.md)).
 
 <div id='building'/>
 
@@ -254,7 +255,7 @@ benchmarking, see [docs/building.md](docs/building.md).
 
 * **Parallel reduction** is not a first-class operation. Use `parallel_for` with per-thread state accumulation (see [Getting Started](docs/getting_started.md#your-first-parallel-loop)). A dedicated reduction API is planned.
 * **macOS CPU affinity**: `CpuSet::bindCurrentThread()` is a no-op on macOS — the OS does not support explicit CPU pinning. Topology queries work.
-* See [GitHub Issues](https://github.com/facebookincubator/dispenso/issues) for the full list.
+* See [GitHub Issues](https://github.com/dispenso-cpp/dispenso/issues) for the full list.
 
 <div id='license'/>
 

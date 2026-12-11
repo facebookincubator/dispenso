@@ -84,6 +84,29 @@ void BM_dispenso(benchmark::State& state) {
   }
 }
 
+// As BM_dispenso, with ConcurrentTaskSet: one short-lived set per outer task (each set has a
+// work-stealing job of its own).
+void BM_dispenso_concurrent_task_set(benchmark::State& state) {
+  const int num_threads = static_cast<int>(state.range(0) - 1);
+  const int num_elements = static_cast<int>(state.range(1));
+
+  dispenso::ThreadPool pool(num_threads);
+  for (auto UNUSED_VAR : state) {
+    dispenso::ConcurrentTaskSet outerTasks(pool);
+    for (int i = 0; i < num_elements; ++i) {
+      outerTasks.schedule([&pool, num_elements]() {
+        int num = static_cast<int>(std::sqrt(num_elements));
+        dispenso::ConcurrentTaskSet tasks(pool);
+        for (int j = 0; j < num; ++j) {
+          tasks.schedule([j]() { work() += j; });
+        }
+        tasks.wait();
+      });
+    }
+    outerTasks.wait();
+  }
+}
+
 void BM_dispenso_bulk(benchmark::State& state) {
   const int num_threads = static_cast<int>(state.range(0) - 1);
   const int num_elements = static_cast<int>(state.range(1));
@@ -126,6 +149,25 @@ void BM_tbb(benchmark::State& state) {
 #endif // !BENCHMARK_WITHOUT_TBB
 
 #if !defined(BENCHMARK_WITHOUT_FOLLY)
+// Binds a task to an executor: Task::scheduleOn in older folly, the free co_withExecutor (found by
+// argument-dependent lookup) in folly from 2025 on, which removed scheduleOn. Each overload drops
+// out by substitution failure where its call does not exist; where both exist, scheduleOn wins
+// (int over long).
+template <typename T>
+auto withExecutor(folly::Executor* e, T&& task, int)
+    -> decltype(std::forward<T>(task).scheduleOn(e)) {
+  return std::forward<T>(task).scheduleOn(e);
+}
+template <typename T>
+auto withExecutor(folly::Executor* e, T&& task, long)
+    -> decltype(co_withExecutor(e, std::forward<T>(task))) {
+  return co_withExecutor(e, std::forward<T>(task));
+}
+template <typename T>
+auto withExecutor(folly::Executor* e, T&& task) {
+  return withExecutor(e, std::forward<T>(task), 0);
+}
+
 void BM_folly(benchmark::State& state) {
   const int num_threads = static_cast<int>(state.range(0));
   const int num_elements = static_cast<int>(state.range(1));
@@ -155,7 +197,7 @@ void BM_folly(benchmark::State& state) {
           co_await folly::coro::collectAllRange(std::move(tasks2));
         }));
       }
-      co_await folly::coro::collectAllRange(std::move(tasks)).scheduleOn(&follyExec);
+      co_await withExecutor(&follyExec, folly::coro::collectAllRange(std::move(tasks)));
     }());
   }
 }
@@ -176,6 +218,10 @@ BENCHMARK(BM_tbb)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRea
 BENCHMARK(BM_folly)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_FOLLY
 BENCHMARK(BM_dispenso)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRealTime();
+BENCHMARK(BM_dispenso_concurrent_task_set)
+    ->Apply(CustomArguments)
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
 BENCHMARK(BM_dispenso_bulk)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRealTime();
 
 BENCHMARK_MAIN();

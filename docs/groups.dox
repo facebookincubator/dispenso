@@ -301,14 +301,10 @@
  * double elapsed = dispenso::getTime() - start;
  * @endcode
  *
- * ### Example: Thread Priority
- * @code
- * #include <dispenso/priority.h>
- *
- * // Set current thread to high priority
- * dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kHigh);
- *
- * // Get current priority
- * auto priority = dispenso::getCurrentThreadPriority();
- * @endcode
+ * ### Thread priority
+ * The thread priority functions in priority.h (setCurrentThreadPriority(),
+ * getCurrentThreadPriority()) are deprecated and not recommended for new code: above kNormal they
+ * change the whole process on Windows, are refused without privilege on Linux, and mean different
+ * things on each platform.  See priority.h for what to use instead until their replacement
+ * (docs/development/proposals/thread_priority.md) ships.
  */

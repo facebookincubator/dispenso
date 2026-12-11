@@ -7,6 +7,8 @@
 
 #include <dispenso/graph_executor.h>
 
+#include <algorithm>
+
 namespace dispenso {
 
 template <typename G>
@@ -76,7 +78,15 @@ void ParallelForExecutor::operator()(TaskSetT& taskSet, const G& graph) {
         nodesToExecute_.size(),
         [this](ThreadLocalCollector& collector, size_t i) {
           const NodeType* node = static_cast<const NodeType*>(nodesToExecute_[i]);
-          node->run();
+          {
+            // A node is a unit of work of its own, not a slice of this wave's loop: let a
+            // parallel_for inside it fan out across the pool rather than run inline as
+            // parallel_for's recursion rule would have it. A deep or narrow graph has
+            // waves of a few heavy nodes, which otherwise run serially.
+            detail::ParForRecursionSuspend suspend(
+                detail::PerPoolPerThreadInfo::parForRecursionLevel());
+            node->run();
+          }
 
           node->forEachDependent([&](const Node& d) {
             // Relaxed ordering is safe here because the parallel_for wave barrier
@@ -118,8 +128,26 @@ void ConcurrentTaskSetExecutor::operator()(
     }
   });
 
-  for (const Node* n : startNodes_) {
-    const NodeType* node = static_cast<const NodeType*>(n);
+  // Many start nodes (a tree evaluated from its leaves): one task for the whole range, which pool
+  // threads split in halves through their work-stealing deques (see evaluateStartRange), instead
+  // of a task per node through the pool's queue. The range refers to startNodes_, which the next
+  // call reuses, so only when we wait for the graph here.
+  const size_t n = startNodes_.size();
+  const size_t threads = static_cast<size_t>(std::max<ssize_t>(1, tasks.numPoolThreads()));
+  const size_t grain = std::min<size_t>(64, std::max<size_t>(1, n / (8 * threads)));
+  if (wait && n > 2 * grain) {
+    const Node* const* nodes = startNodes_.data();
+    tasks.schedule(
+        [&tasks, nodes, n, grain, poolRecursiveLoadFactor]() {
+          evaluateStartRange<NodeType>(tasks, nodes, 0, n, grain, poolRecursiveLoadFactor);
+        },
+        false,
+        poolRecursiveLoadFactor);
+    tasks.wait();
+    return;
+  }
+  for (const Node* sn : startNodes_) {
+    const NodeType* node = static_cast<const NodeType*>(sn);
     tasks.schedule(
         [&tasks, node, poolRecursiveLoadFactor]() {
           evaluateNodeConcurrently(tasks, node, poolRecursiveLoadFactor);
@@ -130,6 +158,25 @@ void ConcurrentTaskSetExecutor::operator()(
   if (wait) {
     tasks.wait();
   }
+}
+
+template <typename G>
+void JobRegionExecutor::operator()(ThreadPool& pool, const G& graph) {
+  using NodeType = typename G::NodeType;
+  startNodes_.clear();
+
+  graph.forEachNode([&](const NodeType& node) {
+    if (hasNoIncompletePredecessors(node)) {
+      startNodes_.emplace_back(&node);
+    }
+  });
+  if (startNodes_.empty()) {
+    return;
+  }
+
+  detail::jobRegion(pool, [this]() {
+    evaluateNodesInRegion<NodeType>(startNodes_.data(), 0, startNodes_.size());
+  });
 }
 
 template <typename G>
@@ -221,6 +268,13 @@ template DISPENSO_DLL_ACCESS void ConcurrentTaskSetExecutor::operator()<BiPropGr
     const BiPropGraph& graph,
     bool wait,
     float poolRecursiveLoadFactor);
+
+template DISPENSO_DLL_ACCESS void JobRegionExecutor::operator()<Graph>(
+    ThreadPool& pool,
+    const Graph& graph);
+template DISPENSO_DLL_ACCESS void JobRegionExecutor::operator()<BiPropGraph>(
+    ThreadPool& pool,
+    const BiPropGraph& graph);
 
 template DISPENSO_DLL_ACCESS void setAllNodesIncomplete<Graph>(const Graph&);
 template DISPENSO_DLL_ACCESS void setAllNodesIncomplete<BiPropGraph>(const BiPropGraph&);

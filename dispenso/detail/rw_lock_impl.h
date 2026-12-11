@@ -124,22 +124,28 @@ class RWLockImpl {
     return event_.intrusiveStatus();
   }
 
-  // Decrement reader count and wake a waiting writer if we were the last reader.
+  // Decrement reader count and wake a waiting writer if we were the last reader. The decrement is
+  // our last access to the lock (its owner may destroy it once the writer has it): the wake only
+  // names the address. It is made only when a writer is draining (the write bit is set), and
+  // nothing counts waiters: the lock word changes with 4-byte atomics only, as a waiter count in
+  // the same 8-byte word made two contending threads 1.5-2.7x slower.
   void readerRelease() {
-    // Publish a happens-before edge for TSAN. A writer draining readers observes
-    // this release through CompletionEventImpl::wait(), which on macOS loads the
-    // lock word as an 8-byte atomic while this release is a 4-byte atomic on the
-    // same address (the combined_/parts_ union). The handoff is correct on
-    // hardware (coherent same-address RMWs + acquire/release), but TSAN tracks
-    // release shadows per (address, size) and cannot bridge the 4-byte->8-byte
-    // edge, so it would falsely flag data guarded by this reader. Pair with the
-    // HAPPENS_AFTER in waitForReaderDrain(). (No-op unless built under TSAN; on
-    // Linux the union is same-size and this is simply belt-and-suspenders.)
-    DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&event_);
-    int prev = lockWord().fetch_sub(1, std::memory_order_acq_rel);
-    if (prev == (kWriteBit | 1)) {
-      event_.tryNotify();
+    if (CompletionEventImpl::kAddressOnlyWake) {
+      if (lockWord().fetch_sub(1, std::memory_order_acq_rel) == (kWriteBit | 1)) {
+        event_.wakeAll();
+      }
+      return;
     }
+    // Portable event: its wake locks a mutex in the event, so it cannot follow the decrement.
+    // Without a writer draining, decrement alone; with one, decrement and wake under the mutex,
+    // which the writer's wait takes before it returns.
+    int val = lockWord().load(std::memory_order_relaxed);
+    while (!(val & kWriteBit)) {
+      if (lockWord().compare_exchange_weak(val, val - 1, std::memory_order_acq_rel)) {
+        return;
+      }
+    }
+    event_.fetchSubAndWake(1, static_cast<uint32_t>(kWriteBit));
   }
 };
 
@@ -155,12 +161,7 @@ inline void RWLockImpl::setWriteBit() {
 }
 
 inline void RWLockImpl::waitForReaderDrain() {
-  event_.wait(kWriteBit);
-  // Receive the happens-before edges published by each drained reader's
-  // readerRelease(). See readerRelease() for why the explicit annotation is
-  // needed (mixed-size atomic access defeats TSAN's per-(address, size) HB
-  // tracking on the macOS CompletionEventImpl).
-  DISPENSO_TSAN_ANNOTATE_HAPPENS_AFTER(&event_);
+  event_.waitUncounted(kWriteBit);
 }
 
 inline void RWLockImpl::lock() {

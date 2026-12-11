@@ -28,8 +28,8 @@
 #endif
 
 #define DISPENSO_MAJOR_VERSION 1
-#define DISPENSO_MINOR_VERSION 6
-#define DISPENSO_PATCH_VERSION 2
+#define DISPENSO_MINOR_VERSION 7
+#define DISPENSO_PATCH_VERSION 0
 
 /**
  * @def DISPENSO_CPLUSPLUS
@@ -77,20 +77,31 @@ namespace dispenso {
 
 /**
  * @def DISPENSO_DEPRECATED
- * @brief Macro that expands to <code>[[deprecated(msg)]]</code> on C++17+ and to nothing on C++14.
+ * @brief Marks a function, type or variable as deprecated, with a message. It is the standard
+ * <code>[[deprecated]]</code>, which every supported standard (C++14 on) has.
  *
- * Use on enumerators, functions, types, etc. to mark them as deprecated. The C++14 fallback is a
- * no-op so deprecation messages disappear silently on older toolchains — newer toolchains will see
- * the warning. (The standard attribute on enumerators only became valid in C++17, hence the
- * version gate.)
+ * @def DISPENSO_DEPRECATED_ENUMERATOR
+ * @brief Marks an enumerator as deprecated. Standard attributes on enumerators arrived in C++17;
+ * under C++14, GCC and Clang get their own attribute instead, and other compilers no warning.
  *
- * Example: <code>kAuto DISPENSO_DEPRECATED("Use kAdaptive") = kAdaptive,</code>
+ * Define DISPENSO_NO_DEPRECATION_WARNINGS before including dispenso (or on the command line) to
+ * turn both off, e.g. for a build that treats warnings as errors and cannot migrate yet.
+ *
+ * Example: <code>kAuto DISPENSO_DEPRECATED_ENUMERATOR("Use kAdaptive") = kAdaptive,</code>
  **/
-#if DISPENSO_CPLUSPLUS >= 201703L
-#define DISPENSO_DEPRECATED(msg) [[deprecated(msg)]]
-#else
+#if defined(DISPENSO_NO_DEPRECATION_WARNINGS)
 #define DISPENSO_DEPRECATED(msg)
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg)
+#else
+#define DISPENSO_DEPRECATED(msg) [[deprecated(msg)]]
+#if DISPENSO_CPLUSPLUS >= 201703L
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg) [[deprecated(msg)]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg) __attribute__((deprecated(msg)))
+#else
+#define DISPENSO_DEPRECATED_ENUMERATOR(msg)
 #endif
+#endif // DISPENSO_NO_DEPRECATION_WARNINGS
 
 #if defined(DISPENSO_SHARED_LIB)
 #if defined _WIN32
@@ -132,8 +143,37 @@ using ssize_t = std::make_signed<std::size_t>::type;
 #endif // PLATFORM
 
 /**
+ * @def DISPENSO_NOINLINE
+ * @brief Keeps a function out of line (for internal use: e.g. to compile a loop body apart from
+ * the scheduling code that calls it).
+ **/
+#if defined(__CUDACC__)
+#define DISPENSO_NOINLINE __noinline__
+#elif defined(__clang__) || defined(__GNUC__)
+#define DISPENSO_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define DISPENSO_NOINLINE __declspec(noinline)
+#else
+#define DISPENSO_NOINLINE
+#endif
+
+/**
+ * @def DISPENSO_EMPTY_BASES
+ * @brief Lets MSVC give every empty base class no space, as other compilers do (for internal use:
+ * MSVC otherwise does so only for the first, which grows a class with several).
+ **/
+#if defined(_MSC_VER)
+#define DISPENSO_EMPTY_BASES __declspec(empty_bases)
+#else
+#define DISPENSO_EMPTY_BASES
+#endif
+
+/**
  * @var constexpr size_t kCacheLineSize
- * @brief A constant that defines a safe number of bytes+alignment to avoid false sharing.
+ * @brief The cache line size: the unit to size and align data that should fit in one line.
+ *
+ * To keep data that one thread writes away from data other threads use, prefer
+ * kDestructiveInterferenceSize, which also covers prefetchers that fetch lines in pairs.
  **/
 #if defined(__APPLE__) && defined(__arm64__)
 constexpr size_t kCacheLineSize = 128;
@@ -142,18 +182,60 @@ constexpr size_t kCacheLineSize = 64;
 #endif
 
 /**
+ * @var constexpr size_t kDestructiveInterferenceSize
+ * @brief The minimum distance (and alignment) between data written by different threads that
+ * keeps them from slowing each other down.
+ *
+ * At least kCacheLineSize. On x86 it is 128: the adjacent-line prefetcher fetches 64-byte lines
+ * in 128-byte pairs, so a line written by one thread and its pair partner written by another
+ * still bounce between cores together. (std::hardware_destructive_interference_size is not used:
+ * compilers report 64 for x86 and warn that the value is not stable across their versions.)
+ **/
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+constexpr size_t kDestructiveInterferenceSize = kCacheLineSize > 128 ? kCacheLineSize : 128;
+#else
+constexpr size_t kDestructiveInterferenceSize = kCacheLineSize;
+#endif
+
+/**
  * @def DISPENSO_CACHELINE_ALIGNED
  * @brief Cache-line alignment specifier for use on class/struct definitions.
  *
- * Expands to `alignas(kCacheLineSize)`. Prefer this over a bare
- * `class alignas(kCacheLineSize) Foo` on type definitions: cyclomatic-complexity
- * analyzers (lizard/abacus) misparse `class alignas(...) Foo` as a function named
- * `alignas` and fold the entire class body into one bogus high-CCN "function".
- * Routing through a macro hides the `alignas(...)` token so the type parses
- * normally. (Bare `alignas(kCacheLineSize)` on member variables is fine -- the
- * misparse only happens on type definitions.)
+ * Expands to `alignas(::dispenso::kCacheLineSize)`. dispenso's rule: type definitions use this
+ * macro (or DISPENSO_INTERFERENCE_ALIGNED), never a bare `class alignas(...) Foo`, and members
+ * use a bare `alignas(...)`. Cyclomatic-complexity analyzers (lizard/abacus) misparse
+ * `class alignas(...) Foo` as a function named `alignas` and fold the entire class body into one
+ * bogus high-CCN "function"; routing through a macro hides the `alignas(...)` token so the type
+ * parses normally. The misparse only happens on type definitions, so members need no macro.
  **/
-#define DISPENSO_CACHELINE_ALIGNED alignas(kCacheLineSize)
+#define DISPENSO_CACHELINE_ALIGNED alignas(::dispenso::kCacheLineSize)
+
+/**
+ * @def DISPENSO_INTERFERENCE_ALIGNED
+ * @brief Destructive-interference alignment for class/struct definitions: expands to
+ * `alignas(kDestructiveInterferenceSize)` (see DISPENSO_CACHELINE_ALIGNED for why a macro).
+ **/
+#define DISPENSO_INTERFERENCE_ALIGNED alignas(::dispenso::kDestructiveInterferenceSize)
+
+/**
+ * @def DISPENSO_HAS_INITIAL_EXEC_TLS
+ * @brief 1 where a thread-local in a shared library may use the initial-exec TLS model: an offset
+ * from the thread pointer instead of a call per access, also when the library is loaded with
+ * dlopen() (the C library reserves static TLS for that), and the attribute compiles without
+ * warnings. 0 elsewhere, where the default model is used.
+ *
+ * Verified so far: glibc on every architecture CI builds (x86-64, x86, aarch64, armv7, riscv64,
+ * riscv32) and FreeBSD. Add a platform once its CI shows it builds without warnings and passes
+ * the tests; until then, the default model (correct everywhere) applies.
+ **/
+#if !defined(DISPENSO_HAS_INITIAL_EXEC_TLS)
+#if defined(__ELF__) && (defined(__GLIBC__) || defined(__FreeBSD__)) && !defined(__ANDROID__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#define DISPENSO_HAS_INITIAL_EXEC_TLS 1
+#else
+#define DISPENSO_HAS_INITIAL_EXEC_TLS 0
+#endif
+#endif // DISPENSO_HAS_INITIAL_EXEC_TLS
 
 /**
  * @def DISPENSO_THREAD_LOCAL
@@ -167,6 +249,38 @@ constexpr size_t kCacheLineSize = 64;
 #define DISPENSO_THREAD_LOCAL __thread
 #else
 #error Supply lightweight thread-locals for this compiler.  Can define to thread_local if lightweight not available
+#endif
+
+/**
+ * @def DISPENSO_MODULE_LOCAL
+ * @brief Gives a type one instance per module (executable or shared library) rather than one
+ * merged across modules at load time: hidden visibility on ELF and Mach-O; nothing on Windows,
+ * where each DLL has its own anyway.
+ *
+ * @def DISPENSO_MODULE_TLS
+ * @brief Declares a thread-local slot of the calling module (see DISPENSO_MODULE_LOCAL), for
+ * header code that keeps a pointer to a per-thread record the library owns: it fetches the
+ * pointer from the library once per thread and then reads the slot, so a hot path does not call
+ * into the library (each call is an indirect branch from a shared library, which mispredicts under
+ * indirect-branch mitigations) nor through __tls_get_addr. Where safe (see
+ * DISPENSO_HAS_INITIAL_EXEC_TLS) it uses the initial-exec model, an offset from the thread pointer;
+ * a slot is one pointer, well within the static TLS reserved for dlopen()ed libraries.
+ **/
+#if defined(_WIN32)
+// Thread-locals are never shared between DLLs, so each module has its own slot.
+#define DISPENSO_MODULE_LOCAL
+#define DISPENSO_MODULE_TLS DISPENSO_THREAD_LOCAL
+#else
+// Hidden: one slot per module (not merged across shared objects at load time), so every access is
+// to the module's own variable. Where it is known to be safe (see DISPENSO_HAS_INITIAL_EXEC_TLS),
+// initial-exec makes each access an offset from the thread pointer rather than a call; the slot
+// is one pointer, well within the static TLS reserved for dlopen()ed libraries.
+#define DISPENSO_MODULE_LOCAL __attribute__((visibility("hidden")))
+#if DISPENSO_HAS_INITIAL_EXEC_TLS
+#define DISPENSO_MODULE_TLS __thread __attribute__((tls_model("initial-exec")))
+#else
+#define DISPENSO_MODULE_TLS DISPENSO_THREAD_LOCAL
+#endif
 #endif
 
 #if (defined(__GNUC__) || defined(__clang__))
@@ -247,7 +361,7 @@ struct AlignedBuffer {
 };
 
 template <typename T>
-struct alignas(kCacheLineSize) AlignedAtomic : public std::atomic<T*> {};
+struct DISPENSO_CACHELINE_ALIGNED AlignedAtomic : public std::atomic<T*> {};
 
 // Returns nullptr if the allocation fails (or bytes + alignment overflows), like malloc.
 inline void* alignedMalloc(size_t bytes, size_t alignment) {

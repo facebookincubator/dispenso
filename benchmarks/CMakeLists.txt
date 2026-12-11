@@ -135,11 +135,10 @@ if(BENCHMARK_WITH_LIBCORO)
   endif()
 endif()
 
-if (WIN32)
-  set (REQUIRED_LIBS dispenso benchmark::benchmark benchmark::benchmark_main taskflow)
-else (WIN32)
-  set (REQUIRED_LIBS dispenso benchmark::benchmark benchmark::benchmark_main pthread taskflow)
-endif (WIN32)
+# Threads::Threads is -pthread where the platform needs it and nothing where libc has threads
+# (Android has no libpthread to link).
+find_package(Threads REQUIRED)
+set (REQUIRED_LIBS dispenso benchmark::benchmark benchmark::benchmark_main Threads::Threads taskflow)
 
 if (TBB_FOUND)
   # Handle both old TBB (lowercase 'tbb' target) and new oneTBB (TBB::tbb target)
@@ -234,6 +233,12 @@ foreach(BENCHMARK_FILE ${BENCHMARK_FILES})
   target_compile_options(${BENCHMARK_NAME} PRIVATE ${DISPENSO_BENCHMARK_WARNING_FLAGS})
   target_link_libraries(${BENCHMARK_NAME} ${REQUIRED_LIBS} ${OPTIONAL_LIBS})
 endforeach()
+
+# chunked_simd_benchmark sizes its chunks in fast_math SIMD vectors; give it the SIMD ISA flags
+# when a fast_math build selected some (otherwise DefaultSimdFloat may be plain float).
+if(TARGET chunked_simd_benchmark AND DISPENSO_FAST_MATH_SIMD_FLAGS)
+  target_compile_options(chunked_simd_benchmark PRIVATE ${DISPENSO_FAST_MATH_SIMD_FLAGS})
+endif()
 
 if(DISPENSO_BUILD_FAST_MATH)
   add_subdirectory(fast_math)

@@ -21,7 +21,7 @@
 
 #include "thread_benchmark_common.h"
 
-struct alignas(dispenso::kCacheLineSize) AlignedSum {
+struct DISPENSO_CACHELINE_ALIGNED AlignedSum {
   int64_t value{0};
 };
 
@@ -77,10 +77,8 @@ void BM_serial(benchmark::State& state) {
   checkResults(input, sum, foo);
 }
 
-// The benchmark dashboard publishes this as dispenso's line (_OFFICIAL_DISPENSO in
-// scripts/generate_plotly_benchmarks.py), so it should use the method we recommend for this
-// workload: the default kStatic chunking, since every element costs the same.
-void BM_dispenso(benchmark::State& state) {
+template <dispenso::ParForChunking kChunking>
+void runDispenso(benchmark::State& state) {
   const int num_threads = static_cast<int>(state.range(0) - 1);
   const int num_elements = static_cast<int>(state.range(1));
 
@@ -103,7 +101,7 @@ void BM_dispenso(benchmark::State& state) {
         tasks,
         sums,
         []() { return AlignedSum{}; },
-        dispenso::makeChunkedRange(0, num_elements, dispenso::ParForChunking::kStatic),
+        dispenso::makeChunkedRange(0, num_elements, kChunking),
         [&input, foo](AlignedSum& lsumStore, size_t i, size_t end) {
           int64_t lsum = 0;
           for (; i != end; ++i) {
@@ -119,6 +117,21 @@ void BM_dispenso(benchmark::State& state) {
   }
 
   checkResults(input, sum, foo);
+}
+
+// The benchmark dashboard publishes this as dispenso's line (_OFFICIAL_DISPENSO in
+// scripts/generate_plotly_benchmarks.py), so it should use the method we recommend for this
+// workload, chosen by measurement: kAdaptive. Every element costs the same, but at 100M elements
+// the loop is memory bound, and on a two-socket machine the input sits on the node that filled it,
+// so threads on the other socket run slower; kAdaptive moves work to the faster threads where
+// kStatic waits for the slowest chunk (32-112 threads: 12-33% faster than kStatic, ahead of TBB).
+// kStatic stays as BM_dispenso_static; it is faster for an 8-thread pool over 1M elements.
+void BM_dispenso(benchmark::State& state) {
+  runDispenso<dispenso::ParForChunking::kAdaptive>(state);
+}
+
+void BM_dispenso_static(benchmark::State& state) {
+  runDispenso<dispenso::ParForChunking::kStatic>(state);
 }
 
 #if defined(_OPENMP)
@@ -191,5 +204,6 @@ BENCHMARK(BM_omp)->Apply(CustomArguments)->UseRealTime();
 BENCHMARK(BM_tbb)->Apply(CustomArguments)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB
 BENCHMARK(BM_dispenso)->Apply(CustomArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_static)->Apply(CustomArguments)->UseRealTime();
 
 BENCHMARK_MAIN();

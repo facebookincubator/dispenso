@@ -20,9 +20,14 @@ per-task threading similar to `std::async`.
 ## What happens if a lambda throws inside parallel_for?
 
 Exceptions thrown inside `parallel_for` or `TaskSet` lambdas are caught and
-stored. When the calling thread calls `wait()` (or the TaskSet destructor
-runs), the first captured exception is rethrown. Other in-flight tasks
-continue to run — there is no immediate cancellation on exception.
+stored. When the calling thread calls `wait()`, the first captured exception
+is rethrown. Other in-flight tasks continue to run — there is no immediate
+cancellation on exception.
+
+To catch a task's exception, call `wait()` yourself. Don't rely on the
+`TaskSet` or `ConcurrentTaskSet` destructor: it waits too, but an exception
+it finds cannot leave a destructor, so the program terminates
+(`std::terminate`).
 
 For cooperative early termination without exceptions, use
 `ConcurrentTaskSet` with cancellation.
@@ -53,7 +58,7 @@ TBB tends to be faster for:
 - Large non-uniform workloads at very high thread counts (more mature work-stealing heuristics)
 - First-class parallel reductions
 
-See the [Interactive Benchmark Dashboard](https://facebookincubator.github.io/dispenso/benchmarks/)
+See the [Interactive Benchmark Dashboard](https://dispenso-cpp.github.io/dispenso/benchmarks/)
 for detailed cross-platform comparisons, or the
 [TBB Migration Guide](migrating_from_tbb.md) for API mappings.
 
@@ -81,8 +86,8 @@ Yes:
 include(FetchContent)
 FetchContent_Declare(
   dispenso
-  GIT_REPOSITORY https://github.com/facebookincubator/dispenso.git
-  GIT_TAG        v1.6.2  # or main for latest
+  GIT_REPOSITORY https://github.com/dispenso-cpp/dispenso.git
+  GIT_TAG        v1.7.0  # or main for latest
 )
 FetchContent_MakeAvailable(dispenso)
 target_link_libraries(my_target Dispenso::dispenso)
@@ -91,6 +96,13 @@ target_link_libraries(my_target Dispenso::dispenso)
 `Dispenso::dispenso` is the same target name an installed dispenso exports
 through `find_package(Dispenso)`, so the consuming CMake does not change if
 you later switch between a vendored and an installed copy.
+
+## Can my tasks block or wait on each other?
+
+Waiting through dispenso (`TaskSet::wait`, `Future::get`, a nested `parallel_for`) is always safe
+from thread starvation. Blocking a task on other pool work by other means (a spin on a flag, a
+latch, a condition variable) is not, and neither are the classic cyclic waits. See
+@ref blocking_and_deadlock "Blocking, Waiting, and Deadlock" for the cases and how to avoid them.
 
 ## How do I migrate from OpenMP / TBB?
 

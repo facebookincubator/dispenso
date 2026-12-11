@@ -32,8 +32,9 @@ class PoolAllocatorT {
   /**
    * Construct a PoolAllocator.
    *
-   * @param chunkSize The chunk size for each pool allocation
-   * @param allocSize The size of underlying slabs to be chunked
+   * @param chunkSize The chunk size for each pool allocation (above 0)
+   * @param allocSize The size of underlying slabs to be chunked; a size below chunkSize is raised
+   *to chunkSize, so each slab holds at least one chunk
    * @param allocFunc The underlying allocation function for allocating slabs
    * @param deallocFunc The underlying deallocation function.  Currently only called on destruction.
    **/

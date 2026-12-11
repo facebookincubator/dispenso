@@ -11,6 +11,7 @@
 
 #include <dispenso/detail/math.h>
 #include <dispenso/platform.h>
+#include <dispenso/small_buffer_allocator.h>
 #include <dispenso/tsan_annotations.h>
 
 #include <moodycamel/concurrentqueue.h>
@@ -32,6 +33,9 @@ struct SmallBufferGlobals {
 
 template <size_t kChunkSize>
 DISPENSO_DLL_ACCESS SmallBufferGlobals& getSmallBufferGlobals();
+
+// The calling thread's header-visible cache entry for a block size (see smallBufferThreadCaches).
+SmallBufferThreadCache& smallBufferThreadCacheEntry(size_t ordinal);
 
 /**
  * A class for allocating small chunks of memory quickly.  The class is built on concepts of
@@ -162,6 +166,8 @@ class SmallBufferAllocator {
     // ensure registerCleanup is called for any alloc or dealloc, even though this may have a small
     // runtime cost.
     (void)getThreadQueuingData();
+    // Cleanup is registered, so header code may now push to this thread's cache as well.
+    smallBufferThreadCacheEntry(getOrdinal(kChunkSize)).limit = kMaxNumTLBuffers;
   }
 
   static size_t grabFromCentralStore(char** buffers) {
@@ -176,16 +182,33 @@ class SmallBufferAllocator {
       }
       uint32_t allocId = lock.fetch_add(1, std::memory_order_acquire);
       if (allocId == 0) {
-        char* buffer =
-            reinterpret_cast<char*>(detail::alignedMallocOrThrow(kMallocBytes, kChunkSize));
-        backingStore.push_back(buffer);
+        char* buffer;
+#if defined(__cpp_exceptions)
+        // If an allocation below throws, release the lock before propagating: threads waiting
+        // for it (the else branch) and every later refill would otherwise spin for ever.
+        try {
+#endif // __cpp_exceptions
+       // Room first, so that recording the block cannot throw once it is allocated.
+          if (backingStore.size() == backingStore.capacity()) {
+            backingStore.reserve(2 * backingStore.size() + 1);
+          }
+          buffer = reinterpret_cast<char*>(detail::alignedMallocOrThrow(kMallocBytes, kChunkSize));
+          backingStore.push_back(buffer);
 
-        constexpr size_t kNumToPush = kBuffersPerMalloc - kIdealNumTLBuffers;
-        char* topush[kNumToPush];
-        for (size_t i = 0; i < kNumToPush; ++i, buffer += kChunkSize) {
-          topush[i] = buffer;
+          constexpr size_t kNumToPush = kBuffersPerMalloc - kIdealNumTLBuffers;
+          char* topush[kNumToPush];
+          char* next = buffer;
+          for (size_t i = 0; i < kNumToPush; ++i, next += kChunkSize) {
+            topush[i] = next;
+          }
+          queue.enqueue_bulk(topush, kNumToPush);
+#if defined(__cpp_exceptions)
+        } catch (...) {
+          lock.store(0, std::memory_order_release);
+          throw;
         }
-        queue.enqueue_bulk(topush, kNumToPush);
+#endif // __cpp_exceptions
+        buffer += (kBuffersPerMalloc - kIdealNumTLBuffers) * kChunkSize;
         lock.store(0, std::memory_order_release);
         for (size_t i = 0; i < kIdealNumTLBuffers; ++i, buffer += kChunkSize) {
           buffers[i] = buffer;
@@ -203,6 +226,15 @@ class SmallBufferAllocator {
     getThreadQueuingData().enqueue_bulk(buffers, numToRecycle);
     // TODO(bbudge): consider whether we need to do any garbage collection and return memory to
     // the system.
+  }
+
+ public:
+  // Points a header-visible cache entry at this thread's buffers and count.
+  static void bindThreadCache(SmallBufferThreadCache& cache) {
+    auto bnc = buffersAndCount();
+    cache.buffers = std::get<0>(bnc);
+    cache.count = &std::get<1>(bnc);
+    cache.limit = 0;
   }
 
  private:

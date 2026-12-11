@@ -19,7 +19,7 @@ We actively welcome your pull requests.
 3. If you've changed APIs, update the documentation.
 4. Ensure the test suite passes.
 5. Utilize clang-format.
-6. If you haven't already, complete the Contributor License Agreement ("CLA").
+6. Sign off every commit (see [Developer Certificate of Origin](#developer-certificate-of-origin-dco)).
 
 A change too large to review in one piece can be sent as a stack: a chain of
 pull requests, each based on the branch of the one below it, with the bottom
@@ -28,19 +28,32 @@ A committer lands the stack, or its reviewed lower part, with the Land stack
 workflow; see
 [docs/development/process/landing_stacks.md](docs/development/process/landing_stacks.md).
 
-## Contributor License Agreement ("CLA")
-In order to accept your pull request, we need you to submit a CLA. You only need
-to do this once to work on any of Facebook's open source projects.
+## Developer Certificate of Origin (DCO)
+Contributions are accepted under the [Developer Certificate of Origin](https://developercertificate.org/),
+version 1.1. By signing off a commit you certify that you wrote it, or otherwise have the right to
+submit it under the project's license. There is no agreement to sign in advance.
 
-Complete your CLA here: <https://code.facebook.com/cla>
+Sign off by adding a line to the end of each commit message:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+`git commit -s` adds it for you, from your `user.name` and `user.email`. The name and email must
+match the commit's author; GitHub's noreply address is fine if you prefer not to publish your own.
+A check on each pull request reports any commit without a matching sign-off. To fix one, amend it
+with `git commit --amend -s` (or `git rebase --signoff main` for several) and force-push the branch.
+
+Contributions made before the project moved to dispenso-cpp were accepted under Meta's Contributor
+License Agreement.
 
 ## Issues
 We use GitHub issues to track public bugs. Please ensure your description is
 clear and has sufficient instructions to be able to reproduce the issue.
 
-Facebook has a [bounty program](https://www.facebook.com/whitehat/) for the safe
-disclosure of security bugs. In those cases, please go through the process
-outlined on that page and do not file a public issue.
+Please do not file a public issue for a security bug. Report it privately through
+GitHub's [private vulnerability reporting](https://github.com/dispenso-cpp/dispenso/security/advisories/new)
+instead, so a fix can be prepared before the problem is disclosed.
 
 ## Coding Style  
 * 2 spaces for indentation rather than tabs
@@ -51,6 +64,26 @@ outlined on that page and do not file a public issue.
 * Most of all, try to be consistent with the surrounding code.  Please run clang-format (the
   repository's `.clang-format` defines the style) before submitting; CI does not check it.
 
-## License
+## License and copyright
 By contributing to dispenso, you agree that your contributions will be licensed
-under the LICENSE file in the root directory of this source tree.
+under the MIT license in the LICENSE file in the root directory of this source tree.
+You keep the copyright in your contributions.
+
+* Do not remove or change existing copyright notices. Code written before the move
+  to dispenso-cpp keeps its `Copyright (c) Meta Platforms, Inc. and affiliates.` line.
+* Please don't add personal copyright lines to files you edit; the git history records
+  who wrote what.
+* A new file starts with this header, in the file's comment style:
+
+  ```
+  /*
+   * Copyright (c) The dispenso Authors.
+   *
+   * SPDX-License-Identifier: MIT
+   */
+  ```
+
+  "The dispenso Authors" means everyone who has contributed to the project. A new file
+  that mostly moves or adapts existing code also keeps that code's notice.
+* Code taken from elsewhere keeps its original notice and must be under a license
+  compatible with MIT. Say where it came from in the pull request.

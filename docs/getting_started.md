@@ -4,7 +4,7 @@ This guide walks through the core features of dispenso. The code in each
 section is a short fragment showing the relevant calls; surrounding
 declarations (input arrays, helper types, `main()`) are left out. Most sections
 end with a link to a complete program in
-[`examples/`](https://github.com/facebookincubator/dispenso/tree/main/examples),
+[`examples/`](https://github.com/dispenso-cpp/dispenso/tree/main/examples),
 which CI compiles and which you can build and run yourself (see below).
 
 > **Coming from another library?** Jump directly to the migration guide:
@@ -13,7 +13,7 @@ which CI compiles and which you can build and run yourself (see below).
 
 ## Installation
 
-See the [README](https://github.com/facebookincubator/dispenso) for installation
+See the [README](https://github.com/dispenso-cpp/dispenso) for installation
 instructions. Dispenso requires C++14 and CMake 3.12+.
 
 To build the examples:
@@ -42,8 +42,10 @@ dispenso::ThreadPool& pool = dispenso::globalThreadPool();
 dispenso::ThreadPool myPool(4);  // 4 worker threads
 ```
 
-> **Note:** `globalThreadPool()` defaults to `std::thread::hardware_concurrency() - 1`
-> worker threads, since the calling thread typically participates in computation.
+> **Note:** `globalThreadPool()` defaults to `dispenso::CpuSet::availableCount() - 1`
+> worker threads: one per hardware thread the process may run on (respecting `taskset`,
+> cpusets and Windows job objects), less one since the calling thread typically participates
+> in computation.
 > Use `dispenso::resizeGlobalThreadPool(n)` to change it.
 
 ### Task Sets
@@ -114,7 +116,7 @@ options.defaultChunking = dispenso::ParForChunking::kAdaptive;
 dispenso::parallel_for(0, kArraySize, [&](size_t i) { expensiveVariableWork(i); }, options);
 ```
 
-Complete program: [examples/parallel_for_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/parallel_for_example.cpp).
+Complete program: [examples/parallel_for_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/parallel_for_example.cpp).
 
 Key points:
 - Use the simple form for independent per-element work
@@ -150,7 +152,7 @@ std::vector<int> partial = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 dispenso::for_each_n(partial.begin(), 5, [](int& n) { n += 100; });
 ```
 
-Complete program: [examples/for_each_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/for_each_example.cpp).
+Complete program: [examples/for_each_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/for_each_example.cpp).
 
 Key points:
 - Works with any iterator type (including non-random-access iterators)
@@ -199,7 +201,7 @@ for (int i = 0; i < 5; ++i) {
 taskSet.wait();
 ```
 
-Complete program: [examples/task_set_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/task_set_example.cpp).
+Complete program: [examples/task_set_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/task_set_example.cpp).
 
 Key points:
 - `TaskSet` is for single-threaded scheduling
@@ -268,7 +270,7 @@ dispenso::Future<size_t> which = dispenso::when_any(std::move(f1), std::move(f2)
 size_t firstReady = which.get();
 ```
 
-Complete program: [examples/future_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/future_example.cpp).
+Complete program: [examples/future_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/future_example.cpp).
 
 Key points:
 - `async()` launches work and returns a `Future`
@@ -312,11 +314,13 @@ dispenso::ConcurrentTaskSetExecutor executor;
 executor(taskSet, graph);
 ```
 
-Complete program: [examples/graph_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/graph_example.cpp).
+Complete program: [examples/graph_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/graph_example.cpp).
 
 Key points:
 - Use `dependsOn()` to specify prerequisites
-- Multiple executors available: single-thread, parallel_for, ConcurrentTaskSet
+- Multiple executors available: single-thread, parallel_for, ConcurrentTaskSet, and
+  `JobRegionExecutor` (`executor(pool, graph)`, no task set), much the fastest for large graphs
+  of small nodes; keep `ConcurrentTaskSetExecutor` for nodes that run parallel loops of their own
 - Graphs can be re-executed after calling `setAllNodesIncomplete()`
 - Subgraphs help organize large graphs
 
@@ -369,7 +373,7 @@ dispenso::pipeline(
     [&results](int value) { results.push_back(value); });
 ```
 
-Complete program: [examples/pipeline_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/pipeline_example.cpp).
+Complete program: [examples/pipeline_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/pipeline_example.cpp).
 
 Key points:
 - Generator stage produces values (returns `OpResult<T>` or `std::optional<T>`)
@@ -406,13 +410,36 @@ tasks.wait();
 double result = a + b + c;
 ```
 
-Complete program: [examples/parallel_invoke_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/parallel_invoke_example.cpp).
+Complete program: [examples/parallel_invoke_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/parallel_invoke_example.cpp).
 
 Key points:
 - The last functor runs inline on the calling thread
 - Does *not* call `wait()` — the caller drives synchronization
 - Composes naturally with recursive divide-and-conquer algorithms
 - No type erasure or allocation overhead
+
+**Waiting form:** `parallel_invoke(f...)` (global pool) and
+`parallel_invoke(pool, f...)` return once every functor has finished, like
+`tbb::parallel_invoke`. Nested calls wait only for their own functors and
+share the outermost call's work-stealing job, so recursive builders need no
+task set:
+
+```cpp
+void build(Node* n) {
+  if (n->isLeaf()) return;
+  dispenso::parallel_invoke(
+      [&]() { build(n->left); },
+      [&]() { build(n->right); });
+}
+```
+
+Any functor, the last one included, may run on a pool thread rather than the
+caller, so don't rely on which thread runs which (thread-local state, a lock
+the caller holds); the task-set form always runs its last functor inline.
+
+It is fastest for long recursive builds. For short bursts (well under a
+millisecond of work) on machines with many threads, the task-set form above
+currently costs less, since the waiting form brings in every pool thread.
 
 ---
 
@@ -443,7 +470,7 @@ pinSet.add(0);
 pinSet.bindCurrentThread();
 ```
 
-Complete program: [examples/cpu_set_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/cpu_set_example.cpp).
+Complete program: [examples/cpu_set_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/cpu_set_example.cpp).
 
 Key points:
 - Works on Linux (full support), Windows (full support), FreeBSD (full support), macOS (topology only)
@@ -490,7 +517,7 @@ assert(*it == 1);
 assert(firstElement == 1);
 ```
 
-Complete program: [examples/concurrent_vector_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/concurrent_vector_example.cpp).
+Complete program: [examples/concurrent_vector_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/concurrent_vector_example.cpp).
 
 Key points:
 - Iterators and references remain stable during growth
@@ -520,7 +547,7 @@ vec.push_back(200);  // Still inline (8 elements)
 vec.push_back(300);  // Transitions to heap — transparent to the caller
 ```
 
-Complete program: [examples/small_vector_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/small_vector_example.cpp).
+Complete program: [examples/small_vector_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/small_vector_example.cpp).
 
 Key points:
 - Template parameter `N` controls inline capacity (default 4)
@@ -554,7 +581,7 @@ int stolen = 0;
 bool got = deque.try_steal(stolen);
 ```
 
-Complete program: [examples/chase_lev_deque_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/chase_lev_deque_example.cpp).
+Complete program: [examples/chase_lev_deque_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/chase_lev_deque_example.cpp).
 
 Key points:
 - Lock-free and wait-free for the owner (push/pop)
@@ -591,7 +618,7 @@ std::vector<int> items = {1, 2, 3};
 size_t pushed = ring.try_push_batch(items.data(), items.size());
 ```
 
-Complete program: [examples/mpmc_ring_buffer_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/mpmc_ring_buffer_example.cpp).
+Complete program: [examples/mpmc_ring_buffer_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/mpmc_ring_buffer_example.cpp).
 
 Key points:
 - Capacity is fixed at compile time (rounded up to a power of two by default)
@@ -622,7 +649,7 @@ if (ring.try_pop(value)) {
 }
 ```
 
-Complete program: [examples/spsc_ring_buffer_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/spsc_ring_buffer_example.cpp).
+Complete program: [examples/spsc_ring_buffer_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/spsc_ring_buffer_example.cpp).
 
 Key points:
 - Designed for exactly one producer and one consumer thread
@@ -659,7 +686,7 @@ for (int i = 0; i < kNumWorkers; ++i) {
 workComplete.wait();  // Main thread waits for all workers
 ```
 
-Complete program: [examples/latch_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/latch_example.cpp).
+Complete program: [examples/latch_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/latch_example.cpp).
 
 Key points:
 - `arrive_and_wait()` decrements and blocks
@@ -694,7 +721,7 @@ dispenso::parallel_for(0, 100, [&bufferPool](size_t i) {
 });
 ```
 
-Complete program: [examples/resource_pool_example.cpp](https://github.com/facebookincubator/dispenso/blob/main/examples/resource_pool_example.cpp).
+Complete program: [examples/resource_pool_example.cpp](https://github.com/dispenso-cpp/dispenso/blob/main/examples/resource_pool_example.cpp).
 
 Key points:
 - Resources automatically return to pool when RAII wrapper destructs
@@ -706,8 +733,8 @@ Key points:
 
 ## Next Steps
 
-- Browse the [API Reference](https://facebookincubator.github.io/dispenso/topics.html) for complete documentation
-- Check out the [tests](https://github.com/facebookincubator/dispenso/tree/main/tests)
+- Browse the [API Reference](https://dispenso-cpp.github.io/dispenso/topics.html) for complete documentation
+- Check out the [tests](https://github.com/dispenso-cpp/dispenso/tree/main/tests)
   for more usage examples
-- See the [benchmarks](https://github.com/facebookincubator/dispenso/tree/main/benchmarks)
+- See the [benchmarks](https://github.com/dispenso-cpp/dispenso/tree/main/benchmarks)
   for performance testing patterns

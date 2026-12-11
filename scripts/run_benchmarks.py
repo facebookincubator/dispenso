@@ -42,6 +42,41 @@ DEFAULT_SOURCE_DIR = SCRIPT_DIR.parent
 DEFAULT_BUILD_DIR = Path(tempfile.gettempdir()) / "dispenso-build"
 
 
+ALIGN_LOOPS_FLAG = "-falign-loops=64"
+
+
+def with_loop_alignment(cmake_args: Optional[List[str]]) -> List[str]:
+    """cmake_args with -falign-loops=64 added to CMAKE_CXX_FLAGS, where the compiler takes it.
+
+    Tight-loop timings move by up to 50% with code placement alone (a change elsewhere shifts a
+    hot loop across a fetch boundary); aligning every loop to 64 bytes removes most of that, so an
+    A/B measures the change rather than where the linker put it. Probed with the compiler the
+    build will use, with -Werror, so a compiler that only warns about the flag is left alone.
+    """
+    args = list(cmake_args or [])
+    if platform.system() == "Windows" or any(ALIGN_LOOPS_FLAG in a for a in args):
+        return args
+    compiler = os.environ.get("CXX", "c++")
+    for a in args:
+        m = re.match(r"-DCMAKE_CXX_COMPILER(?::\w+)?=(.+)", a)
+        if m:
+            compiler = m.group(1)
+    try:
+        probe = subprocess.run(
+            [compiler, ALIGN_LOOPS_FLAG, "-Werror", "-fsyntax-only", "-x", "c++", "-"],
+            input="int main() { return 0; }\n", capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return args
+    if probe.returncode != 0:
+        return args
+    for i, a in enumerate(args):
+        m = re.match(r"(-DCMAKE_CXX_FLAGS(?::\w+)?=)(.*)", a)
+        if m:
+            args[i] = f"{m.group(1)}{m.group(2)} {ALIGN_LOOPS_FLAG}".replace("= ", "=")
+            return args
+    return args + [f"-DCMAKE_CXX_FLAGS={ALIGN_LOOPS_FLAG}"]
+
+
 def get_machine_info() -> Dict[str, Any]:
     """Gather machine information for benchmark context."""
     info = {
@@ -63,6 +98,17 @@ def get_machine_info() -> Dict[str, Any]:
             match = re.search(r"model name\s*:\s*(.+)", cpuinfo)
             if match:
                 info["cpu_model"] = match.group(1).strip()
+            # Arm kernels list no model name, only implementer and part numbers; lscpu maps
+            # those to names (Neoverse-N1, ...).
+            if "cpu_model" not in info:
+                lscpu = subprocess.run(["lscpu"], capture_output=True, text=True)
+                vendor = re.search(r"^Vendor ID:\s*(.+)$", lscpu.stdout, re.M)
+                model = re.search(r"^Model name:\s*(.+)$", lscpu.stdout, re.M)
+                if model:
+                    name = model.group(1).strip()
+                    if vendor and vendor.group(1).strip() not in name:
+                        name = f"{vendor.group(1).strip()} {name}"
+                    info["cpu_model"] = name
             # Count cores
             info["cpu_cores"] = cpuinfo.count("processor\t:")
             # Get cache info
@@ -108,6 +154,19 @@ def get_machine_info() -> Dict[str, Any]:
         except Exception as e:
             info["cpu_info_error"] = str(e)
 
+    elif platform.system() == "FreeBSD":
+        for key, field in (("hw.model", "cpu_model"), ("hw.ncpu", "cpu_cores"),
+                           ("hw.physmem", "memory_bytes")):
+            try:
+                result = subprocess.run(["sysctl", "-n", key], capture_output=True, text=True)
+                if result.returncode == 0 and result.stdout.strip():
+                    value = result.stdout.strip()
+                    info[field] = int(value) if field != "cpu_model" else value
+            except Exception as e:
+                info["cpu_info_error"] = str(e)
+        if "memory_bytes" in info:
+            info["memory_gb"] = round(info.pop("memory_bytes") / 1024 / 1024 / 1024, 1)
+
     elif platform.system() == "Windows":
         try:
             import winreg
@@ -136,6 +195,8 @@ def get_machine_info() -> Dict[str, Any]:
 
         info["cpu_cores"] = os.cpu_count()
 
+    if not info.get("cpu_cores"):
+        info["cpu_cores"] = os.cpu_count()
     return info
 
 
@@ -276,8 +337,9 @@ def _strip_dirs(arg: str) -> str:
 
     Results are published, and directories reveal user names and machine
     layout. A value counts as a path when it is absolute or exists, so
-    benchmark filters such as BM_foo/1 are kept. "--opt=value" and
-    ";"-separated lists (CMAKE_PREFIX_PATH) are handled piecewise.
+    benchmark filters such as BM_foo/1 are kept. "--opt=value" (also nested,
+    as in "--cmake-args=-DVAR=value") and ";"-separated lists
+    (CMAKE_PREFIX_PATH) are handled piecewise.
     """
 
     def name(value: str) -> str:
@@ -294,7 +356,8 @@ def _strip_dirs(arg: str) -> str:
     prefix, sep, value = arg.partition("=")
     if not sep:
         return name(arg)
-    return prefix + sep + ";".join(name(part) for part in value.split(";"))
+    # The value may itself be "-DVAR=value" (--cmake-args=-DDISPENSO_DEPS_DIR=/home/...).
+    return prefix + sep + ";".join(_strip_dirs(part) for part in value.split(";"))
 
 
 # Cap on dirty paths listed, so a tree with many stray files cannot bloat
@@ -460,6 +523,21 @@ def _discover_benchmark_targets(build_dir: Path, pattern: str) -> List[str]:
         return []
 
 
+def _keep_going_flags(build_dir: Path) -> List[str]:
+    """Native build-tool flags that keep building past a failed target."""
+    try:
+        cache = (build_dir / "CMakeCache.txt").read_text(errors="replace")
+    except OSError:
+        return []
+    m = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", cache, re.M)
+    gen = m.group(1) if m else ""
+    if "Ninja" in gen:
+        return ["--", "-k", "0"]
+    if "Makefiles" in gen:
+        return ["--", "-k"]
+    return []  # MSBuild and Xcode already build the other targets.
+
+
 def configure_and_build(
     source_dir: Path,
     build_dir: Path,
@@ -467,6 +545,7 @@ def configure_and_build(
     clean: bool = False,
     benchmark_filter: Optional[str] = None,
     extra_cmake_args: Optional[List[str]] = None,
+    keep_going: bool = False,
 ) -> bool:
     """Configure and build dispenso benchmarks.
 
@@ -478,6 +557,8 @@ def configure_and_build(
         benchmark_filter: If set, attempt to build only matching benchmark targets.
         extra_cmake_args: Additional cmake flags (e.g., -DCMAKE_CXX_COMPILER=g++-13).
             Pass -G "generator" here to override CMake's default generator.
+        keep_going: Build every target that compiles even when some fail (the
+            result is still False then).
 
     Returns:
         True on success, False on failure.
@@ -533,6 +614,7 @@ def configure_and_build(
         if targets:
             print(f"Building {len(targets)} matching target(s): {', '.join(targets)}")
             sys.stdout.flush()
+            all_built = True
             for target in targets:
                 target_cmd = [
                     "cmake",
@@ -547,8 +629,10 @@ def configure_and_build(
                 result = subprocess.run(target_cmd)
                 if result.returncode != 0:
                     print(f"Error: build failed for target {target}")
-                    return False
-            return True
+                    if not keep_going:
+                        return False
+                    all_built = False
+            return all_built
         else:
             print("No matching targets discovered, building all...")
 
@@ -562,6 +646,8 @@ def configure_and_build(
         "--config",
         "Release",
     ]
+    if keep_going:
+        build_cmd += _keep_going_flags(build_dir)
     result = subprocess.run(build_cmd)
     if result.returncode != 0:
         print("Error: build failed")
@@ -570,8 +656,11 @@ def configure_and_build(
     return True
 
 
-def find_benchmarks(build_dir: Path, pattern: Optional[str] = None) -> List[Path]:
-    """Find benchmark executables in the build directory."""
+def find_benchmarks(
+    build_dir: Path, pattern: Optional[str] = None, host_binaries: bool = True
+) -> List[Path]:
+    """Find benchmark executables in the build directory. host_binaries is False for binaries
+    built for another system (Android, under --adb), which have no .exe even from a Windows host."""
     benchmarks = []
 
     # Search common locations and multi-config subdirectories (Release, Debug, etc.)
@@ -591,7 +680,7 @@ def find_benchmarks(build_dir: Path, pattern: Optional[str] = None) -> List[Path
                 continue
             name = f.name
             # Only consider executable files (on Windows, must end with .exe)
-            if platform.system() == "Windows" and not name.endswith(".exe"):
+            if host_binaries and platform.system() == "Windows" and not name.endswith(".exe"):
                 continue
             if "benchmark" in name.lower():
                 if pattern is None or re.search(pattern, name):
@@ -628,6 +717,33 @@ def default_timeout_seconds(cpu_count: Optional[int] = None) -> int:
     return min(_BASE_TIMEOUT_SECONDS * steps, _MAX_TIMEOUT_SECONDS)
 
 
+def benchmark_args(
+    stem: str,
+    extra_args: Optional[List[str]] = None,
+    filter_pattern: Optional[str] = None,
+    include_reference: bool = False,
+) -> List[str]:
+    """The arguments a benchmark executable runs with (after its path)."""
+    args = ["--benchmark_format=json"]
+    if extra_args:
+        args.extend(extra_args)
+
+    # google-benchmark takes a single --benchmark_filter, so at most one of
+    # these applies.
+    if filter_pattern:
+        args.append(f"--benchmark_filter={filter_pattern}")
+    elif stem == "nested_for_benchmark":
+        # Exclude async benchmarks (extremely slow, not competitive)
+        # Only include serial, omp, tbb, and dispenso tests
+        args.append("--benchmark_filter=BM_(serial|omp|tbb|dispenso)")
+    elif not include_reference:
+        # _reference benchmarks are kept for development comparisons and never
+        # published (scripts/BENCHMARKING.md), so a results run skips them. A
+        # leading '-' negates the filter (google-benchmark 1.6.0 and later).
+        args.append("--benchmark_filter=-_reference([</]|$)")
+    return args
+
+
 def run_benchmark(
     benchmark_path: Path,
     extra_args: Optional[List[str]] = None,
@@ -639,23 +755,9 @@ def run_benchmark(
     """Run a single benchmark and return results."""
     if timeout_seconds is None:
         timeout_seconds = default_timeout_seconds()
-    args = [str(benchmark_path), "--benchmark_format=json"]
-    if extra_args:
-        args.extend(extra_args)
-
-    # google-benchmark takes a single --benchmark_filter, so at most one of
-    # these applies.
-    if filter_pattern:
-        args.append(f"--benchmark_filter={filter_pattern}")
-    elif benchmark_path.stem == "nested_for_benchmark":
-        # Exclude async benchmarks (extremely slow, not competitive)
-        # Only include serial, omp, tbb, and dispenso tests
-        args.append("--benchmark_filter=BM_(serial|omp|tbb|dispenso)")
-    elif not include_reference:
-        # _reference benchmarks are kept for development comparisons and never
-        # published (scripts/BENCHMARKING.md), so a results run skips them. A
-        # leading '-' negates the filter (google-benchmark 1.6.0 and later).
-        args.append("--benchmark_filter=-_reference([</]|$)")
+    args = [str(benchmark_path)] + benchmark_args(
+        benchmark_path.stem, extra_args, filter_pattern, include_reference
+    )
 
     # Set up environment
     env = None
@@ -688,6 +790,14 @@ def run_benchmark(
         # google benchmark outputs JSON to stdout
         try:
             data = json.loads(result.stdout)
+            # google benchmark records the executable's full path, which names the build
+            # directory (and with it the user); keep the file name only, as for argv.
+            context = data.get("context") if isinstance(data, dict) else None
+            if isinstance(context, dict) and isinstance(context.get("executable"), str):
+                context["executable"] = _strip_dirs(context["executable"])
+            if isinstance(context, dict):
+                # The machine's name says nothing about the results and may name its owner.
+                context.pop("host_name", None)
             return {
                 "name": benchmark_path.name,
                 "success": True,
@@ -900,17 +1010,54 @@ def main():
         "auto-detected value for the same name.",
     )
 
+    parser.add_argument(
+        "--no-align-loops",
+        action="store_true",
+        help=f"do not add {ALIGN_LOOPS_FLAG} (added by default for GCC and Clang)",
+    )
+
+    parser.add_argument(
+        "--adb",
+        action="store_true",
+        help="run the (NDK cross-built) benchmarks on an Android device over adb; "
+        "see 'Android' in scripts/BENCHMARKING.md",
+    )
+    parser.add_argument(
+        "--adb-serial", default=None, help="device serial for --adb (default: the only device)"
+    )
+    parser.add_argument(
+        "--adb-lib",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="PATH",
+        help="with --adb: a shared library (or a directory of them) to push besides the "
+        "build's own and the NDK's libc++_shared.so, e.g. a cross-built TBB",
+    )
     args = parser.parse_args()
+    device = None
+    if args.adb:
+        import android_device
+
+        device = android_device.Device(args.adb_serial)
+        device.check_connected()
+    if not args.no_align_loops:
+        args.cmake_args = with_loop_alignment(args.cmake_args)
 
     # Gather machine info
     print("Gathering machine information...")
-    machine_info = get_machine_info()
+    if device is not None:
+        machine_info = android_device.machine_info(device, datetime.now().isoformat())
+    else:
+        machine_info = get_machine_info()
     print(f"  CPU: {machine_info.get('cpu_model', 'unknown')}")
     print(f"  Hardware Threads: {machine_info.get('cpu_cores', 'unknown')}")
     print(f"  Memory: {machine_info.get('memory_gb', 'unknown')} GB")
 
     # Platform identifier (auto-detect or user-specified)
-    platform_id = args.platform or generate_platform_id(machine_info)
+    platform_id = (
+        args.platform or machine_info.get("platform_id") or generate_platform_id(machine_info)
+    )
     machine_info["platform_id"] = platform_id
     print(f"  Platform: {platform_id}")
 
@@ -947,7 +1094,7 @@ def main():
     print()
 
     # Find benchmarks
-    benchmarks = find_benchmarks(args.build_dir, args.benchmarks)
+    benchmarks = find_benchmarks(args.build_dir, args.benchmarks, host_binaries=not args.adb)
     if not benchmarks:
         print(f"No benchmarks found in {args.build_dir}")
         print("Make sure you've built with -DDISPENSO_BUILD_BENCHMARKS=ON")
@@ -960,18 +1107,36 @@ def main():
 
     # Run benchmarks
     env_override = _build_windows_env_override(args.cmake_args)
+    if device is not None:
+        libs = android_device.shared_libraries(args.build_dir, args.adb_lib)
+        print(f"Pushing {len(benchmarks)} benchmark(s) and {len(libs)} libraries to the device...")
+        device.push(libs + benchmarks)
+        device_timeout = args.timeout_seconds or default_timeout_seconds(
+            machine_info.get("cpu_cores")
+        )
 
     results = []
     for benchmark in benchmarks:
         extra_args = _build_extra_benchmark_args(args, benchmark.stem)
-        result = run_benchmark(
-            benchmark,
-            extra_args if extra_args else None,
-            args.filter,
-            env_override=env_override,
-            timeout_seconds=args.timeout_seconds,
-            include_reference=args.include_reference,
-        )
+        if device is not None:
+            result = android_device.run_benchmark(
+                device,
+                benchmark.name,
+                benchmark_args(
+                    benchmark.stem, extra_args, args.filter, args.include_reference
+                ),
+                device_timeout,
+                _strip_dirs,
+            )
+        else:
+            result = run_benchmark(
+                benchmark,
+                extra_args if extra_args else None,
+                args.filter,
+                env_override=env_override,
+                timeout_seconds=args.timeout_seconds,
+                include_reference=args.include_reference,
+            )
         results.append(result)
         if result["success"]:
             print(f"  OK {benchmark.name}")

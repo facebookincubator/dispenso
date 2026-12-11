@@ -36,7 +36,7 @@ endif()
 
 project(
   Dispenso
-  VERSION 1.6.2
+  VERSION 1.7.0
   DESCRIPTION "Dispenso is a library for working with sets of parallel tasks"
   LANGUAGES CXX)
 
@@ -102,6 +102,59 @@ set(DISPENSO_USE_SYSTEM_CONCURRENTQUEUE OFF CACHE BOOL
 # -DDISPENSO_WERROR=ON.
 option(DISPENSO_WERROR "Treat compiler warnings as errors when building dispenso"
        ${DISPENSO_STANDALONE})
+# The pool's sleep/wake handshake uses the kernel's process-wide fence (Linux and FreeBSD
+# membarrier, Windows FlushProcessWriteBuffers) where available. A process running many small pools
+# that go idle often may prefer plain fences on both sides (see docs/building.md).
+option(DISPENSO_ASYMMETRIC_FENCE "Use process-wide (asymmetric) fences where available" ON)
+# The portable (mutex and condition variable) waits and wakes on every platform, so they are tested
+# where each platform's own (futex, ulock, WaitOnAddress) would otherwise be used.
+option(DISPENSO_PORTABLE_NOTIFIERS "Use the portable mutex-based notifiers instead of the platform's" OFF)
+# Scheduler state that every pool thread polls (task set state and counts, job descriptors, job
+# scratch) gets 4 KB isolation blocks of its own, so a hot neighbour in the caller's memory cannot
+# slow the pool down; ON trades that for memory (see docs/building.md). It changes the layout of
+# types in the headers, so it is a public definition.
+option(DISPENSO_NO_REGION_ISOLATION "Keep scheduler state in ordinary memory instead of 4 KB isolation blocks" OFF)
+# Bytes of free isolation blocks the library keeps per run length (empty: the default, 1 MiB; 0:
+# no cache).
+set(DISPENSO_ISOLATION_CACHE_BYTES "" CACHE STRING "Bytes of free isolation blocks cached per run length")
+# Intel's JCC erratum microcode (Skylake through Comet Lake and Cascade Lake) stops a jump that
+# crosses or ends on a 32-byte boundary from running out of the decoded-uop cache, so where the
+# linker happens to place a tight loop decides whether it runs from that cache or the legacy
+# decoders: on a Skylake-SP Xeon, 1-thread bulk scheduling swung 1.3-1.4x between builds that
+# differed only in code placement. Padding branches away from those boundaries costs a few percent
+# of code size and nothing measurable on other x86 cores. It applies to targets in dispenso's own
+# directories only (the library, tests, benchmarks, examples), never to a parent project's.
+option(DISPENSO_JCC_MITIGATION "Align x86 branches away from 32-byte boundaries (Intel JCC erratum)" ON)
+
+if(DISPENSO_JCC_MITIGATION)
+  set(_dispenso_x86 OFF)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64|i[3-6]86|x86)$")
+    set(_dispenso_x86 ON)
+  endif()
+  # A macOS build for several architectures passes the same flags to every slice, and arm64 has
+  # no such flag.
+  list(LENGTH CMAKE_OSX_ARCHITECTURES _dispenso_osx_archs)
+  if(_dispenso_osx_archs GREATER 1)
+    set(_dispenso_x86 OFF)
+  elseif(_dispenso_osx_archs EQUAL 1 AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
+    set(_dispenso_x86 OFF)
+  endif()
+  if(_dispenso_x86)
+    include(CheckCXXCompilerFlag)
+    if(MSVC)
+      set(_dispenso_jcc_flag "/QIntel-jcc-erratum")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      set(_dispenso_jcc_flag "-mbranches-within-32B-boundaries")
+    else()
+      # GCC has no driver flag for it; the assembler (binutils 2.34 or later) does the padding.
+      set(_dispenso_jcc_flag "-Wa,-mbranches-within-32B-boundaries")
+    endif()
+    check_cxx_compiler_flag("${_dispenso_jcc_flag}" DISPENSO_HAS_JCC_MITIGATION_FLAG)
+    if(DISPENSO_HAS_JCC_MITIGATION_FLAG)
+      add_compile_options("${_dispenso_jcc_flag}")
+    endif()
+  endif()
+endif()
 
 ###########################################################
 # Targets

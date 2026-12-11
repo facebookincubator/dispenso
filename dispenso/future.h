@@ -67,12 +67,14 @@ constexpr std::launch kNotDeferred = static_cast<std::launch>(0);
  * assign or destruct on one copy of a Future while making calls on another copy of a Future
  * with the same backing state.
  *
- * Because Future is designed to work well with the dispenso TaskSet and ThreadPool, Future
- * aggressively work steals in <code>get</code> and <code>wait</code> functions.  This prevents
- * deadlock due to thread pool resource starvation, similar to how TaskSets avoid that flavor of
- * deadlock.  It is important to note that deadlock is still possible due to traditional cyclic
- * dependency, e.g. Future A and Future B which wait on each other.  Just as with a cyclic mutex
- * locking requirement, cyclic Future waits are considered programmer error.
+ * Because Future is designed to work well with the dispenso TaskSet and ThreadPool,
+ * <code>get</code> and <code>wait</code> run the Future's functor on the calling thread if no
+ * thread has started it yet.  This prevents deadlock due to thread pool resource starvation,
+ * similar to how TaskSets avoid that flavor of deadlock.  It is important to note that deadlock is
+ * still possible due to traditional cyclic dependency, e.g. Future A and Future B which wait on
+ * each other.  Just as with a cyclic mutex locking requirement, cyclic Future waits are considered
+ * programmer error.
+ * See @ref blocking_and_deadlock "Blocking, Waiting, and Deadlock".
  **/
 template <typename Result>
 class Future : detail::FutureBase<Result> {
@@ -283,6 +285,7 @@ class Future : detail::FutureBase<Result> {
   friend class Future;
 
   friend struct detail::FutureAwaiter<Result>;
+  friend struct detail::FutureAccess;
 };
 
 /**
@@ -368,6 +371,7 @@ class Future<Result&> : detail::FutureBase<Result&> {
 
   template <typename R>
   friend class Future;
+  friend struct detail::FutureAccess;
 };
 
 /**
@@ -450,6 +454,7 @@ class Future<void> : detail::FutureBase<void> {
 
   template <typename R>
   friend class Future;
+  friend struct detail::FutureAccess;
 };
 
 // TODO(bbudge): Determine if we should
@@ -723,6 +728,14 @@ auto when_all(ConcurrentTaskSet& taskSet, Futures&&... futures)
  * @note when_any does not cancel the losing inputs.  If they are tasks scheduled into a TaskSet,
  * the caller may use TaskSet::cancel() to ask cooperatively-cancellable tasks to exit early.
  *
+ * @note Waiting on the result (get() or wait()) usually returns as soon as any input is ready.
+ * When no input has started (every pool thread busy), or the waiting thread is a pool thread or
+ * inside a future and the started inputs have not finished within about 1 ms, the wait runs an
+ * unstarted input on the calling thread, so it cannot strand; it then returns only once that
+ * input's function has returned, even if another input became ready first (the result still names
+ * the first). Inputs that take long and must not delay the waiter should be started on threads
+ * that are free (std::launch::async on a pool with spare threads) before waiting.
+ *
  **/
 // The trailing `iterator_traits<InputIt>::value_type` default constrains this
 // overload to real iterators. Without it, a two-future call such as
@@ -741,6 +754,9 @@ Future<size_t> when_any(InputIt first, InputIt last);
  *
  * @return A Future containing the argument index of the first to become ready.  If no inputs are
  * given, returns SIZE_MAX as a sentinel.
+ *
+ * @note As for the iterator overload, a wait on the result may run an unstarted input on the
+ * calling thread and return only once it finishes.
  **/
 template <class... Futures>
 auto when_any(Futures&&... futures) -> Future<size_t>;

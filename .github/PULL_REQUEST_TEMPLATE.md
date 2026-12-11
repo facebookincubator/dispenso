@@ -43,6 +43,15 @@
 - [ ] Default behaviour
 - [ ] A documented concurrency guarantee — ordering, forward progress, cancellation, lifetime or safety
 
+## Notice wait
+
+<!--- Most changes wait 24 hours for objections unless another committer -->
+<!--- approves them. Tick one only if it applies; GOVERNANCE.md defines both. -->
+<!--- When unsure, leave both unticked. -->
+
+- [ ] Documentation only, or trivial: may merge without a wait
+- [ ] Fix for a critical bug: may merge without a wait, with a maintainer as author or approver (say why it is critical)
+
 ## Checklist
 
 <!--- Tick all that apply. If you're unsure about any of these, don't -->

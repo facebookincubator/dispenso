@@ -15,6 +15,8 @@
 
 #include <cstdint>
 
+#include <dispenso/platform.h>
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(__x86_64__)
@@ -23,6 +25,11 @@
 
 namespace dispenso {
 namespace detail {
+
+// Timestamp ticks per nanosecond, from the calibration getTime() runs during static
+// initialization (dispenso/timing.cpp). 0 when there is no usable timestamp: no counter on this
+// target, a counter whose rate is not invariant, or a calibration that failed.
+DISPENSO_DLL_ACCESS double timestampTicksPerNs();
 
 #if defined(__x86_64__) || defined(_M_AMD64)
 #define DISPENSO_HAS_TIMESTAMP
@@ -42,6 +49,21 @@ inline uint64_t timestamp() {
                    : /* outputs */ "=a"(lo), "=d"(hi)
                    : /* inputs */
                    : /* clobbers */ "memory");
+  return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+}
+#endif
+
+// Unordered: may be read before earlier instructions retire, so it can be off by the length of
+// the pipeline. For rough intervals (timeouts, moving averages) where the fence costs more than
+// the error.
+#if defined(_MSC_VER)
+inline uint64_t timestampRelaxed() {
+  return __rdtsc();
+}
+#else
+inline uint64_t timestampRelaxed() {
+  uint32_t lo, hi;
+  __asm__ volatile("rdtsc" : /* outputs */ "=a"(lo), "=d"(hi));
   return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
 }
 #endif
@@ -84,6 +106,10 @@ inline uint64_t timestamp() {
   uint64_t val = 0;
   __asm__ volatile("mrs %0, cntvct_el0" : "=r"(val));
   return val;
+}
+
+inline uint64_t timestampRelaxed() {
+  return timestamp();
 }
 
 // cntvct_el0 advances at the fixed rate reported by cntfrq_el0, so unlike the

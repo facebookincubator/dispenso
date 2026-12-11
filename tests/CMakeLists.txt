@@ -58,7 +58,7 @@ macro(package_add_test TEST_NAME LABEL TEST_FILE)
     target_compile_options(${TEST_NAME} PRIVATE
       # /wd4316: see dispenso/CMakeLists.txt — over-aligned OnceFunction in
       # make_shared/make_unique (incl. std::thread internals) is benign on MSVC.
-      $<$<CXX_COMPILER_ID:MSVC>:/W3 /wd4316>
+      $<$<CXX_COMPILER_ID:MSVC>:/W3 /wd4316 /bigobj>
       # GCC false positives: stringop-overflow through deeply inlined atomics
       # (seen with GCC 13 on Linux, GCC 14 on macOS ARM64), and
       # maybe-uninitialized through inlined try_pop + gtest macros (GCC 13).
@@ -128,6 +128,16 @@ foreach(TEST_FILE ${FLAKY_TEST_FILES})
   get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
   package_add_test(${TEST_NAME} flaky ${TEST_FILE})
 endforeach()
+
+# job_order_test checks only the median lag on every build; this copy adds the 90th-percentile and
+# worst-case bounds, which a busy machine can exceed without any scheduler fault.
+package_add_test(job_order_strict_test flaky ${CMAKE_CURRENT_SOURCE_DIR}/job_order_test.cpp)
+target_compile_definitions(job_order_strict_test PRIVATE DISPENSO_JOB_ORDER_STRICT)
+
+# nested_help_test checks that a waiting caller runs a nested job's free slot; this copy also
+# checks that it ran it alongside the pool thread's slot, which macOS CI runners do not.
+package_add_test(nested_help_strict_test flaky ${CMAKE_CURRENT_SOURCE_DIR}/nested_help_test.cpp)
+target_compile_definitions(nested_help_strict_test PRIVATE DISPENSO_NESTED_HELP_STRICT)
 
 if(DISPENSO_BUILD_FAST_MATH)
   add_subdirectory(fast_math)

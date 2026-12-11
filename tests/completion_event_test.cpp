@@ -52,6 +52,15 @@ TEST(CompletionEvent, WaitForSomeTime) {
   t.join();
 }
 
+// An event nobody notifies: waitFor lasts the time asked (on Apple silicon it once returned after a
+// 42nd of it, the timeout having been converted to clock ticks).
+TEST(CompletionEvent, WaitForLastsItsTimeout) {
+  dispenso::CompletionEvent event;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(event.waitFor(std::chrono::milliseconds(200)));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(190));
+}
+
 TEST(CompletionEvent, WaitForSomeTimeWithReset) {
   dispenso::CompletionEvent event;
   std::atomic<bool> barrier(0);
@@ -119,4 +128,17 @@ TEST(CompletionEvent, EffectiveBarrier) {
   }
 
   EXPECT_EQ(kThreads, count.load(std::memory_order_acquire));
+}
+
+// A waiter may destroy the event as soon as its wait returns, while the notifier may still be
+// inside notify(): the notifier must not touch the event after the status it publishes (sanitizers
+// report it if it does).
+TEST(CompletionEvent, DestroyedRightAfterWait) {
+  for (int i = 0; i < 2000; ++i) {
+    auto* event = new dispenso::CompletionEvent();
+    std::thread notifier([event]() { event->notify(); });
+    event->wait();
+    delete event;
+    notifier.join();
+  }
 }

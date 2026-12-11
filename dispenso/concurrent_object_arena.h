@@ -86,11 +86,21 @@ struct ConcurrentObjectArena {
         buffers_(nullptr),
         buffersSize_(0),
         buffersPos_(0) {
-    allocateBuffer();
-    allocatedSize_.store(kBufferSize, std::memory_order_relaxed);
-    if (initialSize > 0) {
-      grow_by(initialSize);
+#if defined(__cpp_exceptions)
+    // The destructor does not run for a constructor that throws: free what was built here.
+    try {
+#endif // __cpp_exceptions
+      allocateBuffer();
+      allocatedSize_.store(kBufferSize, std::memory_order_relaxed);
+      if (initialSize > 0) {
+        grow_by(initialSize);
+      }
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      release();
+      throw;
     }
+#endif // __cpp_exceptions
   }
 
   /**
@@ -136,17 +146,7 @@ struct ConcurrentObjectArena {
   }
 
   ~ConcurrentObjectArena() {
-    T** buffers = buffers_.load(std::memory_order_acquire);
-
-    destroyObjects(buffers);
-
-    for (Index i = 0; i < buffersPos_; i++)
-      detail::alignedFree(buffers[i]);
-
-    delete[] buffers;
-
-    for (T** p : deleteLater_)
-      delete[] p;
+    release();
   }
 
   /**
@@ -266,6 +266,8 @@ struct ConcurrentObjectArena {
    * @return The current number of buffers. Note that buffers can be appended concurrently
    **/
   Index numBuffers() const {
+    // allocateBuffer() writes buffersPos_ under the resize mutex.
+    const std::lock_guard<std::mutex> guard(resizeMutex_);
     return buffersPos_;
   }
 
@@ -384,6 +386,22 @@ struct ConcurrentObjectArena {
   }
 
   // Destroys every element, skipping gaps left by constructors that threw. Not concurrency safe.
+  // Destroys the objects and frees every buffer and pointer table: the destructor's work, also run
+  // by a constructor that throws.
+  void release() {
+    T** buffers = buffers_.load(std::memory_order_acquire);
+
+    destroyObjects(buffers);
+
+    for (Index i = 0; i < buffersPos_; i++)
+      detail::alignedFree(buffers[i]);
+
+    delete[] buffers;
+
+    for (T** p : deleteLater_)
+      delete[] p;
+  }
+
   void destroyObjects(T** buffers) {
     if (std::is_trivially_destructible<T>::value || buffers == nullptr) {
       return;
@@ -410,7 +428,7 @@ struct ConcurrentObjectArena {
   //                ──┬──
   //                  └─number of 1s is log2BuffSize
   //
-  std::mutex resizeMutex_;
+  mutable std::mutex resizeMutex_;
 
   Index kLog2BuffSize;
   Index kBufferSize;

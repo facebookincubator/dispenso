@@ -1,5 +1,7 @@
 # SmallBufferAllocator vs System Malloc Performance
 
+**Stale (2026-12):** measured before 1.7's inline alloc and free fast paths. See the refresh item in the [allocators roadmap](../roadmap/allocators.md).
+
 **Context.** Benchmark comparison across glibc, tcmalloc, and jemalloc on a
 192-thread Threadripper PRO 7995WX reveals that SmallBufferAllocator (SBA) does
 not always outperform modern system allocators:

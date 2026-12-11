@@ -141,7 +141,7 @@ void BM_speculative_dispenso(benchmark::State& state) {
 #if !defined(BENCHMARK_WITHOUT_FOLLY)
 template <size_t K>
 void BM_speculative_folly(benchmark::State& state) {
-  static folly::CPUThreadPoolExecutor exec(std::thread::hardware_concurrency());
+  static folly::CPUThreadPoolExecutor exec(static_cast<size_t>(benchmarkMaxThreads()));
   uint32_t iter = 0;
   for (auto _ : state) {
     // collectAny moves the input futures in; losers' handles are lost.  Track
@@ -333,7 +333,7 @@ void BM_kv_std_shared_future(benchmark::State& state) {
 
 #if !defined(BENCHMARK_WITHOUT_FOLLY)
 void BM_kv_folly(benchmark::State& state) {
-  static folly::CPUThreadPoolExecutor exec(std::thread::hardware_concurrency());
+  static folly::CPUThreadPoolExecutor exec(static_cast<size_t>(benchmarkMaxThreads()));
   auto& pool = dispenso::globalThreadPool();
   for (auto _ : state) {
     state.PauseTiming();

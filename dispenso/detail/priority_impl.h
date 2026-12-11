@@ -5,21 +5,14 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include <dispenso/detail/per_thread_info.h>
+#pragma once
+
+#include <dispenso/priority.h>
 
 namespace dispenso {
 namespace detail {
-
-namespace {
-DISPENSO_THREAD_LOCAL PerThreadInfo g_perThreadInfo;
-}
-PerThreadInfo& PerPoolPerThreadInfo::info() {
-  return g_perThreadInfo;
-}
-
-int& PerPoolPerThreadInfo::inlineDepth() {
-  return g_perThreadInfo.inlineDepth;
-}
-
+// What setCurrentThreadPriority() does, for the library's own use: the public function is
+// deprecated, and calling it would warn (and fail -Werror builds).
+bool setThreadPriority(ThreadPriority prio);
 } // namespace detail
 } // namespace dispenso

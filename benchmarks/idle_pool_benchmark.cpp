@@ -10,7 +10,9 @@
  * Tests CPU usage and responsiveness when threads are mostly waiting.
  */
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 
 #include <dispenso/parallel_for.h>
 #include <dispenso/task_set.h>
@@ -61,6 +63,35 @@ inline Work& work() {
   return *w;
 }
 
+// Mixed-cost chains. The plain mostly_idle chain gives every task the same trivial cost, which
+// would reward a scheduler for assuming a task's successor is as cheap as the task itself. These
+// chains give task i a cost from a fixed sequence (the same for every library): 90% trivial, 9%
+// about 10 us of work, 1% about 500 us. kWorkThenSchedule does the task's work and then schedules
+// its successor, so the chain is serial and only hand-off cost matters. kScheduleThenWork
+// schedules the successor first and then does the work, so a scheduler that keeps the successor
+// waiting behind an expensive task, instead of letting another thread take it, serializes work
+// that could overlap.
+enum ChainOrder { kWorkThenSchedule, kScheduleThenWork };
+
+static constexpr uint32_t kMediumCostIters = 5000;
+static constexpr uint32_t kHeavyCostIters = 250000;
+
+inline uint32_t chainCostIters(int i) {
+  uint32_t h = static_cast<uint32_t>(i) * 2654435761u;
+  uint32_t pct = (h >> 16) % 100;
+  return pct < 1 ? kHeavyCostIters : (pct < 10 ? kMediumCostIters : 0);
+}
+
+inline void chainWork(int i) {
+  uint32_t iters = chainCostIters(i);
+  uint64_t x = static_cast<uint64_t>(i) + 1;
+  for (uint32_t k = 0; k < iters; ++k) {
+    x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+    benchmark::DoNotOptimize(x);
+  }
+  work() += static_cast<size_t>(x & 1);
+}
+
 #if !defined(BENCHMARK_WITHOUT_TBB)
 void BM_tbb_mostly_idle(benchmark::State& state) {
   const int num_threads = static_cast<int>(state.range(0));
@@ -91,6 +122,41 @@ void BM_tbb_mostly_idle(benchmark::State& state) {
     rec.g = &g;
     rec.num_elements = num_elements;
     rec();
+    g.wait();
+  }
+  endRusage(state);
+}
+
+template <ChainOrder kOrder>
+void BM_tbb_mixed_chain(benchmark::State& state) {
+  const int num_threads = static_cast<int>(state.range(0));
+  const int num_elements = static_cast<int>(state.range(1));
+
+  struct Link {
+    void operator()() const {
+      if (kOrder == kWorkThenSchedule) {
+        chainWork(i);
+      }
+      if (i < num_elements) {
+        g->run(Link{i + 1, g, num_elements});
+      }
+      if (kOrder == kScheduleThenWork) {
+        chainWork(i);
+      }
+    }
+
+    int i;
+    tbb::task_group* g;
+    int num_elements;
+  };
+
+  tbb_compat::task_scheduler_init initsched(num_threads);
+
+  startRusage();
+
+  for (auto UNUSED_VAR : state) {
+    tbb::task_group g;
+    Link{0, &g, num_elements}();
     g.wait();
   }
   endRusage(state);
@@ -143,6 +209,42 @@ void BM_dispenso_mostly_idle(benchmark::State& state) {
     rec.tasks = &tasks;
     rec.num_elements = num_elements;
     rec();
+    tasks.wait();
+  }
+
+  endRusage(state);
+}
+
+template <ChainOrder kOrder>
+void BM_dispenso_mixed_chain(benchmark::State& state) {
+  const int num_threads = std::max<int>(1, static_cast<int>(state.range(0) - 1));
+  const int num_elements = static_cast<int>(state.range(1));
+
+  struct Link {
+    void operator()() const {
+      if (kOrder == kWorkThenSchedule) {
+        chainWork(i);
+      }
+      if (i < num_elements) {
+        tasks->schedule(Link{i + 1, tasks, num_elements});
+      }
+      if (kOrder == kScheduleThenWork) {
+        chainWork(i);
+      }
+    }
+
+    int i;
+    dispenso::ConcurrentTaskSet* tasks;
+    int num_elements;
+  };
+
+  dispenso::ThreadPool pool(num_threads);
+
+  startRusage();
+
+  for (auto UNUSED_VAR : state) {
+    dispenso::ConcurrentTaskSet tasks(pool);
+    Link{0, &tasks, num_elements}();
     tasks.wait();
   }
 
@@ -236,7 +338,7 @@ void BM_dispenso_periodic_burst(benchmark::State& state) {
 }
 
 static void CustomArgumentsBurst(benchmark::internal::Benchmark* b) {
-  const int kMax = static_cast<int>(std::thread::hardware_concurrency());
+  const int kMax = benchmarkMaxThreads();
   int last = 0;
   for (int n = 1; n <= kMax; n *= 4) {
     b->Args({n});
@@ -255,6 +357,20 @@ static void CustomArguments(benchmark::internal::Benchmark* b) {
   }
 }
 
+// Mixed-cost chains: 1K and 10K links (10K holds about 100 heavy and 900 medium tasks, about
+// 60 ms of work in all). From 2 threads: dispenso's chains use a pool of at least one thread plus
+// the caller (a pool of none would run each link inline, recursing once per link), so at 1 thread
+// it would have 2 threads to TBB's 1.
+static void CustomArgumentsMixed(benchmark::internal::Benchmark* b) {
+  for (int j : {kSmallSize, kMediumSize}) {
+    for (int s : benchmarkThreadCounts()) {
+      if (s >= 2) {
+        b->Args({s, j});
+      }
+    }
+  }
+}
+
 static void CustomArgumentsVeryIdle(benchmark::internal::Benchmark* b) {
   for (int s : benchmarkThreadCounts()) {
     b->Args({s});
@@ -263,6 +379,14 @@ static void CustomArgumentsVeryIdle(benchmark::internal::Benchmark* b) {
 
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK(BM_tbb_mostly_idle)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_tbb_mixed_chain, kWorkThenSchedule)
+    ->Apply(CustomArgumentsMixed)
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
+BENCHMARK_TEMPLATE(BM_tbb_mixed_chain, kScheduleThenWork)
+    ->Apply(CustomArgumentsMixed)
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
 BENCHMARK(BM_tbb_very_idle)
     ->Apply(CustomArgumentsVeryIdle)
     ->Unit(benchmark::kMicrosecond)
@@ -275,6 +399,14 @@ BENCHMARK(BM_tbb_periodic_burst)
 
 BENCHMARK(BM_dispenso_mostly_idle)
     ->Apply(CustomArguments)
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_mixed_chain, kWorkThenSchedule)
+    ->Apply(CustomArgumentsMixed)
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_mixed_chain, kScheduleThenWork)
+    ->Apply(CustomArgumentsMixed)
     ->Unit(benchmark::kMicrosecond)
     ->UseRealTime();
 BENCHMARK(BM_dispenso_very_idle)

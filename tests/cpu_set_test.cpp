@@ -6,6 +6,7 @@
  */
 
 #include <dispenso/cpu_set.h>
+#include <dispenso/thread_pool.h>
 
 #include <algorithm>
 #include <set>
@@ -14,6 +15,8 @@
 
 #if defined(__linux__)
 #include <dirent.h>
+#include <pthread.h>
+#include <sched.h>
 
 #include <cstring>
 #endif // __linux__
@@ -21,6 +24,31 @@
 #include <gtest/gtest.h>
 
 using dispenso::CpuSet;
+
+namespace {
+// One past the highest CPU ID in CpuSet::all(), the bound for scans over CPU IDs. IDs can be
+// sparse and exceed the CPU count, and std::thread::hardware_concurrency() can undercount: on
+// Windows an ID is group * 64 + the CPU's index in its processor group (any number of groups), so
+// e.g. a machine with two groups of 56 has IDs 0-55 and 64-119, and hardware_concurrency() may
+// count only the calling thread's group. (Scans below 1024, the most IDs a CpuSet holds; stops
+// once it has seen every CPU in all().)
+int32_t cpuIdLimit() {
+  static const int32_t limit = []() {
+    constexpr int32_t kCpuSetCapacity = 1024;
+    const auto& allSet = CpuSet::all();
+    int32_t remaining = allSet.count();
+    int32_t end = 0;
+    for (int32_t i = 0; i < kCpuSetCapacity && remaining > 0; ++i) {
+      if (allSet.contains(i)) {
+        --remaining;
+        end = i + 1;
+      }
+    }
+    return end;
+  }();
+  return limit;
+}
+} // namespace
 
 #if defined(__linux__)
 namespace {
@@ -54,6 +82,22 @@ bool sysfsHasCacheTopology() {
 // =============================================================================
 // CPU List Parsing Tests
 // =============================================================================
+
+TEST(CpuSet, CacheGroupsAreDisjoint) {
+  for (int level = 1; level <= 4; ++level) {
+    std::vector<int32_t> seen;
+    for (const auto& g : CpuSet::cacheGroups(level)) {
+      EXPECT_FALSE(g.cpus.empty());
+      for (int32_t c : g.cpus) {
+        EXPECT_GE(c, 0);
+        EXPECT_EQ(std::count(seen.begin(), seen.end(), c), 0) << "level " << level << " cpu " << c;
+        seen.push_back(c);
+      }
+    }
+  }
+  EXPECT_TRUE(CpuSet::cacheGroups(0).empty());
+  EXPECT_TRUE(CpuSet::cacheGroups(5).empty());
+}
 
 TEST(CpuSet, ParseSingleCpu) {
   std::string line = "5";
@@ -540,6 +584,60 @@ TEST(CpuSet, AvailableCountIsPositive) {
   EXPECT_LE(available, CpuSet::all().count());
 }
 
+// Unrestricted, the count agrees with hardware_concurrency(). Skipped when the process is confined
+// to fewer CPUs than are online (taskset, cpusets), and on Windows past one processor group, where
+// hardware_concurrency() may count only the calling thread's group.
+TEST(CpuSet, AvailableCountMatchesHardwareConcurrencyWhenUnrestricted) {
+  const int32_t available = CpuSet::availableCount();
+  const auto hc = static_cast<int32_t>(std::thread::hardware_concurrency());
+  if (hc == 0) {
+    GTEST_SKIP() << "hardware_concurrency() unknown";
+  }
+#if defined(_WIN32)
+  if (available > 64 || hc > 64) {
+    GTEST_SKIP() << "more than one processor group";
+  }
+#endif
+  if (available < CpuSet::all().count()) {
+    GTEST_SKIP() << "process affinity is restricted";
+  }
+  EXPECT_EQ(available, hc);
+}
+
+TEST(CpuSet, GlobalThreadPoolDefaultsToAvailableCount) {
+  // Nothing in this binary resizes the global pool.
+  EXPECT_EQ(
+      static_cast<int32_t>(dispenso::globalThreadPool().numThreads()),
+      CpuSet::availableCount() - 1);
+}
+
+#if defined(__linux__)
+TEST(CpuSet, AvailableCountRespectsAffinity) {
+  cpu_set_t mask;
+  ASSERT_EQ(sched_getaffinity(0, sizeof(mask), &mask), 0);
+  int first = -1;
+  for (int c = 0; c < CPU_SETSIZE; ++c) {
+    if (CPU_ISSET(c, &mask)) {
+      first = c;
+      break;
+    }
+  }
+  ASSERT_GE(first, 0);
+  int32_t pinnedCount = 0;
+  std::thread t([&]() {
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(first, &one);
+    // sched_setaffinity(0, ...) pins the calling thread; Android has no pthread_setaffinity_np.
+    if (sched_setaffinity(0, sizeof(one), &one) == 0) {
+      pinnedCount = CpuSet::availableCount();
+    }
+  });
+  t.join();
+  EXPECT_EQ(pinnedCount, 1);
+}
+#endif // __linux__
+
 // =============================================================================
 // Topology Query Tests
 // =============================================================================
@@ -570,7 +668,7 @@ TEST(CpuSet, AllSetCoversAllNodeSets) {
   const auto& allSet = CpuSet::all();
   int32_t totalCpus = 0;
   int32_t numNodes = CpuSet::totalNumaNodes();
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
 
   for (int32_t n = 0; n < numNodes; ++n) {
     const auto& nodeSet = CpuSet::node(n);
@@ -593,8 +691,16 @@ TEST(CpuSet, CurrentHardwareThreadIsValid) {
   EXPECT_GE(cpu, 0);
   EXPECT_TRUE(CpuSet::all().contains(cpu));
 #elif defined(__APPLE__)
-  // macOS may return a valid CPU via _os_cpu_number, or -1 if unavailable
-  EXPECT_GE(cpu, -1);
+  // pthread_cpu_number_np (macOS 11+) reports the CPU; earlier systems report -1.
+#if defined(__clang__)
+  if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
+    EXPECT_GE(cpu, 0);
+  } else {
+    EXPECT_GE(cpu, -1);
+  }
+#else
+  EXPECT_GE(cpu, 0);
+#endif
   if (cpu >= 0) {
     EXPECT_TRUE(CpuSet::all().contains(cpu));
   }
@@ -622,15 +728,16 @@ TEST(CpuSet, L2GroupsAreNonEmpty) {
   for (const auto& group : l2Groups) {
     EXPECT_GT(group.cpus.size(), 0u) << "L2 group with cacheId=" << group.cacheId << " has no CPUs";
   }
-#elif defined(__FreeBSD__)
+#elif defined(__FreeBSD__) || defined(__APPLE__)
+  // Detected where the kernel reports cache clusters (Apple Silicon: the hw.perflevelN sysctls).
   if (l2Groups.empty()) {
-    GTEST_SKIP() << "No L2 cache groups detected on this FreeBSD machine";
+    GTEST_SKIP() << "No L2 cache groups detected on this machine";
   }
   for (const auto& group : l2Groups) {
     EXPECT_GT(group.cpus.size(), 0u) << "L2 group with cacheId=" << group.cacheId << " has no CPUs";
   }
 #else
-  // On unsupported platforms (e.g. macOS), l2CacheGroups() returns empty
+  // On unsupported platforms, l2CacheGroups() returns empty
   EXPECT_TRUE(l2Groups.empty());
 #endif
 }
@@ -676,7 +783,7 @@ TEST(CpuSet, L2GroupsCoverAllCpus) {
   }
 
   // All online CPUs should be covered
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
   const auto& allSet = CpuSet::all();
   for (int32_t i = 0; i < maxCpu; ++i) {
     if (allSet.contains(i)) {
@@ -699,7 +806,7 @@ TEST(CpuSet, L3GroupsCoverAllCpus) {
     }
   }
 
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
   const auto& allSet = CpuSet::all();
   for (int32_t i = 0; i < maxCpu; ++i) {
     if (allSet.contains(i)) {
@@ -716,9 +823,9 @@ TEST(CpuSet, L2GroupsAreSubsetsOfL3Groups) {
   }
 
   // Build L3 membership map: CPU -> L3 group index. Size by the actual max CPU
-  // ID across both group sets — CPU IDs can be sparse or exceed the online
-  // count, so hardware_concurrency() alone can under-size the vector.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // ID in all(), the L3 groups and the L2 groups (see cpuIdLimit), so no CPU indexes
+  // past the end.
+  int32_t maxCpu = cpuIdLimit();
   for (const auto& g : l3Groups) {
     for (int32_t cpu : g.cpus) {
       maxCpu = std::max(maxCpu, cpu + 1);
@@ -814,7 +921,7 @@ TEST_F(CpuSetBindTest, BindToRange) {
 
   // Find the first two online CPUs.
   int32_t cpu0 = -1, cpu1 = -1;
-  const int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  const int32_t maxCpu = cpuIdLimit();
   for (int32_t i = 0; i < maxCpu && cpu1 < 0; ++i) {
     if (allSet.contains(i)) {
       if (cpu0 < 0) {
@@ -892,10 +999,10 @@ TEST(CpuSet, BuildThreadGroupsCoversAllCpus) {
   auto groups = CpuSet::buildThreadGroups();
   const auto& allSet = CpuSet::all();
 
-  // CPU IDs can be sparse and exceed hardware_concurrency() on some platforms
-  // (e.g. Windows processor groups), so derive the scan limit from both the
-  // group data and hardware_concurrency() to cover all possible IDs.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // CPU IDs can be sparse and exceed the CPU count (e.g. Windows processor
+  // groups), so scan every ID in all() and in the thread groups (see cpuIdLimit) to
+  // cover all possible IDs.
+  int32_t maxCpu = cpuIdLimit();
   std::set<int32_t> covered;
   for (const auto& group : groups) {
     for (int32_t cpu : group.cpus) {
@@ -923,9 +1030,9 @@ TEST(CpuSet, BuildThreadGroupsNeverSplitsL2) {
   auto groups = CpuSet::buildThreadGroups();
 
   // Build group membership: CPU -> thread group index. Size by the actual max
-  // CPU ID across both group sets — CPU IDs can be sparse or exceed the online
-  // count, so hardware_concurrency() alone can under-size the vector.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // CPU ID in all(), the thread groups and the L2 groups (see cpuIdLimit), so
+  // no CPU indexes past the end.
+  int32_t maxCpu = cpuIdLimit();
   for (const auto& g : groups) {
     for (int32_t cpu : g.cpus) {
       maxCpu = std::max(maxCpu, cpu + 1);
@@ -966,10 +1073,10 @@ TEST(CpuSet, BuildThreadGroupsNeverCrossesL3) {
 
   auto groups = CpuSet::buildThreadGroups();
 
-  // Build L3 membership. Size by the actual max CPU ID across both group sets —
-  // CPU IDs can be sparse or exceed the online count, so hardware_concurrency()
-  // alone can under-size the vector.
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  // Build L3 membership. Size by the actual max CPU ID in all(), the L3 groups
+  // and the thread groups, so no CPU indexes past the end (CPU IDs can be
+  // sparse or exceed the CPU count; see cpuIdLimit).
+  int32_t maxCpu = cpuIdLimit();
   for (const auto& g : l3Groups) {
     for (int32_t cpu : g.cpus) {
       maxCpu = std::max(maxCpu, cpu + 1);
@@ -1068,7 +1175,7 @@ TEST(CpuSet, BuildThreadGroupsClampsBelowL2Atom) {
   for (const auto& g : groups) {
     covered.insert(g.cpus.begin(), g.cpus.end());
   }
-  int32_t maxCpu = static_cast<int32_t>(std::thread::hardware_concurrency());
+  int32_t maxCpu = cpuIdLimit();
   const auto& allSet = CpuSet::all();
   for (int32_t i = 0; i < maxCpu; ++i) {
     if (allSet.contains(i)) {
@@ -1105,4 +1212,76 @@ TEST(CpuSet, BuildThreadGroupsCpusSortedWithinGroup) {
       EXPECT_LT(group.cpus[i - 1], group.cpus[i]) << "CPUs within group not sorted";
     }
   }
+}
+
+// =============================================================================
+// CPU -> node / cache group lookups and the current node
+// =============================================================================
+
+TEST(CpuSet, NumaNodeOfMatchesNodeSets) {
+  for (int32_t n = 0; n < CpuSet::totalNumaNodes(); ++n) {
+    const CpuSet& set = CpuSet::node(n);
+    for (int32_t c = 0, found = 0; found < set.count(); ++c) {
+      if (set.contains(c)) {
+        ++found;
+        EXPECT_EQ(CpuSet::numaNodeOf(c), n) << "cpu " << c;
+      }
+    }
+  }
+  EXPECT_EQ(CpuSet::numaNodeOf(-1), -1);
+  EXPECT_EQ(CpuSet::numaNodeOf(1 << 20), -1);
+}
+
+TEST(CpuSet, CacheGroupOfMatchesGroups) {
+  const auto& l2 = CpuSet::l2CacheGroups();
+  for (size_t g = 0; g < l2.size(); ++g) {
+    for (int32_t c : l2[g].cpus) {
+      EXPECT_EQ(CpuSet::l2GroupOf(c), static_cast<int32_t>(g)) << "cpu " << c;
+    }
+  }
+  const auto& l3 = CpuSet::l3CacheGroups();
+  for (size_t g = 0; g < l3.size(); ++g) {
+    for (int32_t c : l3[g].cpus) {
+      EXPECT_EQ(CpuSet::l3GroupOf(c), static_cast<int32_t>(g)) << "cpu " << c;
+    }
+  }
+  EXPECT_EQ(CpuSet::l2GroupOf(-1), -1);
+  EXPECT_EQ(CpuSet::l3GroupOf(1 << 20), -1);
+}
+
+TEST(CpuSet, CurrentNumaNodeIsValid) {
+  int32_t node = CpuSet::currentNumaNode();
+  EXPECT_GE(node, 0);
+  EXPECT_LT(node, CpuSet::totalNumaNodes());
+}
+
+TEST(CpuSet, CurrentNumaNodeMatchesCurrentCpuWhenBound) {
+  // Bound to one CPU, the thread cannot move between the two queries.
+#if defined(__APPLE__)
+  GTEST_SKIP() << "macOS cannot bind a thread to a CPU";
+#endif
+  int32_t cpu = CpuSet::currentHardwareThread();
+  if (cpu < 0 || CpuSet::numaNodeOf(cpu) < 0) {
+    GTEST_SKIP() << "current CPU or its node unknown on this platform";
+  }
+  std::thread t([cpu]() {
+    CpuSet one;
+    one.add(cpu);
+    if (!one.bindCurrentThread()) {
+      return;
+    }
+    EXPECT_EQ(CpuSet::currentHardwareThread(), cpu);
+    EXPECT_EQ(CpuSet::currentNumaNode(), CpuSet::numaNodeOf(cpu));
+  });
+  t.join();
+}
+
+TEST(CpuSet, ProactiveRefreshKeepsApproxValid) {
+  CpuSet::proactiveTryCacheCpuId();
+  int32_t approx = CpuSet::currentHardwareThreadApprox();
+  if (CpuSet::currentHardwareThread() >= 0) {
+    EXPECT_TRUE(CpuSet::all().contains(approx));
+  }
+  // Whether the query is cheap is a fixed property of the platform.
+  EXPECT_EQ(CpuSet::cpuQueryIsCheap(), CpuSet::cpuQueryIsCheap());
 }

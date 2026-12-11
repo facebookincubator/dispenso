@@ -6,6 +6,7 @@
  */
 
 #pragma once
+#include <dispenso/detail/job_region.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/graph.h>
 #include <dispenso/platform.h>
@@ -93,6 +94,96 @@ class ExecutorBase {
       }
       node = inlineNext;
     }
+  }
+
+  // Start nodes [lo, hi) of nodes: schedules the upper half of the range until at most grain
+  // remain, then runs those. From a pool thread the halves go to its work-stealing deque, so a
+  // graph with many start nodes spreads out in logarithmically many steals instead of one task
+  // per node through the pool's queue. While running the last grain, it splits again whenever its
+  // deque is empty (lazy binary splitting, Tzannes et al., PPoPP 2010): with cheap nodes thieves
+  // still find work and nothing more is split, and a run of expensive nodes keeps being divided
+  // while other threads are idle instead of running serially on one.
+  template <class N>
+  static void evaluateStartRange(
+      dispenso::ConcurrentTaskSet& tasks,
+      const Node* const* nodes,
+      size_t lo,
+      size_t hi,
+      size_t grain,
+      float poolRecursiveLoadFactor) {
+    while (hi - lo > grain) {
+      const size_t mid = lo + (hi - lo) / 2;
+      tasks.schedule(
+          [&tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor]() {
+            evaluateStartRange<N>(tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor);
+          },
+          false,
+          poolRecursiveLoadFactor);
+      hi = mid;
+    }
+    for (size_t i = lo; i < hi; ++i) {
+      if (hi - i >= 2 && !tasks.hasLocalBacklog()) {
+        const size_t mid = i + 1 + (hi - i - 1) / 2;
+        tasks.schedule(
+            [&tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor]() {
+              evaluateStartRange<N>(tasks, nodes, mid, hi, grain, poolRecursiveLoadFactor);
+            },
+            false,
+            poolRecursiveLoadFactor);
+        hi = mid;
+      }
+      evaluateNodeConcurrently(tasks, static_cast<const N*>(nodes[i]), poolRecursiveLoadFactor);
+    }
+  }
+
+  // Graph evaluation inside a job region. A thread runs a node, then continues with one newly
+  // ready dependent and spawns the others onto its deque, where idle participants steal them. Wide
+  // fan-outs are split in halves first (the upper half spawned as one task), so a node with many
+  // dependents, or a graph with many start nodes, spreads out in logarithmically many steals
+  // rather than overflowing one deque.
+  static constexpr size_t kRegionFanOutGrain = 8;
+
+  template <class N>
+  static void evaluateNodeInRegion(const N* node) {
+    while (node != nullptr) {
+      node->run();
+      node = takeReadyDependents(node, 0, node->dependents_.size());
+    }
+  }
+
+  // Decrements dependents [lo, hi) of node; spawns every one that became ready except the first,
+  // which it returns for the caller to run.
+  template <class N>
+  static const N* takeReadyDependents(const N* node, size_t lo, size_t hi) {
+    while (hi - lo > kRegionFanOutGrain) {
+      size_t mid = lo + (hi - lo) / 2;
+      jobSpawn([node, mid, hi]() { evaluateNodeInRegion(takeReadyDependents(node, mid, hi)); });
+      hi = mid;
+    }
+    const N* first = nullptr;
+    for (size_t i = lo; i < hi; ++i) {
+      const N& d = static_cast<const N&>(*node->dependents_[i]);
+      if (decNumIncompletePredecessors(d, std::memory_order_acq_rel)) {
+        if (first == nullptr) {
+          first = &d;
+        } else {
+          const N* dep = &d;
+          jobSpawn([dep]() { evaluateNodeInRegion(dep); });
+        }
+      }
+    }
+    return first;
+  }
+
+  // Evaluates nodes [lo, hi) of a list of ready nodes, splitting the range in halves.
+  template <class N>
+  static void evaluateNodesInRegion(const Node* const* nodes, size_t lo, size_t hi) {
+    while (hi - lo > 1) {
+      size_t mid = lo + (hi - lo) / 2;
+      jobSpawn([nodes, mid, hi]() { evaluateNodesInRegion<N>(nodes, mid, hi); });
+      hi = mid;
+    }
+    evaluateNodeInRegion(static_cast<const N*>(nodes[lo]));
   }
 
   static void appendGroup(

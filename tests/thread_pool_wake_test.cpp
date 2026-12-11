@@ -8,6 +8,7 @@
 #include <dispenso/detail/thread_pool_wake.h>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -26,27 +27,27 @@ TEST(PoolWakeState, ConstructionZeroThreads) {
 }
 
 TEST(PoolWakeState, ConstructionBasic) {
-  PoolWakeState state(16, 8);
+  PoolWakeState state(16);
   EXPECT_EQ(state.numThreads(), 16);
   EXPECT_EQ(state.numGroups(), 2);
   EXPECT_EQ(state.groupSize(), 8);
 }
 
 TEST(PoolWakeState, ConstructionMultipleGroups) {
-  PoolWakeState state(64, 8);
+  PoolWakeState state(64);
   EXPECT_EQ(state.numThreads(), 64);
   EXPECT_EQ(state.numGroups(), 8);
   EXPECT_EQ(state.groupSize(), 8);
 }
 
 TEST(PoolWakeState, ConstructionPartialLastGroup) {
-  PoolWakeState state(20, 8);
+  PoolWakeState state(20);
   EXPECT_EQ(state.numThreads(), 20);
   EXPECT_EQ(state.numGroups(), 3);
 }
 
 TEST(PoolWakeState, ConstructionCustomGroupSize) {
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   EXPECT_EQ(state.numThreads(), 32);
   EXPECT_EQ(state.numGroups(), 4);
   EXPECT_EQ(state.groupSize(), 8);
@@ -61,15 +62,15 @@ TEST(PoolWakeState, EnterExitSleep) {
 
   // Initially no one is sleeping
   EXPECT_EQ(state.totalSleeping(), 0);
-  EXPECT_FALSE(state.tryClaimSleeper(0));
+  EXPECT_FALSE(state.isSleeping(0));
 
-  // Enter sleep
   state.enterSleep(0);
   EXPECT_EQ(state.totalSleeping(), 1);
-  EXPECT_TRUE(state.tryClaimSleeper(0));
+  EXPECT_TRUE(state.isSleeping(0));
 
-  // After claim, the bit is cleared — second claim fails
-  EXPECT_FALSE(state.tryClaimSleeper(0));
+  state.exitSleep(0);
+  EXPECT_EQ(state.totalSleeping(), 0);
+  EXPECT_FALSE(state.isSleeping(0));
 }
 
 TEST(PoolWakeState, ExitSleepClearsBit) {
@@ -80,8 +81,8 @@ TEST(PoolWakeState, ExitSleepClearsBit) {
   state.exitSleep(5);
   EXPECT_EQ(state.totalSleeping(), 0);
 
-  // Bit was cleared by exitSleep — claim should fail
-  EXPECT_FALSE(state.tryClaimSleeper(5));
+  EXPECT_FALSE(state.isSleeping(5));
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
 TEST(PoolWakeState, MultipleSleepers) {
@@ -91,24 +92,34 @@ TEST(PoolWakeState, MultipleSleepers) {
   state.enterSleep(5);
   state.enterSleep(15);
 
-  EXPECT_TRUE(state.tryClaimSleeper(0));
-  EXPECT_TRUE(state.tryClaimSleeper(5));
-  EXPECT_TRUE(state.tryClaimSleeper(15));
+  EXPECT_EQ(state.totalSleeping(), 3);
+  EXPECT_TRUE(state.isSleeping(0));
+  EXPECT_TRUE(state.isSleeping(5));
+  EXPECT_TRUE(state.isSleeping(15));
+  EXPECT_FALSE(state.isSleeping(1));
 
-  // All claimed
-  EXPECT_FALSE(state.tryClaimSleeper(0));
-  EXPECT_FALSE(state.tryClaimSleeper(5));
-  EXPECT_FALSE(state.tryClaimSleeper(15));
+  // One claim per sleeper, then none to spare.
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_GE(state.claimAndWakeOne(), 0);
+  }
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
 TEST(PoolWakeState, SleepersAcrossGroups) {
-  PoolWakeState state(32, 16);
+  PoolWakeState state(32);
 
   state.enterSleep(0); // Group 0
-  state.enterSleep(16); // Group 1
+  state.enterSleep(16); // Group 2
 
-  EXPECT_TRUE(state.tryClaimSleeper(0));
-  EXPECT_TRUE(state.tryClaimSleeper(16));
+  EXPECT_TRUE(state.isSleeping(0));
+  EXPECT_TRUE(state.isSleeping(16));
+  // One claim lands in each group.
+  int32_t a = state.claimAndWakeOne();
+  int32_t b = state.claimAndWakeOne();
+  ASSERT_GE(a, 0);
+  ASSERT_GE(b, 0);
+  EXPECT_NE(a / PoolWakeState::kGroupSize, b / PoolWakeState::kGroupSize);
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
 }
 
 // =============================================================================
@@ -128,7 +139,7 @@ TEST(PoolWakeState, CascadeWakeSeedNoSleepers) {
 
 TEST(PoolWakeState, CascadeWakeSeedWakesSeedGroup) {
   // 32 threads, gs=8, 4 groups. Sleeper in g0 ensures producer wakes g0.
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   state.enterSleep(2);
   uint32_t epochBefore = state.waiterFor(2).current();
 
@@ -141,8 +152,8 @@ TEST(PoolWakeState, CascadeWakeSeedZero) {
   PoolWakeState state(16);
   state.enterSleep(0);
   EXPECT_FALSE(state.cascadeWakeSeed(0));
-  // Thread 0 should still be marked sleeping (no bit cleared).
-  EXPECT_TRUE(state.tryClaimSleeper(0));
+  // Thread 0 is still sleeping.
+  EXPECT_TRUE(state.isSleeping(0));
 }
 
 // =============================================================================
@@ -161,8 +172,15 @@ TEST(PoolWakeState, ClaimAndWakeOneReturnsIndex) {
   // Epoch should be bumped
   EXPECT_NE(state.waiterFor(3).current(), epochBefore);
 
-  // Bit should be cleared (claimed)
-  EXPECT_FALSE(state.tryClaimSleeper(3));
+  // Its wake is in flight: no second claim until it is taken up, and the sleeper stays marked
+  // asleep until it leaves its wait itself.
+  EXPECT_EQ(state.claimAndWakeOne(), -1);
+  EXPECT_TRUE(state.isSleeping(3));
+
+  // Once it wakes, the wake is taken up; asleep again, it can be claimed again.
+  state.exitSleep(3);
+  state.enterSleep(3);
+  EXPECT_EQ(state.claimAndWakeOne(), 3);
 }
 
 TEST(PoolWakeState, ClaimAndWakeOneNoSleepers) {
@@ -184,10 +202,10 @@ TEST(PoolWakeState, ClaimAndWakeOneNoDuplicate) {
 }
 
 TEST(PoolWakeState, WakeRangeWakesInRange) {
-  PoolWakeState state(32, 16); // groupSize 16 → group 0: 0..15, group 1: 16..31
+  PoolWakeState state(32); // groups of 8: group 0 is 0..7, group 2 is 16..23
 
   state.enterSleep(0); // group 0
-  state.enterSleep(16); // group 1
+  state.enterSleep(16); // group 2
 
   uint32_t eGroup0 = state.waiterFor(0).current();
   uint32_t eGroup1 = state.waiterFor(16).current();
@@ -199,7 +217,7 @@ TEST(PoolWakeState, WakeRangeWakesInRange) {
   state.wakeRange(8);
 
   EXPECT_NE(state.waiterFor(0).current(), eGroup0); // group 0 woken
-  EXPECT_EQ(state.waiterFor(16).current(), eGroup1); // group 1 untouched
+  EXPECT_EQ(state.waiterFor(16).current(), eGroup1); // group 2 untouched
 }
 
 // =============================================================================
@@ -208,7 +226,7 @@ TEST(PoolWakeState, WakeRangeWakesInRange) {
 
 TEST(PoolWakeState, CascadeWakeSeedPartialCount) {
   // gs=8, 32 threads, 4 groups. With count=16, only g0 and g1 are in range.
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   state.enterSleep(0); // g0
   state.enterSleep(8); // g1
   state.enterSleep(16); // g2 — OUT of range for count=16
@@ -229,7 +247,7 @@ TEST(PoolWakeState, CascadeTargetForLevel1) {
   // 32 threads, gs=8, 4 groups.
   // Level 1: g0's threads 0..7 cascade to g1..g4 (but only 3 cascade slots
   // are filled since there are only 3 other groups).
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
 
   // g0's threads cascade to the level-1 targets g1, g2, g3.
   EXPECT_EQ(state.cascadeTargetFor(0, 32), 1);
@@ -243,7 +261,7 @@ TEST(PoolWakeState, CascadeTargetForLevel1) {
 TEST(PoolWakeState, CascadeTargetForCountGate) {
   // gs=8, 32 threads. With count=16 only g0/g1 are in range; cascade
   // targets that point at g2/g3 should be filtered out.
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
 
   EXPECT_EQ(state.cascadeTargetFor(0, 32), 1);
   EXPECT_EQ(state.cascadeTargetFor(0, 16), 1); // g1 still in range
@@ -253,7 +271,7 @@ TEST(PoolWakeState, CascadeTargetForCountGate) {
 
 TEST(PoolWakeState, CascadeTargetForLevel2) {
   // 192 threads, gs=8, 24 groups. Forces level-2 cascade.
-  PoolWakeState state(192, 8);
+  PoolWakeState state(192);
 
   // Level 1: g0's 8 threads cascade to g1..g8.
   for (int i = 0; i < 8; ++i) {
@@ -274,7 +292,7 @@ TEST(PoolWakeState, CascadeTargetForLevel2) {
 }
 
 TEST(PoolWakeState, CascadeWakeIndividualGroup) {
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   // Sleeper in g2 should be woken via cascadeWake(g2).
   state.enterSleep(16);
   uint32_t before = state.waiterFor(16).current();
@@ -283,7 +301,7 @@ TEST(PoolWakeState, CascadeWakeIndividualGroup) {
 }
 
 TEST(PoolWakeState, CascadeWakeEmptyGroupOnlyBumps) {
-  PoolWakeState state(32, 8);
+  PoolWakeState state(32);
   // No sleepers in g2 — cascadeWake should still bump (no syscall).
   uint32_t before = state.waiterFor(16).current();
   state.cascadeWake(2);
@@ -299,12 +317,12 @@ TEST(PoolWakeState, ConcurrentClaimNoDuplicateWake) {
 
   state.enterSleep(5);
 
-  // Multiple threads try to claim the same sleeper
+  // Multiple threads try to claim a wake for the one sleeper
   std::atomic<int32_t> claimCount{0};
   std::vector<std::thread> threads;
   for (int i = 0; i < 8; ++i) {
     threads.emplace_back([&state, &claimCount]() {
-      if (state.tryClaimSleeper(5)) {
+      if (state.claimAndWakeOne() >= 0) {
         claimCount.fetch_add(1, std::memory_order_relaxed);
       }
     });
@@ -373,4 +391,196 @@ TEST(PoolWakeState, WakeAllBumpsEpochsAndDrains) {
     state.exitSleep(i);
   }
   EXPECT_EQ(state.totalSleeping(), 0);
+}
+
+// Sleepers park and wake through the same epoch protocol as pool threads. However the futex picks
+// which waiter a claim wakes, no sleeper may be left unclaimable: once everyone is parked again,
+// one claim per sleeper must succeed and wake them all, long before their wait would time out.
+TEST(PoolWakeState, ClaimsDoNotStrandSleepers) {
+  constexpr int32_t kThreads = 8;
+  constexpr uint64_t kLongWaitUs = 10'000'000;
+  PoolWakeState state(kThreads);
+  std::atomic<bool> reSleep{true};
+  std::atomic<bool> stop{false};
+  std::atomic<int64_t> wakes{0};
+  std::vector<std::atomic<int32_t>> wokeAfterChurn(kThreads);
+  for (auto& w : wokeAfterChurn) {
+    w.store(0);
+  }
+
+  std::vector<std::thread> workers;
+  for (int32_t i = 0; i < kThreads; ++i) {
+    workers.emplace_back([&, i]() {
+      while (!stop.load(std::memory_order_acquire)) {
+        uint32_t epoch = state.waiterFor(i).current();
+        state.enterSleep(i);
+        state.waiterFor(i).waitFor(epoch, kLongWaitUs);
+        state.exitSleep(i);
+        wakes.fetch_add(1, std::memory_order_acq_rel);
+        if (!reSleep.load(std::memory_order_acquire)) {
+          wokeAfterChurn[static_cast<size_t>(i)].store(1, std::memory_order_release);
+          // Sleep, not yield: on a small machine running other tests, threads spinning on yield
+          // can starve a just-woken sleeper for seconds (seen on a 4-vCPU FreeBSD VM).
+          while (!stop.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+        }
+      }
+    });
+  }
+
+  auto waitUntil = [](auto&& done, std::chrono::milliseconds limit) {
+    auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!done()) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return true;
+  };
+
+  // Churn: claims while sleepers keep waking and parking again.
+  for (int r = 0; r < 2000; ++r) {
+    waitUntil([&] { return state.totalSleeping() > 0; }, std::chrono::milliseconds(1000));
+    int64_t before = wakes.load(std::memory_order_acquire);
+    if (state.claimAndWakeOne() >= 0) {
+      waitUntil(
+          [&] { return wakes.load(std::memory_order_acquire) > before; },
+          std::chrono::milliseconds(1000));
+    }
+  }
+
+  // Everyone parked again: all counted asleep and nobody woken for a while (a sleeper counts as
+  // asleep before it blocks, and returns at once if its epoch went stale meanwhile). From now on
+  // a woken sleeper stays awake.
+  auto settled = [&] {
+    int64_t w = wakes.load(std::memory_order_acquire);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return state.totalSleeping() == kThreads && wakes.load(std::memory_order_acquire) == w;
+  };
+  EXPECT_TRUE(waitUntil(settled, std::chrono::milliseconds(5000)))
+      << state.totalSleeping() << " of " << kThreads << " asleep, " << wakes.load() << " wakes";
+  reSleep.store(false, std::memory_order_release);
+  EXPECT_EQ(state.totalSleeping(), kThreads);
+
+  // One claim per sleeper, until a claim finds nobody left to wake. Where a group's wake wakes all
+  // its waiters (Windows' WakeByAddressAll), the first claim already wakes everyone, and the
+  // sleepers leaving their waits leave later claims nothing to take; that is not a strand. The
+  // check below is the guarantee: every sleeper wakes long before its wait would time out.
+  int32_t claimed = 0;
+  for (int32_t k = 0; k < kThreads && state.claimAndWakeOne() >= 0; ++k) {
+    ++claimed;
+  }
+  EXPECT_GE(claimed, 1);
+  EXPECT_TRUE(waitUntil(
+      [&] {
+        for (auto& w : wokeAfterChurn) {
+          if (!w.load(std::memory_order_acquire)) {
+            return false;
+          }
+        }
+        return true;
+      },
+      std::chrono::milliseconds(2000)));
+
+  // Wake the group's futex directly, so even a stranded sleeper (invisible to the sleep mask)
+  // leaves its wait now rather than at its timeout.
+  stop.store(true, std::memory_order_release);
+  state.waiterFor(0).bumpAndWakeAll();
+  for (auto& t : workers) {
+    t.join();
+  }
+}
+
+// As ClaimsDoNotStrandSleepers, but the sleepers' waits time out after a few microseconds while
+// claims run, so sleepers often leave between a claim seeing them and the claim taking its wake.
+// Such a claim must not leave behind a wake that nobody takes up: once everyone is parked again
+// with long waits, one claim per sleeper must still succeed and wake them all.
+TEST(PoolWakeState, ClaimsRacingTimeoutsDoNotStrandSleepers) {
+  constexpr int32_t kThreads = 8;
+  constexpr uint64_t kShortWaitUs = 5;
+  constexpr uint64_t kLongWaitUs = 10'000'000;
+  for (int round = 0; round < 20; ++round) {
+    PoolWakeState state(kThreads);
+    std::atomic<bool> churn{true};
+    std::atomic<bool> reSleep{true};
+    std::atomic<bool> stop{false};
+    std::atomic<int64_t> wakes{0};
+    std::vector<std::atomic<int32_t>> woke(kThreads);
+    for (auto& w : woke) {
+      w.store(0);
+    }
+    std::vector<std::thread> workers;
+    for (int32_t i = 0; i < kThreads; ++i) {
+      workers.emplace_back([&, i]() {
+        while (!stop.load(std::memory_order_acquire)) {
+          const bool shortWait = churn.load(std::memory_order_acquire);
+          uint32_t epoch = state.waiterFor(i).current();
+          state.enterSleep(i);
+          state.waiterFor(i).waitFor(epoch, shortWait ? kShortWaitUs : kLongWaitUs);
+          state.exitSleep(i);
+          wakes.fetch_add(1, std::memory_order_acq_rel);
+          // Any exit once the claims begin counts, including from a churn-phase short wait: a
+          // thread preempted through the settle check can leave such a wait late and take up a
+          // claim's wake, which serves the group as the claim promises. It must not sleep again,
+          // or that claim would look stranded.
+          if (!reSleep.load(std::memory_order_acquire)) {
+            woke[static_cast<size_t>(i)].store(1, std::memory_order_release);
+            while (!stop.load(std::memory_order_acquire)) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+          }
+        }
+      });
+    }
+    auto waitUntil = [](auto&& done, std::chrono::milliseconds limit) {
+      auto deadline = std::chrono::steady_clock::now() + limit;
+      while (!done()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+          return false;
+        }
+        std::this_thread::yield();
+      }
+      return true;
+    };
+    auto churnUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+    while (std::chrono::steady_clock::now() < churnUntil) {
+      state.claimAndWakeOne();
+    }
+    churn.store(false, std::memory_order_release);
+    // Everyone parked with a long wait and nobody woken for a while.
+    auto settled = [&] {
+      int64_t w = wakes.load(std::memory_order_acquire);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      return state.totalSleeping() == kThreads && wakes.load(std::memory_order_acquire) == w;
+    };
+    ASSERT_TRUE(waitUntil(settled, std::chrono::milliseconds(5000)));
+    reSleep.store(false, std::memory_order_release);
+    // As above: claims until one finds nobody left; every sleeper must still wake.
+    int32_t claimed = 0;
+    for (int32_t k = 0; k < kThreads && state.claimAndWakeOne() >= 0; ++k) {
+      ++claimed;
+    }
+    EXPECT_GE(claimed, 1) << "round " << round;
+    EXPECT_TRUE(waitUntil(
+        [&] {
+          for (auto& w : woke) {
+            if (!w.load(std::memory_order_acquire)) {
+              return false;
+            }
+          }
+          return true;
+        },
+        std::chrono::milliseconds(2000)))
+        << "round " << round;
+    stop.store(true, std::memory_order_release);
+    state.waiterFor(0).bumpAndWakeAll();
+    for (auto& t : workers) {
+      t.join();
+    }
+    if (HasFailure()) {
+      break;
+    }
+  }
 }

@@ -38,7 +38,7 @@ import tarfile
 import tempfile
 import urllib.request
 
-GITHUB_REPO = "facebookincubator/dispenso"
+GITHUB_REPO = "dispenso-cpp/dispenso"
 MANAGERS = ["conan", "vcpkg", "homebrew", "macports"]
 
 # Upstream repos and default branch names for each manager
@@ -868,7 +868,7 @@ def ensure_conan_issue(version, github_user, dry_run):
 ### Package Details
 - **Name**: dispenso
 - **Version**: {version}
-- **Homepage**: https://github.com/facebookincubator/dispenso
+- **Homepage**: https://github.com/dispenso-cpp/dispenso
 - **License**: MIT
 
 ### Description
@@ -1484,7 +1484,8 @@ def update_homebrew(args, hashes, tarball_path):
 
         # Update url
         content = re.sub(
-            r'url\s+"https://github\.com/facebookincubator/dispenso/archive/refs/tags/v[^"]+\.tar\.gz"',
+            # Either organisation: formulas written before the move name the old one.
+            r'url\s+"https://github\.com/(?:facebookincubator|dispenso-cpp)/dispenso/archive/refs/tags/v[^"]+\.tar\.gz"',
             f'url "https://github.com/{GITHUB_REPO}/archive/refs/tags/v{version}.tar.gz"',
             content,
         )
@@ -1583,8 +1584,9 @@ def update_macports(args, hashes, tarball_path):
 
         # Update github.setup line version
         content = re.sub(
-            r"(github\.setup\s+facebookincubator\s+dispenso\s+)\S+(\s+v)",
-            rf"\g<1>{version}\2",
+            # Either organisation: portfiles written before the move name the old one.
+            r"(github\.setup\s+)(?:facebookincubator|dispenso-cpp)(\s+dispenso\s+)\S+(\s+v)",
+            rf"\g<1>dispenso-cpp\g<2>{version}\3",
             content,
         )
 
@@ -1696,7 +1698,7 @@ def pr_body_homebrew(version, tests_ran):
 -----
 
 - [x] AI was used to generate or assist with generating this PR. \
-A script ([update_package_managers.py](https://github.com/facebookincubator/dispenso/blob/main/scripts/update_package_managers.py)) \
+A script ([update_package_managers.py](https://github.com/dispenso-cpp/dispenso/blob/main/scripts/update_package_managers.py)) \
 was used to update the version, URL, and SHA256 in the formula. \
 The formula was verified locally before submission.
 
@@ -1704,7 +1706,7 @@ The formula was verified locally before submission.
 
 Update dispenso to {version}.
 
-[dispenso](https://github.com/facebookincubator/dispenso) is a high-performance \
+[dispenso](https://github.com/dispenso-cpp/dispenso) is a high-performance \
 C++ library for parallel programming from Meta. It provides work-stealing thread \
 pools, parallel for loops, futures, task graphs, pipelines, and concurrent containers. \
 Requires C++14, no external dependencies beyond pthreads."""
@@ -1760,7 +1762,7 @@ def pr_body_macports(version, tests_ran, tested_on=None):
 #### Description
 Update dispenso to version {version}.
 
-[dispenso](https://github.com/facebookincubator/dispenso) is a high-performance \
+[dispenso](https://github.com/dispenso-cpp/dispenso) is a high-performance \
 C++ parallel programming library from Meta.
 
 ###### Type(s)

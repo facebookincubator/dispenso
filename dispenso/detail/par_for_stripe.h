@@ -26,7 +26,7 @@
  * probe an exhausted stripe. Each worker also has a precomputed per-L3
  * mask (intersection of "all workers" and "workers in my L3 group")
  * stored once at init. The same-L3 fast path is:
- *     hasWorkMasks[k].load() & l3MaskWords[myIdx][k]
+ *     hasWorkMasks[k].load() & l3MaskWords[myIdx % numL3Rows][k]
  * then countTrailingZeros to pick a victim. The fallback (no same-L3
  * work) uses hasWorkMasks alone.
  *
@@ -60,6 +60,8 @@
 #include <cstring>
 #include <memory>
 #include <type_traits>
+
+#include <dispenso/detail/par_for_body.h>
 #include <vector>
 
 #include <dispenso/cpu_set.h>
@@ -77,7 +79,7 @@ namespace detail {
 // range). The claim succeeds only while next < end; if a claim races past
 // end, we just fail-and-retire the stripe as usual.
 template <typename IntegerT>
-struct alignas(kCacheLineSize) StripeCursor {
+struct DISPENSO_CACHELINE_ALIGNED StripeCursor {
   using WideT = typename std::conditional<std::is_signed<IntegerT>::value, int64_t, uint64_t>::type;
   WideT end;
   std::atomic<WideT> next;
@@ -88,7 +90,7 @@ struct alignas(kCacheLineSize) StripeCursor {
 
 // One 64-bit has-work mask word, cache-line-isolated so stealers from
 // different mask windows don't false-share.
-struct alignas(kCacheLineSize) HasWorkWord {
+struct DISPENSO_CACHELINE_ALIGNED HasWorkWord {
   std::atomic<uint64_t> bits{0};
 };
 
@@ -97,17 +99,18 @@ struct alignas(kCacheLineSize) HasWorkWord {
 // Memory layout: a single placement-new'd buffer holds:
 //   [stripes: numWorkers * StripeCursor]    (cache-line aligned)
 //   [hasWorkMasks: numMaskWords * HasWorkWord] (cache-line aligned)
-//   [l3MaskWords: numWorkers * numMaskWords * uint64_t]
+//   [l3MaskWords: numL3Rows * numMaskWords * uint64_t]
 // This avoids 3 separate heap allocations per parallel_for call.
 template <typename IntegerT>
 struct StripeState {
   StripeCursor<IntegerT>* stripes; // points into `buffer`
   HasWorkWord* hasWorkMasks; // points into `buffer`, numMaskWords entries
-  // Per-worker immutable L3 mask. l3MaskWords[myIdx * numMaskWords + k] is
-  // a bitmask over the workers in word k that share an L3 group with myIdx.
-  // (l3MaskWords[myIdx*M + (myIdx>>6)] has the (myIdx & 63) bit CLEAR so
-  // we don't self-probe.) Null if L3 topology is unavailable.
+  // Immutable L3 masks, one row per L3 group. Worker w belongs to group
+  // w % numL3Rows, and l3MaskWords[(w % numL3Rows) * numMaskWords + k] is a
+  // bitmask over the workers in word k of that group (w's own bit included;
+  // the steal scan masks it out). Null if L3 topology is unavailable.
   uint64_t* l3MaskWords;
+  uint32_t numL3Rows;
   // Backing buffer for the above (single allocation, alignedFree on destroy).
   void* buffer;
 
@@ -262,6 +265,9 @@ inline int32_t pickStripeFromMasks(
     for (uint32_t i = 0; i < numMaskWords; ++i) {
       uint32_t k = (scanWord + i) % numMaskWords;
       uint64_t bits = state.hasWorkMasks[k].bits.load(std::memory_order_relaxed) & myL3Mask[k];
+      if (myIdx >> 6 == k) {
+        bits &= ~(uint64_t{1} << (myIdx & 63));
+      }
       if (bits) {
         int bit = detail::countTrailingZeros(bits);
         scanWord = k;
@@ -300,7 +306,7 @@ inline void
 runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userState, F& f) {
   StripeStealerLocal sl = makeStripeStealerLocal(myIdx, state.numMaskWords);
   const uint64_t* myL3Mask = state.l3MaskWords
-      ? state.l3MaskWords + static_cast<size_t>(myIdx) * state.numMaskWords
+      ? state.l3MaskWords + static_cast<size_t>(myIdx % state.numL3Rows) * state.numMaskWords
       : nullptr;
 
   IntegerT b, e;
@@ -308,7 +314,7 @@ runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userSta
   // Drain own stripe via repeated fetch_add. Contiguous forward consumption
   // gives the prefetcher a clean stride.
   while (stripeClaim(state, myIdx, b, e)) {
-    f(userState, b, e);
+    runBody(f, userState, b, e);
   }
 
   // Own stripe done. Help peers via mask-driven steal scan with last-victim
@@ -321,7 +327,7 @@ runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userSta
     // (1) Warm-cache retry of last successful victim.
     if (sl.lastVictim >= 0) {
       if (stripeClaim(state, static_cast<uint32_t>(sl.lastVictim), b, e)) {
-        f(userState, b, e);
+        runBody(f, userState, b, e);
         continue;
       }
       sl.lastVictim = -1;
@@ -331,7 +337,7 @@ runStripeWorker(StripeState<IntegerT>& state, uint32_t myIdx, UserState& userSta
     int32_t v = pickStripeFromMasks(state, myIdx, myL3Mask, sl.scanWord);
     if (v >= 0) {
       if (stripeClaim(state, static_cast<uint32_t>(v), b, e)) {
-        f(userState, b, e);
+        runBody(f, userState, b, e);
         sl.lastVictim = v;
         continue;
       }
@@ -370,7 +376,10 @@ inline void initStripeState(
   state.granularity = std::max<uint32_t>(1, granularity);
 
   // Decide whether to allocate L3 masks (skip if topology unavailable).
-  const bool haveL3 = !::dispenso::CpuSet::l3CacheGroups().empty();
+  const auto& l3Groups = ::dispenso::CpuSet::l3CacheGroups();
+  const bool haveL3 = !l3Groups.empty();
+  state.numL3Rows =
+      static_cast<uint32_t>(std::min<size_t>(std::max<size_t>(1, l3Groups.size()), numWorkers));
 
   // Compute the single buffer layout. Each section is cache-line aligned
   // for safety (stripes and hasWorkMasks are inherently cache-line types;
@@ -379,7 +388,7 @@ inline void initStripeState(
   const size_t stripesBytes = sizeof(StripeCursor<IntegerT>) * numWorkers;
   const size_t hasWorkBytes = sizeof(HasWorkWord) * state.numMaskWords;
   const size_t l3MaskBytes =
-      haveL3 ? sizeof(uint64_t) * static_cast<size_t>(numWorkers) * state.numMaskWords : 0;
+      haveL3 ? sizeof(uint64_t) * static_cast<size_t>(state.numL3Rows) * state.numMaskWords : 0;
   // Pad each section to cache-line so the next section starts aligned.
   auto roundUp = [](size_t n, size_t align) { return (n + align - 1) & ~(align - 1); };
   const size_t off0 = 0;
@@ -401,33 +410,17 @@ inline void initStripeState(
     new (state.hasWorkMasks + k) HasWorkWord();
   }
 
-  // Build per-worker L3 masks. For each worker w, l3MaskWords[w*M + k] is
-  // a bit-per-worker mask of which workers in word k share an L3 group
-  // with w. We need each worker's L3 group id at init time — sample it
-  // here using the dispatching thread's view. (Workers haven't run yet,
-  // so we can't ask them; instead we walk the CpuSet groups and assign
-  // each worker an L3 by interleaving workers across groups. This is a
-  // heuristic — actual placement depends on the OS scheduler — but on a
-  // pool with reasonably-sticky threads it's close enough to be useful.)
-  //
-  // Simpler heuristic: each worker is assigned to L3 group (w % numL3Groups).
-  // Stable across calls; doesn't reflect actual OS thread placement but
-  // gives a deterministic locality grouping that should help.
+  // Build the L3 masks. Workers haven't run yet, so we can't ask them where
+  // they are; instead each worker is assigned to L3 group (w % numL3Rows).
+  // This is a heuristic (actual placement depends on the OS scheduler), but
+  // it is stable across calls and gives a deterministic locality grouping.
+  // One row per group keeps this O(numWorkers) rather than O(numWorkers^2).
   if (haveL3) {
     std::memset(state.l3MaskWords, 0, l3MaskBytes);
-    const auto& groups = ::dispenso::CpuSet::l3CacheGroups();
-    const uint32_t numL3 = static_cast<uint32_t>(std::max<size_t>(1, groups.size()));
-    for (uint32_t w = 0; w < numWorkers; ++w) {
-      uint32_t myGroup = w % numL3;
-      uint64_t* row = state.l3MaskWords + static_cast<size_t>(w) * state.numMaskWords;
-      for (uint32_t v = 0; v < numWorkers; ++v) {
-        if (v == w) {
-          continue; // never self-probe
-        }
-        if ((v % numL3) == myGroup) {
-          row[v >> 6] |= uint64_t{1} << (v & 63);
-        }
-      }
+    for (uint32_t v = 0; v < numWorkers; ++v) {
+      uint64_t* row =
+          state.l3MaskWords + static_cast<size_t>(v % state.numL3Rows) * state.numMaskWords;
+      row[v >> 6] |= uint64_t{1} << (v & 63);
     }
   }
 

@@ -5,131 +5,95 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include <chrono>
-#include <cmath>
+#if defined(_WIN32)
+#if !defined(WIN32_LEAN_AND_MEAN)
+#define WIN32_LEAN_AND_MEAN
+#endif
+#if !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif // _WIN32
 
-#include <dispenso/completion_event.h>
-#include <dispenso/latch.h>
-#include <dispenso/parallel_for.h>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif // __linux__
+
+#include <thread>
+
 #include <dispenso/priority.h>
-#include <dispenso/timing.h>
 
 #include <gtest/gtest.h>
 
-// NOTE: This isn't suitable for an automated unit test for multiple reasons.  With OS
-// scheduling we have some amount of nondeterminism.  Additionally, many (most?) machines will not
-// have permissions for kHigh and kRealtime priorities depending on OS and policies.
-//
-//  On Linux, with permissions appropriate, this test passes about 14/15 times.  On the single
-//  failure, I see an average sleep error like this:
-// Expected: (info[2].error()) >= (info[3].error()), actual: 5.25784e-05 vs 5.41972e-05
-// or about 50ish microseconds average error for both kHigh and kRealtime priorities.
+// This tests setCurrentThreadPriority(), which is deprecated. Only the 1.7 fixes are checked here;
+// what a priority level buys a thread under load is left to the tests of its replacement (see
+// docs/development/proposals/thread_priority.md).
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(disable : 4996)
+#endif
 
-using namespace std::chrono_literals;
+#if defined(__linux__)
+namespace {
+int threadNice() {
+  return getpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)));
+}
+} // namespace
 
-struct ThreadInfo {
-  uint64_t count = 0;
-  double sleepErrorSum = 0.0;
-  bool prioOk = false;
-
-  double error() const {
-    return sleepErrorSum / static_cast<double>(count);
-  }
-};
-
-void run(
-    size_t index,
-    ThreadInfo& info,
-    dispenso::CompletionEvent& notifier,
-    dispenso::Latch& started) {
-  switch (index) {
-    case 0:
-      info.prioOk = dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kLow);
-      break;
-    case 1:
-      info.prioOk = dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kNormal);
-      break;
-    case 2:
-      info.prioOk = dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kHigh);
-      break;
-    case 3:
-      info.prioOk = dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kRealtime);
-      break;
-    default:
-      info.prioOk = true;
-      break;
-  }
-
-  // Ensure all threads reach this point before we begin, so that we don't let the first threads
-  // make progress before the system is bogged down.
-  started.arrive_and_wait();
-
-  // Keep other threads busy.  If cores are idle, the result will be a crapshoot.
-  if (index > 3) {
-    while (!notifier.completed()) {
-      ++info.count;
-#if defined(DISPENSO_HAS_TSAN)
-      // In TSAN atomics are implemented via reader/writer locks, and I believe these are not
-      // guaranteeing progress.  We need to take some time out from the tight loop calling
-      // notifier.completed() in order to allow the atomic write to succeed.
-      std::this_thread::yield();
-#endif // TSAN
-    }
-    return;
-  }
-
-  while (true) {
-    double start = dispenso::getTime();
-    if (!notifier.waitFor(1ms)) {
-      double end = dispenso::getTime();
-      ++info.count;
-      info.sleepErrorSum += std::abs((end - start) - 1e-3);
+// Each level sets the thread's nice value outright: asking for kLow twice is still nice 10.
+TEST(Priority, LinuxNiceIsAbsolute) {
+  std::thread([]() {
+    ASSERT_TRUE(dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kLow));
+    EXPECT_EQ(threadNice(), 10);
+    ASSERT_TRUE(dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kLow));
+    EXPECT_EQ(threadNice(), 10);
+    // Back to kNormal needs the permission kHigh needs; without it the call fails and the
+    // thread stays where it was.
+    if (dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kNormal)) {
+      EXPECT_EQ(threadNice(), 0);
     } else {
-      break;
+      EXPECT_EQ(threadNice(), 10);
     }
-  }
+  }).join();
 }
 
-TEST(Priorty, PriorityGetsCycles) {
-  dispenso::ParForOptions options;
-  options.wait = false;
-
-  int overloadConcurrency = 2 * std::thread::hardware_concurrency();
-
-  if (sizeof(void*) == 4) {
-    overloadConcurrency = std::min(overloadConcurrency, 62);
-  }
-
-  dispenso::ThreadPool pool(std::max<dispenso::ssize_t>(10, overloadConcurrency));
-
-  std::vector<ThreadInfo> info(pool.numThreads());
-
-  dispenso::CompletionEvent stop;
-  dispenso::Latch started(static_cast<uint32_t>(pool.numThreads()));
-
-  dispenso::TaskSet tasks(pool);
-  dispenso::parallel_for(
-      tasks,
-      0,
-      pool.numThreads(),
-      [&info, &stop, &started](size_t index) { run(index, info[index], stop, started); },
-      options);
-
-  // Let threads wake about 5000 times.
-  std::this_thread::sleep_for(5s);
-
-  stop.notify();
-
-  tasks.wait();
-
-  for (auto& i : info) {
-    EXPECT_TRUE(i.prioOk) << "Failed for " << &i - info.data();
-  }
-
-#if !defined(DISPENSO_HAS_TSAN)
-  // TSAN messes with scheduling enough that all bets are off.
-  EXPECT_GE(info[0].error(), info[1].error());
-  EXPECT_GE(info[1].error(), info[2].error());
-  EXPECT_GE(info[2].error(), info[3].error());
-#endif // TSAN
+// Leaving kRealtime leaves SCHED_FIFO.
+TEST(Priority, LinuxLeavingRealtimeRestoresNormalScheduling) {
+  std::thread([]() {
+    if (!dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kRealtime)) {
+      GTEST_SKIP() << "no permission for SCHED_FIFO";
+    }
+    int policy;
+    struct sched_param param;
+    ASSERT_EQ(pthread_getschedparam(pthread_self(), &policy, &param), 0);
+    EXPECT_EQ(policy, SCHED_FIFO);
+    EXPECT_TRUE(dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kNormal));
+    ASSERT_EQ(pthread_getschedparam(pthread_self(), &policy, &param), 0);
+    EXPECT_EQ(policy, SCHED_OTHER);
+  }).join();
 }
+#endif // __linux__
+
+#if defined(_WIN32)
+// kRealtime reports success only when the process really is in the realtime class; without the
+// privilege Windows grants the high class instead, and kRealtime leaves the class as it was.
+TEST(Priority, WindowsRealtimeReportsWhatItGot) {
+  HANDLE process = GetCurrentProcess();
+  const DWORD before = GetPriorityClass(process);
+  std::thread([&]() {
+    bool ok = dispenso::setCurrentThreadPriority(dispenso::ThreadPriority::kRealtime);
+    DWORD after = GetPriorityClass(process);
+    if (ok) {
+      EXPECT_EQ(after, static_cast<DWORD>(REALTIME_PRIORITY_CLASS));
+    } else {
+      EXPECT_EQ(after, before);
+    }
+  }).join();
+  SetPriorityClass(process, before);
+}
+#endif // _WIN32

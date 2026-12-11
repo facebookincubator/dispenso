@@ -5,11 +5,14 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <numeric>
 #include <random>
+#include <vector>
 
 #include <dispenso/graph.h>
 #include <dispenso/graph_executor.h>
+#include <dispenso/parallel_for.h>
 #include <gtest/gtest.h>
 
 TEST(Graph, Simple) {
@@ -57,11 +60,11 @@ TEST(Graph, Simple) {
 
   EXPECT_EQ(g.numNodes(), 5);
 }
-enum class EvalMode : uint8_t { singleThread, parallelFor, concurrentTaskSet };
+enum class EvalMode : uint8_t { singleThread, parallelFor, concurrentTaskSet, jobRegion };
 
 template <class T>
 std::string modeName(const testing::TestParamInfo<typename T::ParamType>& info) {
-  static std::string names[3] = {"singleThread", "parallelFor", "concurrentTaskSet"};
+  static std::string names[4] = {"singleThread", "parallelFor", "concurrentTaskSet", "jobRegion"};
   return names[static_cast<uint8_t>(info.param)];
 }
 
@@ -78,6 +81,8 @@ class Executor {
       parallelForExecutor(taskSet, graph);
     } else if (mode == EvalMode::concurrentTaskSet) {
       concurrentTaskSetExecutor(concurrentTaskSet, graph);
+    } else if (mode == EvalMode::jobRegion) {
+      jobRegionExecutor(dispenso::globalThreadPool(), graph);
     }
   }
 
@@ -85,6 +90,7 @@ class Executor {
   dispenso::TaskSet taskSet;
   dispenso::ConcurrentTaskSet concurrentTaskSet;
   dispenso::ConcurrentTaskSetExecutor concurrentTaskSetExecutor;
+  dispenso::JobRegionExecutor jobRegionExecutor;
   dispenso::SingleThreadExecutor singleThreadExecutor;
   dispenso::ParallelForExecutor parallelForExecutor;
 };
@@ -97,6 +103,9 @@ struct ParallelForMode {
 };
 struct ConcurrentTaskSetMode {
   static constexpr EvalMode mode = EvalMode::concurrentTaskSet;
+};
+struct JobRegionMode {
+  static constexpr EvalMode mode = EvalMode::jobRegion;
 };
 
 // gtest allocates fixtures with plain new, which before C++17 ignores over-alignment, and these
@@ -285,7 +294,11 @@ TEST_P(TwoSubgraphs, PartialEvaluation) {
 INSTANTIATE_TEST_SUITE_P(
     GraphEvaluation,
     TwoSubgraphs,
-    testing::Values(EvalMode::singleThread, EvalMode::parallelFor, EvalMode::concurrentTaskSet),
+    testing::Values(
+        EvalMode::singleThread,
+        EvalMode::parallelFor,
+        EvalMode::concurrentTaskSet,
+        EvalMode::jobRegion),
     modeName<TwoSubgraphs>);
 
 class BiPropGraphTest : public testing::TestWithParam<EvalMode>,
@@ -405,7 +418,11 @@ TEST_P(BiPropGraphTest, SimpleEvaluation) {
 INSTANTIATE_TEST_SUITE_P(
     BiPropEvaluation,
     BiPropGraphTest,
-    testing::Values(EvalMode::singleThread, EvalMode::parallelFor, EvalMode::concurrentTaskSet),
+    testing::Values(
+        EvalMode::singleThread,
+        EvalMode::parallelFor,
+        EvalMode::concurrentTaskSet,
+        EvalMode::jobRegion),
     modeName<BiPropGraphTest>);
 
 template <class T>
@@ -493,9 +510,11 @@ using GraphCases = ::testing::Types<
     std::tuple<dispenso::Graph, SingleThreadMode>,
     std::tuple<dispenso::Graph, ParallelForMode>,
     std::tuple<dispenso::Graph, ConcurrentTaskSetMode>,
+    std::tuple<dispenso::Graph, JobRegionMode>,
     std::tuple<dispenso::BiPropGraph, SingleThreadMode>,
     std::tuple<dispenso::BiPropGraph, ParallelForMode>,
-    std::tuple<dispenso::BiPropGraph, ConcurrentTaskSetMode>>;
+    std::tuple<dispenso::BiPropGraph, ConcurrentTaskSetMode>,
+    std::tuple<dispenso::BiPropGraph, JobRegionMode>>;
 
 TYPED_TEST_SUITE(BigTree, GraphCases, );
 
@@ -1083,4 +1102,227 @@ TEST(GraphDepthGuard, ConcurrentTaskSetExecutor_DeepGraph) {
 
   // All 2*kDepth nodes must have executed
   EXPECT_EQ(executed.load(), 2 * kDepth);
+}
+
+TEST(GraphJobRegionExecutor, Simple) {
+  float v = 0.f;
+  float p = 0.f;
+  dispenso::Graph g;
+  dispenso::Node& N0 = g.addNode([&v]() { v += 1; });
+  dispenso::Node& N1 = g.addNode([&v]() { v *= 2; });
+  dispenso::Node& N2 = g.addNode([&p]() { p += 8; });
+  dispenso::Node& N3 = g.addNode([&p]() { p /= 2; });
+  dispenso::Node& N4 = g.addNode([&p, &v]() { v += p; });
+  N4.dependsOn(N1, N3);
+  N1.dependsOn(N0);
+  N3.dependsOn(N2);
+
+  dispenso::JobRegionExecutor executor;
+  for (int i = 0; i < 10; ++i) {
+    v = 0.f;
+    p = 0.f;
+    setAllNodesIncomplete(g);
+    executor(dispenso::globalThreadPool(), g);
+    EXPECT_EQ(v, 6.f);
+  }
+}
+
+TEST(GraphJobRegionExecutor, WideFanOutFanIn) {
+  constexpr int kWidth = 1000;
+  dispenso::Graph g;
+  std::atomic<int> count{0};
+  int total = 0;
+  dispenso::Node& root = g.addNode([&]() { count.store(0); });
+  dispenso::Node& sink = g.addNode([&]() { total = count.load(); });
+  for (int i = 0; i < kWidth; ++i) {
+    dispenso::Node& n = g.addNode([&]() { count.fetch_add(1, std::memory_order_relaxed); });
+    n.dependsOn(root);
+    sink.dependsOn(n);
+  }
+  dispenso::JobRegionExecutor executor;
+  setAllNodesIncomplete(g);
+  executor(dispenso::globalThreadPool(), g);
+  EXPECT_EQ(total, kWidth);
+}
+
+TEST(GraphJobRegionExecutor, DeepGraph) {
+  constexpr int kDepth = 2000;
+  dispenso::Graph g;
+  std::atomic<int> executed{0};
+  std::vector<dispenso::Node*> forks(kDepth);
+  std::vector<dispenso::Node*> leaves(kDepth);
+  for (int i = 0; i < kDepth; ++i) {
+    forks[i] = &g.addNode([&]() { executed.fetch_add(1, std::memory_order_relaxed); });
+    leaves[i] = &g.addNode([&]() { executed.fetch_add(1, std::memory_order_relaxed); });
+  }
+  for (int i = 0; i < kDepth; ++i) {
+    leaves[i]->dependsOn(*forks[i]);
+    if (i + 1 < kDepth) {
+      forks[i + 1]->dependsOn(*forks[i]);
+    }
+  }
+  dispenso::JobRegionExecutor executor;
+  setAllNodesIncomplete(g);
+  executor(dispenso::globalThreadPool(), g);
+  EXPECT_EQ(executed.load(), 2 * kDepth);
+}
+
+#if defined(__cpp_exceptions)
+TEST(GraphJobRegionExecutor, ExceptionPropagates) {
+  for (int round = 0; round < 10; ++round) {
+    dispenso::Graph g;
+    std::atomic<int> count{0};
+    dispenso::Node& n0 = g.addNode([&]() { count.fetch_add(1); });
+    dispenso::Node& n1 = g.addNode([&]() { throw GraphTestException(); });
+    dispenso::Node& n2 = g.addNode([&]() { count.fetch_add(1); });
+    n1.dependsOn(n0);
+    n2.dependsOn(n1);
+    dispenso::JobRegionExecutor executor;
+    setAllNodesIncomplete(g);
+    EXPECT_THROW(executor(dispenso::globalThreadPool(), g), GraphTestException);
+  }
+  dispenso::Graph g;
+  int result = 0;
+  g.addNode([&]() { result = 77; });
+  dispenso::JobRegionExecutor executor;
+  setAllNodesIncomplete(g);
+  executor(dispenso::globalThreadPool(), g);
+  EXPECT_EQ(result, 77);
+}
+#endif // __cpp_exceptions
+
+// A graph with many start nodes (a tree evaluated from its leaves, as graph_benchmark's big tree):
+// every node runs exactly once, and a dependent of them all runs after them, whether the executor
+// waits or the caller does.
+TEST(GraphConcurrentTaskSetExecutor, ManyStartNodes) {
+  static constexpr size_t kLeaves = 20000;
+  dispenso::Graph g;
+  std::vector<std::atomic<int>> runs(kLeaves);
+  std::atomic<int> sinkSawAll{0};
+  dispenso::Node& sink = g.addNode([&]() {
+    int all = 1;
+    for (auto& r : runs) {
+      all &= r.load(std::memory_order_relaxed) > 0;
+    }
+    sinkSawAll.fetch_add(all);
+  });
+  for (size_t i = 0; i < kLeaves; ++i) {
+    dispenso::Node& leaf = g.addNode([&runs, i]() { runs[i].fetch_add(1); });
+    sink.dependsOn(leaf);
+  }
+  dispenso::ConcurrentTaskSet tasks(dispenso::globalThreadPool());
+  dispenso::ConcurrentTaskSetExecutor executor;
+  for (int round = 0; round < 10; ++round) {
+    for (auto& r : runs) {
+      r.store(0);
+    }
+    sinkSawAll.store(0);
+    setAllNodesIncomplete(g);
+    const bool executorWaits = round % 2 == 0;
+    executor(tasks, g, executorWaits);
+    if (!executorWaits) {
+      tasks.wait();
+    }
+    for (auto& r : runs) {
+      ASSERT_EQ(r.load(), 1);
+    }
+    EXPECT_EQ(sinkSawAll.load(), 1);
+  }
+}
+
+#if defined(__cpp_exceptions)
+TEST(GraphExceptionSafety, ConcurrentTaskSetExecutor_ManyStartNodes) {
+  static constexpr size_t kLeaves = 20000;
+  dispenso::Graph g;
+  std::atomic<int> count{0};
+  for (size_t i = 0; i < kLeaves; ++i) {
+    g.addNode([&count, i]() {
+      if (i == kLeaves / 3) {
+        throw GraphTestException();
+      }
+      count.fetch_add(1);
+    });
+  }
+  dispenso::ConcurrentTaskSetExecutor executor;
+  for (int round = 0; round < 5; ++round) {
+    dispenso::ConcurrentTaskSet tasks(dispenso::globalThreadPool());
+    setAllNodesIncomplete(g);
+    EXPECT_THROW(executor(tasks, g), GraphTestException);
+  }
+  // The executor and pool are still usable.
+  dispenso::Graph ok;
+  int result = 0;
+  ok.addNode([&]() { result = 5; });
+  dispenso::ConcurrentTaskSet tasks(dispenso::globalThreadPool());
+  setAllNodesIncomplete(ok);
+  executor(tasks, ok);
+  EXPECT_EQ(result, 5);
+}
+#endif // __cpp_exceptions
+
+// Nodes that run parallel_for inside: the loop's fork-join job runs while the region is open, and
+// its join must not wait inside the region that is waiting on it.
+TEST(GraphJobRegionExecutor, NodesWithNestedParallelFor) {
+  constexpr int kNodes = 64;
+  static constexpr size_t kInner = 4096;
+  dispenso::Graph g;
+  std::vector<std::atomic<size_t>> sums(kNodes);
+  dispenso::Node& root = g.addNode([]() {});
+  for (int i = 0; i < kNodes; ++i) {
+    dispenso::Node& n = g.addNode([&sums, i]() {
+      dispenso::parallel_for(size_t{0}, kInner, [&sums, i](size_t j) {
+        sums[i].fetch_add(j, std::memory_order_relaxed);
+      });
+    });
+    n.dependsOn(root);
+  }
+  dispenso::JobRegionExecutor executor;
+  for (int round = 0; round < 20; ++round) {
+    for (auto& s : sums) {
+      s.store(0);
+    }
+    setAllNodesIncomplete(g);
+    executor(dispenso::globalThreadPool(), g);
+    for (auto& s : sums) {
+      EXPECT_EQ(s.load(), kInner * (kInner - 1) / 2);
+    }
+  }
+}
+
+// Joining two existing bidirectional sets merges them for every member: a graph built in an order
+// that merges sets must propagate exactly as one built node by node.
+TEST(BiPropGraph, MergingTwoSetsJoinsEveryMember) {
+  for (bool mergeOrder : {false, true}) {
+    int ran[4] = {0, 0, 0, 0};
+    dispenso::BiPropGraph g;
+    auto& n0 = g.addNode([&ran]() { ++ran[0]; });
+    auto& n1 = g.addNode([&ran]() { ++ran[1]; });
+    auto& n2 = g.addNode([&ran]() { ++ran[2]; });
+    auto& n3 = g.addNode([&ran]() { ++ran[3]; });
+    if (mergeOrder) {
+      n1.biPropDependsOn(n0); // {n0, n1}
+      n3.biPropDependsOn(n2); // {n2, n3}
+      n2.biPropDependsOn(n0); // merges the two
+    } else {
+      n1.biPropDependsOn(n0);
+      n2.biPropDependsOn(n0);
+      n3.biPropDependsOn(n2);
+    }
+    EXPECT_TRUE(n0.isSameSet(n1)) << "merge order " << mergeOrder;
+    EXPECT_TRUE(n1.isSameSet(n2)) << "merge order " << mergeOrder;
+    EXPECT_TRUE(n1.isSameSet(n3)) << "merge order " << mergeOrder;
+
+    dispenso::SingleThreadExecutor exec;
+    exec(g);
+    for (int& r : ran) {
+      r = 0;
+    }
+    n1.setIncomplete();
+    dispenso::ForwardPropagator propagate;
+    propagate(g);
+    exec(g);
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_EQ(ran[i], 1) << "node " << i << ", merge order " << mergeOrder;
+    }
+  }
 }

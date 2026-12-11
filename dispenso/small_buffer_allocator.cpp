@@ -6,12 +6,33 @@
  */
 
 #include <dispenso/detail/small_buffer_allocator_impl.h>
+#include <dispenso/detail/thread_state.h>
 #include <dispenso/small_buffer_allocator.h>
 
 #include <new>
 
 namespace dispenso {
 namespace detail {
+
+SmallBufferThreadCaches* smallBufferThreadCachesImpl() {
+  ThreadState& s = threadState();
+  SmallBufferThreadCaches& caches = s.caches;
+  if (!s.cachesBound) {
+    SmallBufferAllocator<4>::bindThreadCache(caches.bySize[0]);
+    SmallBufferAllocator<8>::bindThreadCache(caches.bySize[1]);
+    SmallBufferAllocator<16>::bindThreadCache(caches.bySize[2]);
+    SmallBufferAllocator<32>::bindThreadCache(caches.bySize[3]);
+    SmallBufferAllocator<64>::bindThreadCache(caches.bySize[4]);
+    SmallBufferAllocator<128>::bindThreadCache(caches.bySize[5]);
+    SmallBufferAllocator<256>::bindThreadCache(caches.bySize[6]);
+    s.cachesBound = true;
+  }
+  return &caches;
+}
+
+SmallBufferThreadCache& smallBufferThreadCacheEntry(size_t ordinal) {
+  return smallBufferThreadCachesImpl()->bySize[ordinal];
+}
 
 template <size_t kChunkSize>
 SmallBufferGlobals& getSmallBufferGlobals() {
@@ -95,6 +116,10 @@ size_t approxBytesAllocatedSmallBufferImpl(size_t ordinal) {
 template <size_t kChunkSize>
 SmallBufferAllocator<kChunkSize>::PerThreadQueuingData::~PerThreadQueuingData() {
   enqueue_bulk(buffers_, count_);
+  // The buffers are back in the central store; send any later use on this (exiting) thread
+  // through the library again.
+  count_ = 0;
+  smallBufferThreadCacheEntry(getOrdinal(kChunkSize)).limit = 0;
 
   DISPENSO_TSAN_ANNOTATE_IGNORE_WRITES_BEGIN();
   ptoken().~ProducerToken();

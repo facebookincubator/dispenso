@@ -5,10 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <deque>
 #include <list>
 #include <numeric>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -294,6 +296,37 @@ TEST(ForEach, Cascade) {
   }
 }
 
+// for_each inside for_each, started from several threads at once: every element of every inner
+// list is visited exactly once.
+TEST(ForEach, NestedFromConcurrentCallers) {
+  constexpr int kCallers = 4;
+  constexpr int kOuter = 64;
+  constexpr int kInner = 200;
+  std::vector<std::vector<std::list<int>>> hits(kCallers);
+  for (auto& outer : hits) {
+    outer.assign(kOuter, std::list<int>(kInner, 0));
+  }
+  std::vector<std::thread> callers;
+  for (int c = 0; c < kCallers; ++c) {
+    callers.emplace_back([c, &hits]() {
+      auto& outer = hits[static_cast<size_t>(c)];
+      dispenso::for_each(outer.begin(), outer.end(), [](std::list<int>& inner) {
+        dispenso::for_each_n(inner.begin(), inner.size(), [](int& hit) { ++hit; });
+      });
+    });
+  }
+  for (std::thread& t : callers) {
+    t.join();
+  }
+  for (const auto& outer : hits) {
+    for (const auto& inner : outer) {
+      for (int hit : inner) {
+        EXPECT_EQ(hit, 1);
+      }
+    }
+  }
+}
+
 static void testMaxThreads(size_t poolSize, uint32_t maxThreads, bool testWaitOption) {
   resetTestTid();
   size_t numAvailableThreads = poolSize + testWaitOption;
@@ -433,5 +466,108 @@ TEST(ForEachN, NonDefaultConstructibleIterator) {
 
   for (auto v : validated) {
     EXPECT_TRUE(v);
+  }
+}
+
+namespace {
+// A body that counts its calls in a mutable member of its own: correct only if no two threads call
+// the same copy (every copy's count is added to the total when the copy is destroyed).
+struct PerCopyCounter {
+  explicit PerCopyCounter(std::atomic<int64_t>& t) : total(&t) {}
+  PerCopyCounter(const PerCopyCounter& o) : total(o.total) {}
+  ~PerCopyCounter() {
+    total->fetch_add(count, std::memory_order_relaxed);
+  }
+  template <typename T>
+  void operator()(T&&) const {
+    ++count;
+  }
+  mutable int64_t count = 0;
+  std::atomic<int64_t>* total;
+};
+} // namespace
+
+TEST(ForEach, BodyCopiesAreNotShared) {
+  dispenso::ThreadPool pool(4);
+  std::vector<int> v(1000);
+  std::atomic<int64_t> total(0);
+  {
+    PerCopyCounter body(total);
+    for (int rep = 0; rep < 50; ++rep) {
+      dispenso::TaskSet tasks(pool);
+      dispenso::for_each_n(tasks, v.begin(), v.size(), body);
+    }
+  }
+  EXPECT_EQ(total.load(), 50 * 1000);
+}
+
+namespace {
+// A body whose copy constructor counts copies through its source, as some do: correct only if no
+// two copies are made at once (copies were all made on the submitting thread before fork-join
+// jobs). Counts copies that overlap another.
+struct CopyCountingBody {
+  struct Counts {
+    std::atomic<bool> copying{false};
+    std::atomic<int> overlaps{0};
+    int copies = 0; // not atomic: copies must not race
+  };
+  explicit CopyCountingBody(Counts& c) : counts(&c) {}
+  CopyCountingBody(const CopyCountingBody& o) : counts(o.counts) {
+    if (counts->copying.exchange(true)) {
+      counts->overlaps.fetch_add(1);
+    }
+    ++counts->copies;
+    for (int i = 0; i < 200; ++i) {
+      std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+    counts->copying.store(false);
+  }
+  template <typename T>
+  void operator()(T&&) const {}
+  Counts* counts;
+};
+} // namespace
+
+TEST(ForEach, BodyCopiesDoNotOverlap) {
+  dispenso::ThreadPool pool(8);
+  std::vector<int> v(1000);
+  std::list<int> l(1000);
+  CopyCountingBody::Counts counts;
+  CopyCountingBody body(counts);
+  for (int rep = 0; rep < 50; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::for_each_n(tasks, v.begin(), v.size(), body);
+    dispenso::for_each(tasks, l.begin(), l.end(), body);
+  }
+  EXPECT_GT(counts.copies, 0);
+  EXPECT_EQ(counts.overlaps.load(), 0);
+}
+
+namespace {
+// A body whose copies made from the outer loop's body run a loop of their own, on another pool,
+// with a body of the same type.
+struct LoopInCopyBody {
+  LoopInCopyBody(dispenso::ThreadPool& p, bool n) : other(&p), nest(n) {}
+  LoopInCopyBody(const LoopInCopyBody& o) : other(o.other), nest(false) {
+    if (o.nest) {
+      std::vector<int> v(64);
+      dispenso::TaskSet tasks(*other);
+      dispenso::for_each_n(tasks, v.begin(), v.size(), LoopInCopyBody(*other, false));
+    }
+  }
+  template <typename T>
+  void operator()(T&&) const {}
+  dispenso::ThreadPool* other;
+  bool nest;
+};
+} // namespace
+
+TEST(ForEach, BodyCopyMayRunALoop) {
+  dispenso::ThreadPool pool(4);
+  dispenso::ThreadPool other(4);
+  std::vector<int> v(1000);
+  for (int rep = 0; rep < 20; ++rep) {
+    dispenso::TaskSet tasks(pool);
+    dispenso::for_each_n(tasks, v.begin(), v.size(), LoopInCopyBody(other, true));
   }
 }

@@ -43,11 +43,15 @@ class TimedTask {
  public:
   TimedTask(const TimedTask&) = delete;
   /** Move constructor. */
-  TimedTask(TimedTask&& other) : impl_(std::move(other.impl_)) {}
+  TimedTask(TimedTask&& other) : impl_(std::move(other.impl_)), detached_(other.detached_) {}
 
   TimedTask& operator=(const TimedTask&) = delete;
   TimedTask& operator=(TimedTask&& other) {
-    impl_ = std::move(other.impl_);
+    if (this != &other) {
+      release();
+      impl_ = std::move(other.impl_);
+      detached_ = other.detached_;
+    }
     return *this;
   }
 
@@ -56,8 +60,7 @@ class TimedTask {
    * progress will complete).
    **/
   void cancel() {
-    impl_->timesToRun.store(0, std::memory_order_release);
-    impl_->flags.fetch_or(detail::kFFlagsCancelled, std::memory_order_release);
+    impl_->cancel();
   }
 
   /**
@@ -66,7 +69,7 @@ class TimedTask {
    * schedulable and any function resources are expected to outlive any other copy of the task.
    **/
   void detach() {
-    impl_->flags.fetch_or(detail::kFFlagsDetached, std::memory_order_release);
+    detached_ = true;
   }
 
   /**
@@ -86,19 +89,20 @@ class TimedTask {
    *
    **/
   ~TimedTask() {
-    if (!impl_ || impl_->flags.load(std::memory_order_acquire) & detail::kFFlagsDetached) {
-      return;
-    }
-    cancel();
-    while (impl_->inProgress.load(std::memory_order_acquire)) {
-    }
-    // Now we can safely destroy the underlying function.  We do this here because we can't risk
-    // that func may call code in it's destructor that may no longer be relevant after this
-    // TimedTask destructor completes.
-    impl_->func = {};
+    release();
   }
 
  private:
+  // Unless detached: cancels the task, waits for an invocation running on another thread, and
+  // destroys the callback, since it may refer to things that do not outlive this handle. An
+  // invocation still queued is skipped when it runs.
+  void release() {
+    if (!impl_ || detached_) {
+      return;
+    }
+    impl_->cancelAndRelease();
+  }
+
   template <typename Schedulable, typename F>
   TimedTask(
       Schedulable& sched,
@@ -117,6 +121,9 @@ class TimedTask {
                 type == TimedTaskType::kSteady)) {}
 
   std::shared_ptr<detail::TimedTaskImpl> impl_;
+  // Set by detach(). Only this handle reads it (the handle is move-only), so it lives here rather
+  // than in the shared state.
+  bool detached_ = false;
 
   friend class TimedTaskScheduler;
 }; // namespace dispenso
@@ -132,7 +139,11 @@ class TimedTaskScheduler {
   /**
    * Create a TimedTaskScheduler with specified priority
    *
-   * @param priority The priority to set.  For highest level of periodicity accuracy, use kRealtime.
+   * @param priority The priority to set.  kNormal (the default) is recommended: the scheduler
+   * thread already runs a little above normal threads where the OS allows that without
+   * privilege.  kHigh and kRealtime are not recommended (see priority.h): on Windows they raise the
+   * priority class of the whole process.  Where the OS refuses kRealtime (it needs privilege on
+   * Linux and an elevated process on Windows), the thread runs at kHigh if it can.
    * @note Priorities above kNormal should be used sparingly, and only short-running tasks should be
    * run inline to avoid bad OS responsivity.  When using a ThreadPool Schedulable, tasks can be
    * long running.
@@ -287,6 +298,11 @@ class TimedTaskScheduler {
 
   void kickOffTask(std::shared_ptr<detail::TimedTaskImpl> next, double curTime);
 
+  // The run loop's sleep until the next deadline (or until wake()), and its wake for a new task or
+  // shutdown.
+  uint32_t sleepFor(uint32_t curEpoch, double seconds);
+  void wake();
+
   struct Compare {
     bool operator()(
         const std::shared_ptr<detail::TimedTaskImpl>& a,
@@ -305,6 +321,12 @@ class TimedTaskScheduler {
       tasks_;
   bool running_{true};
   detail::EpochWaiter epoch_;
+#if defined(_WIN32)
+  // A high-resolution waitable timer and an auto-reset event that wake() sets, for sleeps shorter
+  // than the millisecond timeouts of the epoch wait (null where unavailable).
+  void* timer_ = nullptr;
+  void* wakeEvent_ = nullptr;
+#endif // _WIN32
   std::thread thread_;
   ThreadPriority priority_;
 };

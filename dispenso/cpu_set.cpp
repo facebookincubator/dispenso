@@ -32,16 +32,46 @@
 #include <sys/sysctl.h>
 #endif
 
-#if defined(__APPLE__)
-#include <dlfcn.h>
+#if defined(__linux__) && defined(__GLIBC__) && defined(__has_include)
+#if __has_include(<sys/rseq.h>)
+#include <sys/rseq.h>
+#if defined(RSEQ_SIG)
+#define DISPENSO_HAS_GLIBC_RSEQ 1
+#endif
+#endif
+#endif
 
 namespace {
-using OsCpuNumberFn = unsigned int (*)();
-OsCpuNumberFn resolveOsCpuNumber() {
-  return reinterpret_cast<OsCpuNumberFn>(dlsym(RTLD_DEFAULT, "_os_cpu_number"));
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+// The calling thread's rseq area as registered by the C library, or null if it registered none.
+// The kernel keeps the thread's current CPU (and, from Linux 6.3, NUMA node) in it, so reading
+// them is a plain load.
+inline const volatile uint32_t* rseqWords() {
+  if (__rseq_size == 0) {
+    return nullptr;
+  }
+  return reinterpret_cast<const volatile uint32_t*>(
+      static_cast<const char*>(__builtin_thread_pointer()) + __rseq_offset);
 }
+// Word indices in struct rseq: cpu_id_start, cpu_id, rseq_cs (2 words), flags, node_id, mm_cid.
+constexpr int kRseqCpuIdWord = 1;
+constexpr int kRseqNodeIdWord = 5;
+// __rseq_size is the size of the registered feature set; node_id is present when it covers it.
+constexpr unsigned kRseqNodeIdEnd = 24;
+#endif // DISPENSO_HAS_GLIBC_RSEQ
 } // namespace
-#endif
+
+#if defined(__APPLE__)
+#include <pthread.h>
+#include <sys/sysctl.h>
+#if !defined(__clang__)
+// pthread_cpu_number_np exists from macOS 11 / iOS 14.2. Clang checks that at run time with
+// __builtin_available; GCC has no such check, so it imports the function weakly instead: on an
+// older system the address is null rather than the program failing to load (a GCC build whose
+// deployment target is below macOS 11, e.g. for Intel Macs on 10.15).
+extern "C" int pthread_cpu_number_np(size_t* cpu_number_out) __attribute__((weak_import));
+#endif // !__clang__
+#endif // __APPLE__
 
 #include <algorithm>
 #include <cassert>
@@ -51,6 +81,9 @@ OsCpuNumberFn resolveOsCpuNumber() {
 #include <map>
 #include <string>
 
+// The topology tables below are built once and never destroyed (heap objects held by reference):
+// pool threads read them, and a pool's first thread may still be reading the topology while the
+// process exits and runs static destructors (a short-lived program that creates the global pool).
 namespace dispenso {
 
 namespace detail {
@@ -297,6 +330,15 @@ bool CpuSet::bindCurrentThread() const {
 }
 
 int32_t CpuSet::currentHardwareThread() {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+  // Linux with the C library's rseq registration: a plain load (~2 ns).
+  if (const volatile uint32_t* r = rseqWords()) {
+    int32_t cpu = static_cast<int32_t>(r[kRseqCpuIdWord]);
+    if (cpu >= 0) {
+      return cpu;
+    }
+  }
+#endif // DISPENSO_HAS_GLIBC_RSEQ
 #if defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 1301000)
   // Linux: sched_getcpu() uses the vDSO on modern kernels (~15 ns, no syscall).
   // FreeBSD (13.1+): sched_getcpu() is a syscall.
@@ -315,13 +357,17 @@ namespace {
 
 #if defined(__linux__)
 // Read a small file into a NUL-terminated buffer. Returns empty string on failure.
+//
+// A sysfs attribute is at most a page and comes back whole from the first read, so the buffer is a
+// page and a short read ends the loop: reading on to the zero-byte read at the end doubled the
+// reads (topology detection reads ~600 files, and sysfs syscalls cost 5-10 us each).
 std::vector<char> readSmallFile(int dirFd, const char* path) {
   int fd = ::openat(dirFd, path, O_RDONLY);
   if (fd < 0) {
     return {};
   }
 
-  constexpr ssize_t kChunkSize = 256;
+  constexpr ssize_t kChunkSize = 4096;
   std::vector<char> buf(kChunkSize + 1);
   ssize_t totalRead = 0;
 
@@ -334,6 +380,9 @@ std::vector<char> readSmallFile(int dirFd, const char* path) {
       break;
     }
     totalRead += n;
+    if (n < kChunkSize) {
+      break;
+    }
     buf.resize(static_cast<size_t>(totalRead) + kChunkSize + 1);
   }
   ::close(fd);
@@ -365,7 +414,7 @@ int32_t parseNodeDirName(const char* name) {
 #endif
 
 const std::vector<CpuSet>& getNumaSets() {
-  static const std::vector<CpuSet> numaSets = []() {
+  static const std::vector<CpuSet>& numaSets = *new std::vector<CpuSet>([]() {
     std::vector<CpuSet> sets;
 #if defined(__linux__)
     DIR* nodeDir = ::opendir("/sys/devices/system/node");
@@ -425,7 +474,7 @@ const std::vector<CpuSet>& getNumaSets() {
       sets.push_back(std::move(s));
     }
     return sets;
-  }();
+  }());
   return numaSets;
 }
 
@@ -489,62 +538,27 @@ int32_t readCacheId(int cpuDirFd, int32_t cpu, const char* indexStr) {
   return detail::parseIntClamped(idBuf.data());
 }
 
-// Whether cpu's `indexStr` cache entry is a unified or data cache at `level`.
+// Read the `level` of cpu's `indexStr` cache entry, or 0 if it has no readable level.
 //
 // The directory number is not the cache level. index2 is L2 on a conventional
 // x86 layout only because the kernel happened to enumerate L1d, L1i, L2, L3 in
 // that order; nothing guarantees it, and it does not hold generally. The level
 // has to come from the `level` file.
-//
-// Instruction caches are rejected because only unified and data caches describe
-// the sharing that scheduling cares about.
-bool cacheIndexMatchesLevel(int cpuDirFd, int32_t cpu, const char* indexStr, int level) {
+int cacheIndexLevel(int cpuDirFd, int32_t cpu, const char* indexStr) {
   char path[kCachePathMax];
   snprintf(path, sizeof(path), "cpu%d/cache/%s/level", cpu, indexStr);
   auto levelBuf = readSmallFile(cpuDirFd, path);
-  if (levelBuf.empty() || detail::parseIntClamped(levelBuf.data()) != level) {
-    return false;
-  }
-  snprintf(path, sizeof(path), "cpu%d/cache/%s/type", cpu, indexStr);
-  auto typeBuf = readSmallFile(cpuDirFd, path);
-  // An absent `type` is treated as usable; only an explicit "Instruction" is
-  // rejected.
-  return typeBuf.empty() || typeBuf[0] != 'I';
+  return levelBuf.empty() ? 0 : detail::parseIntClamped(levelBuf.data());
 }
 
-// Find cpu's cache directory at `level`, writing its name into `outIndex`.
-bool findCacheIndexForLevel(
-    int cpuDirFd,
-    int32_t cpu,
-    int level,
-    char (&outIndex)[kCacheIndexNameMax]) {
-  char dirPath[64];
-  snprintf(dirPath, sizeof(dirPath), "/sys/devices/system/cpu/cpu%d/cache", cpu);
-  DIR* dir = ::opendir(dirPath);
-  if (!dir) {
-    return false;
-  }
-  bool found = false;
-  while (struct dirent* entry = ::readdir(dir)) {
-    if (strncmp(entry->d_name, "index", 5) != 0) {
-      continue;
-    }
-    // Copied with a checked length rather than snprintf: d_name's capacity is
-    // platform-dependent (1024 on some systems), so a formatted copy cannot be
-    // proven non-truncating without assuming a size. A name that does not fit
-    // is not one of the "indexN" entries being looked for anyway.
-    const size_t nameLen = strlen(entry->d_name);
-    if (nameLen >= sizeof(outIndex)) {
-      continue;
-    }
-    if (cacheIndexMatchesLevel(cpuDirFd, cpu, entry->d_name, level)) {
-      memcpy(outIndex, entry->d_name, nameLen + 1);
-      found = true;
-      break;
-    }
-  }
-  ::closedir(dir);
-  return found;
+// Whether cpu's `indexStr` cache entry is an instruction cache. Those are rejected because only
+// unified and data caches describe the sharing that scheduling cares about. An absent `type` is
+// treated as usable; only an explicit "Instruction" is rejected.
+bool cacheIndexIsInstruction(int cpuDirFd, int32_t cpu, const char* indexStr) {
+  char path[kCachePathMax];
+  snprintf(path, sizeof(path), "cpu%d/cache/%s/type", cpu, indexStr);
+  auto typeBuf = readSmallFile(cpuDirFd, path);
+  return !typeBuf.empty() && typeBuf[0] == 'I';
 }
 
 // Read the shared_cpu_list for a CPU/cache into `outCpus` (CPU IDs in [0, maxCpu]).
@@ -570,36 +584,21 @@ bool readCacheCpuList(
   return true;
 }
 
-// Describe the cache containing `cpu` at `level`, or return false if the kernel
-// reports none for it.
-bool buildCacheGroupForCpu(
-    int cpuDirFd,
-    int32_t cpu,
-    int level,
-    int32_t maxCpuSeen,
-    CacheGroup& out) {
-  char indexStr[kCacheIndexNameMax];
-  if (!findCacheIndexForLevel(cpuDirFd, cpu, level, indexStr)) {
-    return false;
-  }
-  if (!readCacheCpuList(cpuDirFd, cpu, indexStr, maxCpuSeen, out.cpus) || out.cpus.empty()) {
-    return false;
-  }
-  const int32_t cacheId = readCacheId(cpuDirFd, cpu, indexStr);
-  out.cacheId = (cacheId >= 0) ? cacheId : out.cpus.front();
-  return true;
-}
+constexpr int kMaxCacheLevel = 4;
 
-#endif // __linux__
-
-// Parses L2 or L3 cache sharing groups (Linux sysfs, FreeBSD kern.sched.topology_spec).
-// cacheIndex: 2 for L2, 3 for L3
-std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
-  std::vector<CacheGroup> groups;
-#if defined(__linux__)
+// Cache sharing groups for levels 1 to kMaxCacheLevel (index level - 1), in one pass over the
+// CPUs: each CPU's cache directory is listed once and each entry's files read at most once. A CPU
+// that shares an earlier CPU's L1 data cache (an SMT sibling) shares its whole hierarchy, so it is
+// skipped: on a two-way SMT machine this reads half the CPUs. An entry's `type` is read only for a
+// level not yet found on this CPU, and its sharing list and ID only for a CPU in no group found so
+// far at that level (each L3 is read once, not once per core). Reading sysfs is slow (850 files and
+// 18 ms on a two-socket 112-thread Xeon before these skips, ~600 files after), so this runs once
+// per process.
+std::vector<std::vector<CacheGroup>> parseAllCacheGroups() {
+  std::vector<std::vector<CacheGroup>> out(kMaxCacheLevel);
   DIR* cpuDir = ::opendir("/sys/devices/system/cpu");
   if (!cpuDir) {
-    return groups;
+    return out;
   }
   int cpuDirFd = ::dirfd(cpuDir);
 
@@ -611,28 +610,90 @@ std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
   // distinct caches at one level cannot share a lowest CPU, so the key is
   // unique, and every CPU in a group reads the same shared_cpu_list, so they
   // all derive the same one.
-  std::map<int32_t, CacheGroup> byFirstCpu;
+  std::vector<std::map<int32_t, CacheGroup>> byFirstCpu(kMaxCacheLevel);
+  std::vector<char> sibling(static_cast<size_t>(maxCpuSeen) + 1, 0);
+  // inGroup[level - 1][cpu]: cpu is in a group already found at that level.
+  std::vector<std::vector<char>> inGroup(
+      kMaxCacheLevel, std::vector<char>(static_cast<size_t>(maxCpuSeen) + 1, 0));
   for (int32_t cpu : cpuIndices) {
-    CacheGroup group;
-    if (!buildCacheGroupForCpu(cpuDirFd, cpu, cacheIndex, maxCpuSeen, group)) {
+    if (sibling[static_cast<size_t>(cpu)]) {
       continue;
     }
-    // emplace keeps the first CPU's view and ignores later members of the same
-    // group, which is the deduplication this needs.
-    const int32_t key = group.cpus.front();
-    byFirstCpu.emplace(key, std::move(group));
+    char dirPath[64];
+    snprintf(dirPath, sizeof(dirPath), "/sys/devices/system/cpu/cpu%d/cache", cpu);
+    DIR* dir = ::opendir(dirPath);
+    if (!dir) {
+      continue;
+    }
+    // The first data or unified entry found at each level, as reading one level at a time did.
+    bool levelDone[kMaxCacheLevel] = {};
+    while (struct dirent* entry = ::readdir(dir)) {
+      if (strncmp(entry->d_name, "index", 5) != 0) {
+        continue;
+      }
+      // Copied with a checked length rather than snprintf: d_name's capacity is
+      // platform-dependent (1024 on some systems), so a formatted copy cannot be
+      // proven non-truncating without assuming a size. A name that does not fit
+      // is not one of the "indexN" entries being looked for anyway.
+      char indexStr[kCacheIndexNameMax];
+      const size_t nameLen = strlen(entry->d_name);
+      if (nameLen >= sizeof(indexStr)) {
+        continue;
+      }
+      memcpy(indexStr, entry->d_name, nameLen + 1);
+      const int level = cacheIndexLevel(cpuDirFd, cpu, indexStr);
+      if (level < 1 || level > kMaxCacheLevel || levelDone[level - 1] ||
+          cacheIndexIsInstruction(cpuDirFd, cpu, indexStr)) {
+        continue;
+      }
+      levelDone[level - 1] = true;
+      std::vector<char>& known = inGroup[static_cast<size_t>(level - 1)];
+      if (known[static_cast<size_t>(cpu)]) {
+        // An earlier CPU's list at this level included this one: the same group, already found.
+        continue;
+      }
+      CacheGroup group;
+      if (!readCacheCpuList(cpuDirFd, cpu, indexStr, maxCpuSeen, group.cpus) ||
+          group.cpus.empty()) {
+        continue;
+      }
+      const int32_t cacheId = readCacheId(cpuDirFd, cpu, indexStr);
+      group.cacheId = (cacheId >= 0) ? cacheId : group.cpus.front();
+      for (int32_t c : group.cpus) {
+        known[static_cast<size_t>(c)] = 1;
+      }
+      if (level == 1) {
+        for (int32_t c : group.cpus) {
+          if (c != cpu) {
+            sibling[static_cast<size_t>(c)] = 1;
+          }
+        }
+      }
+      // emplace keeps the first CPU's view and ignores later members of the same
+      // group, which is the deduplication this needs.
+      const int32_t key = group.cpus.front();
+      byFirstCpu[static_cast<size_t>(level - 1)].emplace(key, std::move(group));
+    }
+    ::closedir(dir);
   }
   ::closedir(cpuDir);
 
-  // Extract groups sorted by first CPU ID
-  groups.reserve(byFirstCpu.size());
-  for (auto& kv : byFirstCpu) {
-    groups.push_back(std::move(kv.second));
+  // The maps are ordered by first CPU ID, the order groups are returned in.
+  for (size_t l = 0; l < byFirstCpu.size(); ++l) {
+    out[l].reserve(byFirstCpu[l].size());
+    for (auto& kv : byFirstCpu[l]) {
+      out[l].push_back(std::move(kv.second));
+    }
   }
-  std::sort(groups.begin(), groups.end(), [](const CacheGroup& a, const CacheGroup& b) {
-    return a.cpus.front() < b.cpus.front();
-  });
-#elif defined(__FreeBSD__)
+  return out;
+}
+
+#endif // __linux__
+
+#if defined(__FreeBSD__)
+// Parses cache sharing groups at one level from kern.sched.topology_spec.
+std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
+  std::vector<CacheGroup> groups;
   size_t len = 0;
   if (sysctlbyname("kern.sched.topology_spec", nullptr, &len, nullptr, 0) == 0 && len > 0) {
     // Over-allocate by one so we can NUL-terminate at buf[len] without ever
@@ -643,18 +704,41 @@ std::vector<CacheGroup> parseCacheGroups(int cacheIndex) {
       groups = detail::parseCacheGroupsFromTopologySpec(std::string(buf.data()), cacheIndex);
     }
   }
-#endif // __linux__ || __FreeBSD__
   return groups;
+}
+#endif // __FreeBSD__
+
+using CacheGroupsByLevel = std::vector<std::vector<CacheGroup>>;
+
+// Groups for cache level 1 to 4 (data or unified), parsed on first use; empty otherwise.
+const std::vector<CacheGroup>& getCacheGroups(int level) {
+  static const std::vector<CacheGroup>& none = *new std::vector<CacheGroup>();
+  if (level < 1 || level > 4) {
+    return none;
+  }
+#if defined(__linux__)
+  static const CacheGroupsByLevel& all = *new CacheGroupsByLevel(parseAllCacheGroups());
+  return all[static_cast<size_t>(level - 1)];
+#elif defined(__FreeBSD__)
+  static const CacheGroupsByLevel& all = *new CacheGroupsByLevel([] {
+    CacheGroupsByLevel byLevel;
+    for (int l = 1; l <= 4; ++l) {
+      byLevel.push_back(parseCacheGroups(l));
+    }
+    return byLevel;
+  }());
+  return all[static_cast<size_t>(level - 1)];
+#else
+  return none;
+#endif
 }
 
 const std::vector<CacheGroup>& getL2Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroups(2);
-  return groups;
+  return getCacheGroups(2);
 }
 
 const std::vector<CacheGroup>& getL3Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroups(3);
-  return groups;
+  return getCacheGroups(3);
 }
 
 int32_t getNumNumaNodes() {
@@ -822,7 +906,7 @@ std::vector<int32_t> groupAffinityToCpuList(const GROUP_AFFINITY* masks, WORD gr
 }
 
 const std::vector<CpuSet>& getNumaSets() {
-  static const std::vector<CpuSet> numaSets = []() {
+  static const std::vector<CpuSet>& numaSets = *new std::vector<CpuSet>([]() {
     std::vector<CpuSet> sets;
     auto buf = getLogicalProcessorInfo(RelationNumaNode);
     if (buf.empty()) {
@@ -888,7 +972,7 @@ const std::vector<CpuSet>& getNumaSets() {
       sets.push_back(std::move(kv.second));
     }
     return sets;
-  }();
+  }());
   return numaSets;
 }
 
@@ -935,14 +1019,42 @@ std::vector<CacheGroup> parseCacheGroupsWin(int cacheLevel) {
   return groups;
 }
 
+// Groups for cache level 1 to 4 (data or unified), each parsed on first use; empty otherwise.
+const std::vector<CacheGroup>& getCacheGroups(int level) {
+  switch (level) {
+    case 1: {
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(1));
+      return groups;
+    }
+    case 2: {
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(2));
+      return groups;
+    }
+    case 3: {
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(3));
+      return groups;
+    }
+    case 4: {
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(parseCacheGroupsWin(4));
+      return groups;
+    }
+    default: {
+      static const std::vector<CacheGroup>& none = *new std::vector<CacheGroup>();
+      return none;
+    }
+  }
+}
+
 const std::vector<CacheGroup>& getL2Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroupsWin(2);
-  return groups;
+  return getCacheGroups(2);
 }
 
 const std::vector<CacheGroup>& getL3Groups() {
-  static const std::vector<CacheGroup> groups = parseCacheGroupsWin(3);
-  return groups;
+  return getCacheGroups(3);
 }
 
 int32_t getNumNumaNodes() {
@@ -1007,16 +1119,7 @@ bool CpuSet::contains(int32_t hardwareThread) const {
 int32_t CpuSet::count() const {
   int32_t n = 0;
   for (int32_t i = 0; i < kNumWords; ++i) {
-    // Portable popcount: __builtin_popcountll on GCC/Clang, loop fallback otherwise
-#if defined(__GNUC__) || defined(__clang__)
-    n += __builtin_popcountll(words_[i]);
-#else
-    uint64_t w = words_[i];
-    while (w) {
-      ++n;
-      w &= w - 1;
-    }
-#endif
+    n += detail::countSetBits(words_[i]);
   }
   return n;
 }
@@ -1027,8 +1130,20 @@ bool CpuSet::bindCurrentThread() const {
 
 int32_t CpuSet::currentHardwareThread() {
 #if defined(__APPLE__)
-  static const auto fn = resolveOsCpuNumber();
-  return fn ? static_cast<int32_t>(fn()) : -1;
+  // pthread_cpu_number_np is public from macOS 11 / iOS 14.2 and reads the CPU number without a
+  // syscall (~0.9 ns on Apple Silicon). The private _os_cpu_number is not an exported symbol.
+#if defined(__clang__)
+  if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
+#else
+  // GCC: weakly imported (see the declaration above), so null where the system lacks it.
+  if (&pthread_cpu_number_np != nullptr) {
+#endif
+    size_t cpu = 0;
+    if (pthread_cpu_number_np(&cpu) == 0) {
+      return static_cast<int32_t>(cpu);
+    }
+  }
+  return -1;
 #else
   return -1;
 #endif
@@ -1038,22 +1153,98 @@ namespace {
 const std::vector<CpuSet>& getNumaSets() {
   // Return a single-node fallback containing all CPUs so that node(0)
   // and all() work correctly on platforms without NUMA detection.
-  static const std::vector<CpuSet> fallback = []() {
+  static const std::vector<CpuSet>& fallback = *new std::vector<CpuSet>([]() {
     std::vector<CpuSet> sets;
     CpuSet s;
     s.addRange(0, static_cast<int32_t>(std::thread::hardware_concurrency()));
     sets.push_back(std::move(s));
     return sets;
-  }();
+  }());
   return fallback;
 }
-const std::vector<CacheGroup>& getL2Groups() {
-  static const std::vector<CacheGroup> empty;
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+// Apple Silicon: the hw.perflevelN sysctls give each performance level's CPU count and how many of
+// its CPUs share an L2 (a cluster). CPU numbers (pthread_cpu_number_np) run from the last level to
+// level 0, each level's clusters contiguous: on a 4P + 6E part, E = 0-5 and P = 6-9 (measured).
+// Level 1 groups are single CPUs (no SMT). Empty if anything does not add up.
+int32_t sysctlInt(const char* name) {
+  int32_t v = 0;
+  size_t len = sizeof(v);
+  return sysctlbyname(name, &v, &len, nullptr, 0) == 0 && len == sizeof(v) ? v : -1;
+}
+
+std::vector<CacheGroup> appleCacheGroups(int level) {
+  std::vector<CacheGroup> groups;
+  if (level != 1 && level != 2) {
+    return groups;
+  }
+  const int32_t levels = sysctlInt("hw.nperflevels");
+  const int32_t total = sysctlInt("hw.logicalcpu");
+  if (levels <= 0 || total <= 0) {
+    return groups;
+  }
+  std::vector<int32_t> count(static_cast<size_t>(levels)), perL2(static_cast<size_t>(levels));
+  int32_t sum = 0;
+  for (int32_t k = 0; k < levels; ++k) {
+    char name[64];
+    snprintf(name, sizeof(name), "hw.perflevel%d.logicalcpu", k);
+    count[static_cast<size_t>(k)] = sysctlInt(name);
+    snprintf(name, sizeof(name), "hw.perflevel%d.cpusperl2", k);
+    perL2[static_cast<size_t>(k)] = sysctlInt(name);
+    if (count[static_cast<size_t>(k)] <= 0 || perL2[static_cast<size_t>(k)] <= 0) {
+      return groups;
+    }
+    sum += count[static_cast<size_t>(k)];
+  }
+  if (sum != total) {
+    return groups;
+  }
+  int32_t cpu = 0;
+  int32_t nextId = 0;
+  for (int32_t k = levels - 1; k >= 0; --k) {
+    const int32_t n = count[static_cast<size_t>(k)];
+    const int32_t size = level == 1 ? 1 : perL2[static_cast<size_t>(k)];
+    for (int32_t b = 0; b < n; b += size) {
+      CacheGroup g;
+      g.cacheId = nextId++;
+      for (int32_t c = b; c < b + size && c < n; ++c) {
+        g.cpus.push_back(cpu + c);
+      }
+      groups.push_back(std::move(g));
+    }
+    cpu += n;
+  }
+  return groups;
+}
+#endif // Apple Silicon
+
+const std::vector<CacheGroup>& getCacheGroups(int level) {
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+  switch (level) {
+    case 1: {
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(appleCacheGroups(1));
+      return groups;
+    }
+    case 2: {
+      static const std::vector<CacheGroup>& groups =
+          *new std::vector<CacheGroup>(appleCacheGroups(2));
+      return groups;
+    }
+    default:
+      break;
+  }
+#else
+  (void)level;
+#endif
+  static const std::vector<CacheGroup>& empty = *new std::vector<CacheGroup>();
   return empty;
 }
+const std::vector<CacheGroup>& getL2Groups() {
+  return getCacheGroups(2);
+}
 const std::vector<CacheGroup>& getL3Groups() {
-  static const std::vector<CacheGroup> empty;
-  return empty;
+  return getCacheGroups(3);
 }
 int32_t getNumNumaNodes() {
   return 1;
@@ -1076,7 +1267,7 @@ const CpuSet& CpuSet::node(int32_t numaNode) {
 }
 
 const CpuSet& CpuSet::all() {
-  static const CpuSet set = []() {
+  static const CpuSet& set = *new CpuSet([]() {
     // Build from union of all NUMA nodes (handles non-contiguous CPU IDs)
     const auto& nodes = getNumaSets();
     if (!nodes.empty()) {
@@ -1098,7 +1289,7 @@ const CpuSet& CpuSet::all() {
     CpuSet s;
     s.addRange(0, static_cast<int32_t>(std::thread::hardware_concurrency()));
     return s;
-  }();
+  }());
   return set;
 }
 
@@ -1150,6 +1341,10 @@ const std::vector<CacheGroup>& CpuSet::l2CacheGroups() {
 
 const std::vector<CacheGroup>& CpuSet::l3CacheGroups() {
   return getL3Groups();
+}
+
+const std::vector<CacheGroup>& CpuSet::cacheGroups(int level) {
+  return getCacheGroups(level);
 }
 
 // =============================================================================
@@ -1329,4 +1524,92 @@ std::vector<ThreadGroup> CpuSet::buildThreadGroups(int32_t maxGroupSize) {
   return groups;
 }
 
+} // namespace dispenso
+
+namespace dispenso {
+namespace {
+// cpu -> group index tables, built once. -1 for CPUs in no group.
+template <typename Groups, typename CpusOf>
+std::vector<int32_t> buildCpuIndex(const Groups& groups, CpusOf cpusOf) {
+  int32_t maxCpu = -1;
+  for (const auto& g : groups) {
+    for (int32_t c : cpusOf(g)) {
+      maxCpu = std::max(maxCpu, c);
+    }
+  }
+  std::vector<int32_t> table(static_cast<size_t>(maxCpu + 1), -1);
+  for (size_t i = 0; i < groups.size(); ++i) {
+    for (int32_t c : cpusOf(groups[i])) {
+      if (c >= 0) {
+        table[static_cast<size_t>(c)] = static_cast<int32_t>(i);
+      }
+    }
+  }
+  return table;
+}
+
+std::vector<int32_t> cpusOfSet(const CpuSet& set) {
+  std::vector<int32_t> cpus;
+  const size_t n = static_cast<size_t>(set.count());
+  for (int32_t c = 0; cpus.size() < n && c < (1 << 16); ++c) {
+    if (set.contains(c)) {
+      cpus.push_back(c);
+    }
+  }
+  return cpus;
+}
+
+int32_t lookup(const std::vector<int32_t>& table, int32_t cpu) {
+  return cpu >= 0 && static_cast<size_t>(cpu) < table.size() ? table[static_cast<size_t>(cpu)] : -1;
+}
+} // namespace
+
+int32_t CpuSet::numaNodeOf(int32_t cpu) {
+  static const std::vector<int32_t>& table = *new std::vector<int32_t>([]() {
+    std::vector<std::vector<int32_t>> nodes;
+    for (int32_t n = 0; n < totalNumaNodes(); ++n) {
+      nodes.push_back(cpusOfSet(node(n)));
+    }
+    return buildCpuIndex(
+        nodes, [](const std::vector<int32_t>& v) -> const std::vector<int32_t>& { return v; });
+  }());
+  return lookup(table, cpu);
+}
+
+int32_t CpuSet::l2GroupOf(int32_t cpu) {
+  static const std::vector<int32_t>& table = *new std::vector<int32_t>(buildCpuIndex(
+      l2CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; }));
+  return lookup(table, cpu);
+}
+
+int32_t CpuSet::l3GroupOf(int32_t cpu) {
+  static const std::vector<int32_t>& table = *new std::vector<int32_t>(buildCpuIndex(
+      l3CacheGroups(), [](const CacheGroup& g) -> const std::vector<int32_t>& { return g.cpus; }));
+  return lookup(table, cpu);
+}
+
+bool CpuSet::cpuQueryIsCheap() {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+  static const bool cheap = rseqWords() != nullptr;
+  return cheap;
+#elif defined(__APPLE__)
+  return currentHardwareThread() >= 0;
+#else
+  return false;
+#endif
+}
+
+int32_t CpuSet::currentNumaNode() {
+#if defined(DISPENSO_HAS_GLIBC_RSEQ)
+  if (__rseq_size >= kRseqNodeIdEnd) {
+    if (const volatile uint32_t* r = rseqWords()) {
+      if (static_cast<int32_t>(r[kRseqCpuIdWord]) >= 0) {
+        return static_cast<int32_t>(r[kRseqNodeIdWord]);
+      }
+    }
+  }
+#endif // DISPENSO_HAS_GLIBC_RSEQ
+  int32_t n = numaNodeOf(currentHardwareThreadApprox());
+  return n >= 0 ? n : 0;
+}
 } // namespace dispenso
