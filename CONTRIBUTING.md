@@ -64,6 +64,26 @@ instead, so a fix can be prepared before the problem is disclosed.
 * Most of all, try to be consistent with the surrounding code.  Please run clang-format (the
   repository's `.clang-format` defines the style) before submitting; CI does not check it.
 
-## License
+## License and copyright
 By contributing to dispenso, you agree that your contributions will be licensed
-under the LICENSE file in the root directory of this source tree.
+under the MIT license in the LICENSE file in the root directory of this source tree.
+You keep the copyright in your contributions.
+
+* Do not remove or change existing copyright notices. Code written before the move
+  to dispenso-cpp keeps its `Copyright (c) Meta Platforms, Inc. and affiliates.` line.
+* Please don't add personal copyright lines to files you edit; the git history records
+  who wrote what.
+* A new file starts with this header, in the file's comment style:
+
+  ```
+  /*
+   * Copyright (c) The dispenso Authors.
+   *
+   * SPDX-License-Identifier: MIT
+   */
+  ```
+
+  "The dispenso Authors" means everyone who has contributed to the project. A new file
+  that mostly moves or adapts existing code also keeps that code's notice.
+* Code taken from elsewhere keeps its original notice and must be under a license
+  compatible with MIT. Say where it came from in the pull request.
