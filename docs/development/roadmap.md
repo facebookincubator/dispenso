@@ -15,6 +15,29 @@ the index plus the cross-cutting state.
 | [Release, packaging, outreach](roadmap/packaging_and_outreach.md) | vcpkg, Conan, Godbolt, listings, benchmark publishing |
 | [fast_math](roadmap/fast_math.md) | SIMD transcendental functions |
 
+## 1.8 plan (December 2026)
+
+1.8 is a short tidy-up release: the first from the dispenso-cpp organisation and the last that supports
+C++14. 2.0 follows (December or early-to-mid January) with the API breaks and the C++17 minimum, so 1.8
+deprecates what 2.0 removes; performance work and new algorithms wait for 2.1 (see each area's
+"(2.1)" items and [core scheduling's ideas for 2.1](roadmap/core_scheduling.md#ideas-for-21)). Rough
+order:
+
+| # | Item | Area | Notes |
+|---|------|------|-------|
+| 1 | Fixes queued since 1.7.0 | — | `when_any` keeps the winner in the completion event's status; `when_all`'s acquire fence; `ChaseLevDeque`'s owner CAS acquires on failure; pipeline benchmark with light items; release checklist without METADATA.bzl |
+| 2 | Failure after partial publication | [Core scheduling](roadmap/core_scheduling.md) | A pipeline start or `Future::then` that fails to allocate partway (explicit-chunk throws were fixed in 1.7); `when_any` with a deferred input (time-boxed) |
+| 3 | Smaller task sets | [Core scheduling](roadmap/core_scheduling.md) | The layout diet (time-boxed): `ConcurrentTaskSet` 512 to 128 bytes, `TaskSet` 640 to 384, no new indirection; document the stack cost of nested waits |
+| 4 | Split `thread_pool.cpp` and `task_set.cpp` | [Core scheduling](roadmap/core_scheduling.md) | Move code, change nothing (phase 1); after item 3 |
+| 5 | Deprecations for 2.0 | [Language and API](roadmap/language_and_api.md) | New thread priority API beside the old one; `parentTaskSet()` replaced by free functions; poll mode; `ConcurrentObjectArena` copying; the public defines audit; resize-to-zero docs |
+| 6 | Time-boxed tries | several | Inline-run tasks and their parent set; rings that never shrink; `ConcurrentVector` iterating a bucket at a time; smaller `parallel_for` instantiations; the `OnceFunction` and `DistributedRWLock` regressions (a few hours each) |
+| 7 | Coroutines, experimental | [Language and API](roadmap/language_and_api.md) | #202, if it is ready |
+| 8 | Docs and project | — | Code of Conduct contact; don't call dispenso from audio callbacks; Conan 1.7.0 |
+
+Tooling items tagged 1.8 in [packaging](roadmap/packaging_and_outreach.md) (one-command release
+benchmarks, folly everywhere, the Android runner, faster test builds) land when there is time; they
+do not hold the release. The focus queue below resumes after 1.8.
+
 ## Focus queue
 
 What to work on next, in order. Everything else in the area roadmaps is

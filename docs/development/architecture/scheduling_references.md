@@ -192,7 +192,7 @@ lives, and its status (**adopted**, **in progress**, **tried / rejected**, **con
 - **Morsel-driven execution.** V. Leis, P. Boncz, A. Kemper, T. Neumann. *Morsel-Driven
   Parallelism: A NUMA-Aware Query Evaluation Framework for the Many-Core Age.* SIGMOD 2014.
   Took: nothing yet. Status: **considered** for carrying small batches through parallel stages
-  (roadmap, core scheduling: ideas for 1.8).
+  (roadmap, core scheduling: ideas for 2.1).
 
 ## Graphs
 
