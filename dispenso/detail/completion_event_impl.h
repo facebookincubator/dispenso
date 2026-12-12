@@ -112,6 +112,28 @@ class CompletionEventImpl {
     removeWaiter();
   }
 
+  // As waitUntilChanged, waiting at most relTime. Returns whether the status differs from
+  // currentValue; may return false early (a spurious wake), so callers wanting the full time loop.
+  bool waitForChange(int currentValue, const std::chrono::duration<double>& relTime) const {
+    uint64_t val = combined_.load(std::memory_order_acquire);
+    if (statusOf(val) != currentValue) {
+      return true;
+    }
+    double relSeconds = relTime.count();
+    if (relSeconds <= 0.0) {
+      return false;
+    }
+    struct timespec ts;
+    ts.tv_sec = static_cast<time_t>(relSeconds);
+    relSeconds -= static_cast<double>(ts.tv_sec);
+    ts.tv_nsec = static_cast<long>(1e9 * relSeconds);
+    if (addWaiter(val)) {
+      futex(statusWord(), FUTEX_WAIT_PRIVATE, currentValue, &ts, nullptr, 0);
+      removeWaiter();
+    }
+    return statusOf(combined_.load(std::memory_order_acquire)) != currentValue;
+  }
+
   void wait(int completedStatus) const {
     uint64_t val = combined_.load(std::memory_order_acquire);
     while (statusOf(val) != completedStatus) {
@@ -286,6 +308,26 @@ class CompletionEventImpl {
     combined_.fetch_sub(kOneWaiter, std::memory_order_acq_rel);
   }
 
+  // See the Linux version.
+  bool waitForChange(int currentValue, const std::chrono::duration<double>& relTime) const {
+    uint64_t val = combined_.load(std::memory_order_acquire);
+    if (static_cast<int>(val) != currentValue) {
+      return true;
+    }
+    const double relSeconds = relTime.count();
+    if (relSeconds <= 0.0) {
+      return false;
+    }
+    const uint64_t newVal = val + kOneWaiter;
+    if (combined_.compare_exchange_weak(
+            val, newVal, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      mac_futex_wait_for(
+          &combined_, newVal, sizeof(uint64_t), static_cast<uint64_t>(relSeconds * 1e6));
+      combined_.fetch_sub(kOneWaiter, std::memory_order_acq_rel);
+    }
+    return static_cast<int>(combined_.load(std::memory_order_acquire)) != currentValue;
+  }
+
   void wait(int completedStatus) const {
     uint64_t val = combined_.load(std::memory_order_acquire);
     while (static_cast<int>(val) != completedStatus) {
@@ -403,6 +445,20 @@ class CompletionEventImpl {
     waitOnAddressWin(&status_, &currentValue, sizeof(int), kInfiniteWin);
   }
 
+  // See the Linux version.
+  bool waitForChange(int currentValue, const std::chrono::duration<double>& relTime) const {
+    if (status_.load(std::memory_order_acquire) != currentValue) {
+      return true;
+    }
+    const double relSeconds = relTime.count();
+    if (relSeconds <= 0.0) {
+      return false;
+    }
+    const int msWait = std::max(1, static_cast<int>(relSeconds * 1000.0));
+    waitOnAddressWin(&status_, &currentValue, sizeof(int), static_cast<unsigned long>(msWait));
+    return status_.load(std::memory_order_acquire) != currentValue;
+  }
+
   void wait(int completedStatus) const {
     int current;
     while ((current = status_.load(std::memory_order_acquire)) != completedStatus) {
@@ -516,6 +572,18 @@ class CompletionEventImpl {
     }
     std::unique_lock<std::mutex> lk(mtx_);
     cv_.wait(lk, [this, currentValue] {
+      return status_.load(std::memory_order_relaxed) != currentValue;
+    });
+  }
+
+  // See the Linux version.
+  bool waitForChange(int currentValue, const std::chrono::duration<double>& relTime) const {
+    if (status_.load(std::memory_order_acquire) != currentValue) {
+      synced();
+      return true;
+    }
+    std::unique_lock<std::mutex> lk(mtx_);
+    return cv_.wait_for(lk, relTime, [this, currentValue] {
       return status_.load(std::memory_order_relaxed) != currentValue;
     });
   }

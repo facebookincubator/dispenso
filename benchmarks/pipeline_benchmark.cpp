@@ -5,11 +5,13 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <random>
+#include <type_traits>
 
 #include <dispenso/pipeline.h>
 
@@ -36,15 +38,8 @@ constexpr size_t kSeed = 55;
 struct Work {
   Work(size_t idx) : index(idx) {}
 
-  Work(Work&& w)
-      : index(w.index), geometricMean(w.geometricMean), inputImage(std::move(w.inputImage)) {}
-
-  Work& operator=(Work&& w) {
-    index = w.index;
-    geometricMean = w.geometricMean;
-    inputImage = std::move(w.inputImage);
-    return *this;
-  }
+  Work(Work&& w) noexcept = default;
+  Work& operator=(Work&& w) noexcept = default;
 
   size_t index;
   double geometricMean = 0;
@@ -363,6 +358,92 @@ void BM_taskflow_par(benchmark::State& state) {
 }
 #endif // TF_VERSION > 300000
 
+// Light items, where the cost of handing an item from stage to stage shows, in two types that
+// differ only in whether their moves are noexcept. A pipeline must not charge items whose moves may
+// throw (a user-declared move without noexcept, a class with only a copy, std::deque in libstdc++)
+// more per hand-off than other items: the two rows should match. Nothing here ever throws.
+constexpr uint64_t kLightItems = 100000;
+
+template <bool kNothrowMove>
+struct LightItem {
+  explicit LightItem(uint64_t i) : index(i) {}
+  LightItem(LightItem&& o) noexcept(kNothrowMove) : index(o.index), value(o.value) {}
+  LightItem& operator=(LightItem&& o) noexcept(kNothrowMove) {
+    index = o.index;
+    value = o.value;
+    return *this;
+  }
+
+  uint64_t index;
+  uint64_t value = 0;
+};
+static_assert(std::is_nothrow_move_constructible<LightItem<true>>::value, "");
+static_assert(!std::is_nothrow_move_constructible<LightItem<false>>::value, "");
+
+// A few rounds of splitmix64: a little work per item, so the stages are not empty.
+uint64_t mixLight(uint64_t x) {
+  for (int i = 0; i < 4; ++i) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+  }
+  return x;
+}
+
+template <bool kNothrowMove>
+uint64_t runDispensoLight() {
+  using Item = LightItem<kNothrowMove>;
+  std::atomic<uint64_t> next(0);
+  uint64_t sum = 0;
+  dispenso::pipeline(
+      dispenso::stage(
+          [&next]() -> dispenso::OpResult<Item> {
+            uint64_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i < kLightItems) {
+              return Item(i);
+            }
+            return {};
+          },
+          dispenso::kStageNoLimit),
+      dispenso::stage(
+          [](Item item) {
+            item.value = mixLight(item.index);
+            return item;
+          },
+          dispenso::kStageNoLimit),
+      [&sum](Item item) { sum += item.value; });
+  return sum;
+}
+
+template <bool kNothrowMove>
+void BM_dispenso_light(benchmark::State& state) {
+  uint64_t expected = 0;
+  for (uint64_t i = 0; i < kLightItems; ++i) {
+    expected += mixLight(i);
+  }
+
+  (void)dispenso::globalThreadPool();
+
+  uint64_t sum = 0;
+  for (auto UNUSED_VAR : state) {
+    sum = runDispensoLight<kNothrowMove>();
+  }
+
+  if (sum != expected) {
+    std::cerr << "Light pipeline sum mismatch" << std::endl;
+    std::abort();
+  }
+}
+
+void BM_dispenso_light_nothrow_move(benchmark::State& state) {
+  BM_dispenso_light<true>(state);
+}
+
+void BM_dispenso_light_throwing_move(benchmark::State& state) {
+  BM_dispenso_light<false>(state);
+}
+
 BENCHMARK(BM_serial)->UseRealTime();
 BENCHMARK(BM_dispenso)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
@@ -380,5 +461,8 @@ BENCHMARK(BM_tbb_par)->UseRealTime();
 #if TF_VERSION > 300000
 BENCHMARK(BM_taskflow_par)->UseRealTime();
 #endif // TF_VERSION > 300000
+
+BENCHMARK(BM_dispenso_light_nothrow_move)->UseRealTime();
+BENCHMARK(BM_dispenso_light_throwing_move)->UseRealTime();
 
 BENCHMARK_MAIN();
