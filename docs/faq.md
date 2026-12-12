@@ -32,8 +32,10 @@ it finds cannot leave a destructor, so the program terminates
 For cooperative early termination without exceptions, use
 `ConcurrentTaskSet` with cancellation.
 
-Builds with `-fno-exceptions` are fully supported. In that mode, dispenso
-uses `abort()` instead of throwing.
+Builds with `-fno-exceptions` are fully supported, and CI builds and runs them. In that mode,
+dispenso calls `abort()` where it would throw, including when an allocation fails: running out of
+memory ends the process instead of throwing `std::bad_alloc` (a failing `operator new` reaches
+`std::terminate()`, which aborts unless you installed a terminate handler).
 
 ## How do I choose a chunking strategy for parallel_for?
 

@@ -71,6 +71,26 @@ LIST(REMOVE_ITEM TEST_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/timed_task_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/timing_test.cpp)
 
+# Builds without exceptions (-fno-exceptions, or MSVC without /EHsc) skip the test files that
+# throw or catch; the rest must build and pass, since the library supports such builds.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("int main() { try { throw 1; } catch (...) {} return 0; }"
+  DISPENSO_TESTS_HAVE_EXCEPTIONS)
+if(NOT DISPENSO_TESTS_HAVE_EXCEPTIONS)
+  set(_dispenso_noexc_skipped)
+  foreach(TEST_FILE ${TEST_FILES})
+    file(READ ${TEST_FILE} _dispenso_test_src)
+    if(_dispenso_test_src MATCHES "(^|[^_A-Za-z0-9])(throw|try|catch)([^_A-Za-z0-9]|$)|_THROW")
+      list(APPEND _dispenso_noexc_skipped ${TEST_FILE})
+    endif()
+  endforeach()
+  if(_dispenso_noexc_skipped)
+    list(REMOVE_ITEM TEST_FILES ${_dispenso_noexc_skipped})
+    list(LENGTH _dispenso_noexc_skipped _dispenso_noexc_count)
+    message(STATUS "Exceptions disabled: skipping ${_dispenso_noexc_count} test files that use them")
+  endif()
+endif()
+
 foreach(TEST_FILE ${TEST_FILES})
   set(TEST_NAME)
   get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
