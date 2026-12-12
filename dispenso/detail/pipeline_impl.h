@@ -16,6 +16,7 @@
 #include <exception>
 
 #include <dispenso/detail/completion_event_impl.h>
+#include <dispenso/detail/fault_injection.h>
 #include <dispenso/detail/op_result.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/detail/result_of.h>
@@ -435,12 +436,23 @@ class Pipe<StageClass::kSingleStage, CurStage, SinkPipe> {
     // it on the caller, and min() alone gave zero, so the stage never ran.
     ssize_t numThreads = std::max<ssize_t>(
         1, std::min(tasks_.numPoolThreads(), StageLimits<CurStage>::limit(stage_)));
-    for (ssize_t i = 0; i < numThreads; ++i) {
-      tasks_.schedule([this]() {
-        while (!tasks_.hasException() && stage_()) {
-        }
-      });
+#if defined(__cpp_exceptions)
+    try {
+#endif // __cpp_exceptions
+      for (ssize_t i = 0; i < numThreads; ++i) {
+        DISPENSO_FAULT_POINT("single_stage_start", static_cast<size_t>(i));
+        tasks_.schedule([this]() {
+          while (!tasks_.hasException() && stage_()) {
+          }
+        });
+      }
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      // Tasks already queued use this pipe. Recording the failure stops them after their current
+      // call; wait(), which the caller reaches next, waits for them and rethrows it.
+      ForkJoinAccess::captureException(tasks_, std::current_exception());
     }
+#endif // __cpp_exceptions
   }
 
   void wait() {

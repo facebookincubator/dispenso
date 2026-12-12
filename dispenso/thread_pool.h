@@ -846,6 +846,16 @@ struct ForkJoinAccess {
     runAsTask(taskSet, std::forward<F>(f), std::integral_constant<bool, isTaskSet<TaskSetT>()>());
   }
 
+#if defined(__cpp_exceptions)
+  // Records e in taskSet as if one of its tasks had thrown it: the set reads as canceled and
+  // failed, and its wait() rethrows e once the tasks already scheduled have finished. For work that
+  // fails to start after part of it was queued.
+  template <typename TaskSetT>
+  static void captureException(TaskSetT& taskSet, std::exception_ptr e) {
+    taskSet.trySetCurrentException(std::move(e));
+  }
+#endif // __cpp_exceptions
+
  private:
   template <typename TaskSetT, typename Generator>
   static void scheduleBulkLoop(

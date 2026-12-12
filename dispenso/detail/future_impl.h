@@ -10,6 +10,7 @@
 #include <future>
 
 #include <dispenso/completion_event.h>
+#include <dispenso/detail/fault_injection.h>
 #include <dispenso/once_function.h>
 #include <dispenso/task_set.h>
 
@@ -193,6 +194,13 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     refCount_.fetch_add(1, std::memory_order_acquire);
   }
 
+  // Frees a future that was made but neither handed out nor run: both references it was created
+  // with (its handle's and its run's) are dropped. Only for failure paths.
+  void discardUnrun() {
+    decRefCountMaybeDestroy();
+    decRefCountMaybeDestroy();
+  }
+
   void decRefCountMaybeDestroy() {
     DISPENSO_TSAN_ANNOTATE_HAPPENS_BEFORE(&refCount_);
     if (refCount_.fetch_sub(1, std::memory_order_release) == 1) {
@@ -311,19 +319,53 @@ class FutureImplBase : private FutureImplResultMember<Result> {
     schedulable->schedule(impl->makeOnceFunction());
   }
 
-  template <typename SomeFutureImpl, typename Schedulable>
-  void addToThenChainOrExecute(SomeFutureImpl* impl, Schedulable& sched, std::launch asyncPolicy) {
+  // Registers impl to run when this future is ready, or schedules it now if it already is. If that
+  // fails before impl is registered or queued (an allocation), impl will never run: unpublished()
+  // undoes what the caller counted, impl is freed, and the exception propagates. Once impl is in
+  // the chain it runs, so nothing after that point undoes it.
+  template <typename SomeFutureImpl, typename Schedulable, typename Unpublished>
+  void addToThenChainOrExecute(
+      SomeFutureImpl* impl,
+      Schedulable& sched,
+      std::launch asyncPolicy,
+      Unpublished&& unpublished) {
+#if !defined(__cpp_exceptions)
+    static_cast<void>(unpublished);
+#endif // !__cpp_exceptions
     if (status_.intrusiveStatus().load(std::memory_order_acquire) == kReady) {
-      if ((asyncPolicy & std::launch::async) == std::launch::async) {
-        sched.schedule(impl->makeOnceFunction(), ForceQueuingTag());
-      } else {
-        sched.schedule(impl->makeOnceFunction());
+#if defined(__cpp_exceptions)
+      try {
+#endif // __cpp_exceptions
+        DISPENSO_FAULT_POINT("then_schedule", size_t{0});
+        if ((asyncPolicy & std::launch::async) == std::launch::async) {
+          sched.schedule(impl->makeOnceFunction(), ForceQueuingTag());
+        } else {
+          sched.schedule(impl->makeOnceFunction());
+        }
+#if defined(__cpp_exceptions)
+      } catch (...) {
+        unpublished();
+        impl->discardUnrun();
+        throw;
       }
+#endif // __cpp_exceptions
       return;
     }
 
     constexpr size_t kImplSize = static_cast<size_t>(nextPow2(sizeof(ThenChain)));
-    auto* buffer = allocSmallBuffer<kImplSize>();
+    char* buffer;
+#if defined(__cpp_exceptions)
+    try {
+#endif // __cpp_exceptions
+      DISPENSO_FAULT_POINT("then_link", size_t{0});
+      buffer = allocSmallBuffer<kImplSize>();
+#if defined(__cpp_exceptions)
+    } catch (...) {
+      unpublished();
+      impl->discardUnrun();
+      throw;
+    }
+#endif // __cpp_exceptions
     ThenChain* link = reinterpret_cast<ThenChain*>(buffer);
     link->impl = impl;
     using NonConstSchedulable = std::remove_const_t<Schedulable>;
