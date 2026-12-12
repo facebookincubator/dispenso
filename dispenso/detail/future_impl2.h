@@ -39,7 +39,7 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
 
   auto* retImpl = createFutureImpl<RetResult>(
       std::move(func), (deferredPolicy & std::launch::deferred) == std::launch::deferred, nullptr);
-  impl_->addToThenChainOrExecute(retImpl, sched, asyncPolicy);
+  impl_->addToThenChainOrExecute(retImpl, sched, asyncPolicy, []() {});
   return retImpl;
 }
 
@@ -62,7 +62,8 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
       (deferredPolicy & std::launch::deferred) == std::launch::deferred,
       &sched.completionCounter());
   sched.template notePushed<true>(1);
-  impl_->addToThenChainOrExecute(retImpl, sched.pool(), asyncPolicy);
+  impl_->addToThenChainOrExecute(
+      retImpl, sched.pool(), asyncPolicy, [&sched]() { sched.template notePushed<true>(-1); });
   return retImpl;
 }
 
@@ -85,7 +86,8 @@ FutureImplBase<RetResult>* FutureBase<Result>::thenImpl(
       (deferredPolicy & std::launch::deferred) == std::launch::deferred,
       &sched.completionCounter());
   sched.template notePushed<false>(1);
-  impl_->addToThenChainOrExecute(retImpl, sched.pool(), asyncPolicy);
+  impl_->addToThenChainOrExecute(
+      retImpl, sched.pool(), asyncPolicy, [&sched]() { sched.template notePushed<false>(-1); });
   return retImpl;
 }
 

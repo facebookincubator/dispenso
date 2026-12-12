@@ -53,6 +53,7 @@
 
 #include <dispenso/cpu_set.h>
 #include <dispenso/detail/adapt_topology.h>
+#include <dispenso/detail/fault_injection.h>
 #include <dispenso/detail/pipeline_impl.h>
 #include <dispenso/detail/timestamp.h>
 #include <dispenso/platform.h>
@@ -1077,13 +1078,27 @@ class PipelineJob {
     // Helpers arrive counted idle (see maybeRecruit); the caller is the other participant.
     run_.idle.store(static_cast<int>(participants - 1), std::memory_order_relaxed);
     if (participants > 1) {
-      // All at once, with one bulk wake: scheduled one by one, they reached sleeping threads one
-      // wake hop at a time (up to 1.5 ms after the call at 8 threads).
-      ForkJoinAccess::scheduleBulkLoop(
-          run_.tasks,
-          static_cast<size_t>(participants - 1),
-          [this](size_t /*i*/) { return [this]() { participate(false); }; },
-          kDefaultPoolRecursiveLoadFactor);
+#if defined(__cpp_exceptions)
+      try {
+#endif // __cpp_exceptions
+       // All at once, with one bulk wake: scheduled one by one, they reached sleeping threads one
+       // wake hop at a time (up to 1.5 ms after the call at 8 threads).
+        ForkJoinAccess::scheduleBulkLoop(
+            run_.tasks,
+            static_cast<size_t>(participants - 1),
+            [this](size_t i) {
+              DISPENSO_FAULT_POINT("pipeline_start", i);
+              return [this]() { participate(false); };
+            },
+            kDefaultPoolRecursiveLoadFactor);
+#if defined(__cpp_exceptions)
+      } catch (...) {
+        // Some participants may already be queued, and they use this job. Recording the failure
+        // stops the run, so they leave without work; wait(), which the caller reaches next, waits
+        // for them and rethrows it.
+        ForkJoinAccess::captureException(run_.tasks, std::current_exception());
+      }
+#endif // __cpp_exceptions
     }
   }
 
